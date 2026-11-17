@@ -41,6 +41,7 @@ test-python:
 		tools/scan/egress_containment.py \
 		tools/scan/gke/sidecar/reporter.py \
 		tools/scan/container_ref.py \
+		tools/scan/sanitize.py \
 		tools/scan/gke/sidecar/pod_mode.py \
 		tools/scan/gke/sidecar/agent_process.py \
 		tools/scan/gke/sidecar/spec_probe.py \
