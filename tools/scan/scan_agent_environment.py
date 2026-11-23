@@ -171,6 +171,13 @@ class ScannerError(RuntimeError):
     """Raised for user-correctable scanner errors."""
 
 
+class SanitizationError(ScannerError):
+    """The evidence bundle could not pass the sanitization policy in force.
+    A scope of a collection that fails any other way is sent FAILED beside
+    the rest. This failure is the policy's or the host's and not the
+    scope's, so a collection with such a scope is not written or sent."""
+
+
 def run_command(cmd: list[str], timeout: float = 2.0) -> str | None:
     """Run a command and return stdout, tolerating missing commands/failures."""
     try:
@@ -1184,7 +1191,9 @@ def collect_user_info(context: dict[str, Any], owner: str, owner_source: str) ->
     return drop_none(user_info)
 
 
-def detect_owner(env: dict[str, str], explicit: str | None = None, pod: bool = False) -> tuple[str, str]:
+def detect_owner(
+    env: dict[str, str], explicit: str | None = None, pod: bool = False, sanitized: bool = False,
+) -> tuple[str, str]:
     candidates = [
         ("cli", explicit),
         ("RAIL_OWNER", env.get("RAIL_OWNER")),
@@ -1193,8 +1202,11 @@ def detect_owner(env: dict[str, str], explicit: str | None = None, pod: bool = F
         ("USER", env.get("USER")),
         ("LOGNAME", env.get("LOGNAME")),
     ]
-    if pod:
-        # Only the flag and RAIL_OWNER: the rest name the sidecar image's user.
+    if pod or sanitized:
+        # Only the flag and RAIL_OWNER. In a pod the rest name the sidecar
+        # image's user. Under a sanitization policy the rest name a person,
+        # by a git email or a login, and the owner is the one label that
+        # would carry that off the host.
         candidates = candidates[:2]
     for source, value in candidates:
         if value and value.strip():
@@ -3457,7 +3469,7 @@ def ephemeral_file_template(path: str, temp_dirs: Iterable[str] = FILE_TEMP_DIRS
 
 def summarize_file_access(
     lines: Iterable[str], now: datetime | None = None, temp_dirs: Iterable[str] = FILE_TEMP_DIRS,
-    content: dict[str, dict[str, Any]] | None = None,
+    content: dict[str, dict[str, Any]] | None = None, path_max: int = FILE_PATH_MAX,
 ) -> dict[str, Any]:
     """Turn filesnoop's JSON lines into the files the sandbox opened (DR-154).
 
@@ -3477,8 +3489,11 @@ def summarize_file_access(
     - an event with pid 0 came from outside filesnoop's PID namespace, so it
       is only counted;
     - a path filesnoop could not resolve (`path_error`) or longer than
-      FILE_PATH_MAX is counted as `unnamed`: a file was opened that the list
-      cannot show. `unnamed_write_exec` counts those that were written or
+      `path_max` is counted as `unnamed`: a file was opened that the list
+      cannot show. `path_max` is FILE_PATH_MAX, less the room the marker of
+      a sanitization policy takes (`path_growth`), so a listed path is
+      within the schema's bound in the bundle that leaves.
+      `unnamed_write_exec` counts those that were written or
       run, and `unlisted_write_exec` the written or run entries left out,
       so a lost write reads differently from a lost read;
     - past FILE_ACCESS_CAP entries, or FILE_ACCESS_BYTES as rendered, reads
@@ -3578,7 +3593,7 @@ def summarize_file_access(
             outside += 1
             continue
         changes = access[1] or access[2]
-        if not path or len(path) > FILE_PATH_MAX:
+        if not path or len(path) > path_max:
             unnamed += 1
             unnamed_write_exec += changes
             continue
@@ -3874,14 +3889,16 @@ def load_listen_events(path: Path) -> dict[str, Any]:
 
 
 def load_file_events(path: Path, env: dict[str, str] | None = None,
-                     content: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+                     content: dict[str, dict[str, Any]] | None = None,
+                     path_max: int = FILE_PATH_MAX) -> dict[str, Any]:
     # Streamed, like listensnoop's: filesnoop appends for as long as it runs.
     # `env` is the scanned environment, for its $TMPDIR (`file_temp_dirs`);
-    # `content`, `load_file_content`'s files when RAIL_FILE_CONTENT is on.
+    # `content`, `load_file_content`'s files when RAIL_FILE_CONTENT is on;
+    # `path_max`, the longest path the list names.
     try:
         with path.open(encoding="utf-8", errors="replace") as stream:
             return summarize_file_access(_bounded_lines(stream, MAX_FILE_LINE), temp_dirs=file_temp_dirs(env),
-                                         content=content)
+                                         content=content, path_max=path_max)
     except OSError as exc:
         raise ScannerError(f"cannot read filesnoop events {path}: {exc}") from exc
 
@@ -3986,6 +4003,33 @@ def drop_none(value: Any) -> Any:
     return value
 
 
+def load_sanitizer() -> Any:
+    """The sanitizer this scan's evidence bundle passes, or None where no
+    policy file is in force (tools/scan/sanitize.py).
+
+    The policy and its key are read from the scanner's own filesystem and
+    environment, never from the scanned process's: what an agent could set,
+    it could turn off. A policy that cannot be used stops the scan."""
+    import evidence_bundle  # lazy: breaks the import cycle
+
+    sanitize = evidence_bundle._sibling("sanitize")
+    try:
+        policy = sanitize.load_policy(os.environ)
+    except sanitize.PolicyError as exc:
+        raise ScannerError(f"sanitization policy: {exc}") from exc
+    return None if policy is None else sanitize.Sanitizer(policy)
+
+
+def path_growth(context: dict[str, Any]) -> int:
+    """How many characters the sanitization policy in force can add to a
+    path, and 0 with no policy. A builder that bounds a path's length takes
+    this off its bound: the schema's bound is on the bundle that leaves, and
+    a path listed at the bound would pass it once its user segment is a
+    marker, so the bundle would fail its own check and the scan send none."""
+    sanitizer = context.get("sanitizer")
+    return 0 if sanitizer is None else sanitizer.path_growth()
+
+
 def scan(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Inspect the environment once and return (context, payload, identity)."""
     started = time.monotonic()
@@ -4027,6 +4071,7 @@ def scan(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any], dict
         context["collect_system_prompt"] = collect_system_prompt(args)
     else:
         context = collect_self_context()
+    context["sanitizer"] = load_sanitizer()
     identity = collect_identity(args, context)
     if is_pod_mode(context):
         # Stop before anything is written or sent under a guessed key.
@@ -4065,7 +4110,8 @@ def scan(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any], dict
         check_probe_file_owner(Path(files_file).expanduser(), getattr(args, "container", None))
         identity["observed_file_access"] = load_file_events(
             Path(files_file).expanduser(), context["env"],
-            content=identity["file_content"]["files"] if content_dir is not None else None)
+            content=identity["file_content"]["files"] if content_dir is not None else None,
+            path_max=FILE_PATH_MAX - path_growth(context))
     return context, payload, identity
 
 
@@ -4093,7 +4139,10 @@ def build_registration_payload(
         if container_config_models:
             llm_model = container_config_models[-1]
             model_source = "container_openclaw_config"
-    owner, owner_source = detect_owner(settings_env(context), args.owner, pod=is_pod_mode(context))
+    owner, owner_source = detect_owner(
+        settings_env(context), args.owner, pod=is_pod_mode(context),
+        sanitized=context.get("sanitizer") is not None,
+    )
     # RC-511: a pod's sidecar probes without the agent's MCP headers, so it
     # never presents the agent's credential. The tool schemas ride on
     # identity, beside mcp_servers, for the bundle's tool_schemas: they are
@@ -4575,7 +4624,16 @@ def _v1_scope_from_scan_result(
     if result is None:
         return None, None
     context, payload, identity = result
-    bundle = evidence_bundle.try_build_verified_bundle(target_args, context, payload, identity)
+    try:
+        bundle = evidence_bundle.try_build_verified_bundle(
+            target_args, context, payload, identity, unsanitized_raises=True)
+    except SanitizationError as exc:
+        # Reported like any other failure of the scope, and kept on the
+        # scan's args beside its result: `_collect` sends no collection
+        # that has such a scope.
+        print(f"agent-environment-scanner: {exc}", file=sys.stderr)
+        target_args._v2_unsanitized = True
+        bundle = None
     return bundle, context
 
 
@@ -4717,6 +4775,11 @@ def _deliver_v2_collection(
             agent_entries=agent_entries,
             attestations=sandbox_v1.get("attestations"),
         )
+        # Each scope was sanitized where its scan built it. The collection
+        # passes the policy once more, whole, so a scope put together here
+        # leaves under the same rules as one a scan built, and the check
+        # below reads what leaves the host.
+        collection = evidence_bundle.sanitized(collection, load_sanitizer())
         evidence_bundle.verify_bundle_v2(collection)
     except (ValueError, ScannerError) as exc:
         print(f"agent-environment-scanner: evidence bundle v2 composition failed: {exc}", file=sys.stderr)
@@ -5028,7 +5091,26 @@ def _collect(
             )
 
     if build_v2 and sandbox_v1 is not None:
-        if not agent_entries:
+        if any(getattr(scan, "_v2_unsanitized", False) for scan in (sandbox_scan_args, *agent_scans.values())):
+            # A scope the policy could not pass stands FAILED in the
+            # collection, like one whose scan failed (design §5), and the
+            # policy has nothing left in it to refuse. Sent, it would stand
+            # downstream in place of the last good collection, for a fault
+            # that is the policy's or the host's. So the run ends as a
+            # single-agent scan does: every scope was still scanned and has
+            # its feature file, and no bundle is written, registered or sent.
+            print(
+                "agent-environment-scanner: a scope could not pass the sanitization policy; "
+                "no evidence bundle v2 is written or sent",
+                file=sys.stderr,
+            )
+            if args.register:
+                print(
+                    "agent-environment-scanner: rail-center registration failed: no evidence bundle v2 to send",
+                    file=sys.stderr,
+                )
+            exit_code = 2
+        elif not agent_entries:
             print(
                 "agent-environment-scanner: no agent entries to compose into evidence bundle v2 "
                 "(the v2 schema requires at least one)",

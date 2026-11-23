@@ -211,7 +211,7 @@ def _text(value: Any, limit: int = MAX_ALLOW_TEXT) -> str | None:
     return value if isinstance(value, str) and 0 < len(value) <= limit and value.isprintable() else None
 
 
-def allow_list_entries(view: Any) -> tuple[list[dict[str, Any]], int, bool]:
+def allow_list_entries(view: Any, binary_path_max: int = MAX_ALLOW_PATH) -> tuple[list[dict[str, Any]], int, bool]:
     """The allow-list of one `openshell policy get` view, as the collector
     stripped it: one entry per endpoint and port, `{host, allowed_ips, port,
     path, protocol, enforcement, access, rules, deny_rules, binaries}`
@@ -221,7 +221,9 @@ def allow_list_entries(view: Any) -> tuple[list[dict[str, Any]], int, bool]:
     left out, and whether anything was cut inside the list: an endpoint or
     allow rule with a field that is there but can't be kept (dropped whole,
     never kept without it and so broader than the policy), or rules,
-    binaries or addresses past their cap."""
+    binaries or addresses past their cap. A binary's path longer than
+    `binary_path_max` is one that can't be kept: MAX_ALLOW_PATH, less the
+    room a sanitization policy's marker takes in a path."""
     policy = view.get("policy") if isinstance(view, dict) else None
     network = policy.get("network_policies") if isinstance(policy, dict) else None
     entries: dict[str, dict[str, Any]] = {}
@@ -229,7 +231,7 @@ def allow_list_entries(view: Any) -> tuple[list[dict[str, Any]], int, bool]:
     for rule in (network.values() if isinstance(network, dict) else ()):
         if not isinstance(rule, dict):
             continue
-        paths = [_text(binary.get("path") if isinstance(binary, dict) else binary, MAX_ALLOW_PATH)
+        paths = [_text(binary.get("path") if isinstance(binary, dict) else binary, binary_path_max)
                  for binary in _list(rule.get("binaries"))]
         binaries = sorted({path for path in paths if path})
         unread_binaries = rule.get("unread_binaries")
@@ -339,7 +341,9 @@ def _policy_age(body: dict[str, Any], now: float) -> float | None:
     return now - read_at
 
 
-def allow_list_for(sandbox: str | None, body: dict[str, Any] | None, now: float) -> tuple[list[dict[str, Any]] | None, list[str]]:
+def allow_list_for(
+    sandbox: str | None, body: dict[str, Any] | None, now: float, binary_path_max: int = MAX_ALLOW_PATH,
+) -> tuple[list[dict[str, Any]] | None, list[str]]:
     """(allow_list, reasons) for an OpenShell sandbox's container: the list
     from the collector's copy when it is for this sandbox and fresh, else
     None and a reason why. No copy at all adds no reason, so a stack
@@ -356,7 +360,7 @@ def allow_list_for(sandbox: str | None, body: dict[str, Any] | None, now: float)
     age = _policy_age(body, now)
     if age is None or age > POLICY_STALE_INTERVALS * every + 60 or age < -60:
         return None, ["allow-list not read: railmon openshell's copy of the policy is not current"]
-    entries, left_out, cut = allow_list_entries(body.get("view"))
+    entries, left_out, cut = allow_list_entries(body.get("view"), binary_path_max)
     # No revision number: OpenShell numbers every `policy set`, the same
     # content included, and the entries already say what changed.
     reasons = ["allow-list: OpenShell's loaded policy, read by railmon openshell"]
@@ -424,7 +428,8 @@ def classify(
             level, enforcer = "allow_list_enforced", "openshell"
             reasons = ["openshell sandbox labels", "NetworkMode none, no attached network"]
             allow_list, allow_reasons = allow_list_for(
-                labels.get(OPENSHELL_SANDBOX_LABEL), inputs.get("openshell_policy"), float(inputs.get("now") or 0))
+                labels.get(OPENSHELL_SANDBOX_LABEL), inputs.get("openshell_policy"), float(inputs.get("now") or 0),
+                MAX_ALLOW_PATH - int(inputs.get("path_growth") or 0))
             reasons += allow_reasons
         else:
             level, reasons = "no_network", ["NetworkMode none, no attached network"]

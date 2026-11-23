@@ -407,6 +407,123 @@ pack adds `http_operations` (RC-512), the operations in each HTTP
 destination's public API spec, probed by the pod-mode sidecar only (see
 [`gke/sidecar/README.md`](gke/sidecar/README.md#http-operations-rc-512)).
 
+## Sanitization policy (optional)
+
+With a policy file, every evidence bundle passes [`sanitize.py`](sanitize.py)
+before it is checked, written or sent (DR-342; design: railxia/docs
+`design/2026-10-27-data-sanitization`). The file is the one
+`RAIL_SANITIZE_POLICY_FILE` names, or `/etc/rail/sanitize.json`. With neither,
+none of this runs and a bundle is what it was.
+
+```json
+{
+  "schema_version": "1.0",
+  "key_ref": "env:RAIL_SANITIZE_KEY",
+  "classes": {"account": "pseudonym", "path-user": "pseudonym"},
+  "lookup_file": "/var/lib/rail/sanitize-lookup.jsonl"
+}
+```
+
+`classes` gives an action to a kind of value. A class the file leaves out
+keeps its default, so a file with `schema_version` alone is the default
+policy.
+
+| Class | What it is in a bundle | Default | The file may set |
+| --- | --- | --- | --- |
+| `credential` | Nothing the policy acts on: the scanner removes a credential as it collects, with or without a policy (`[redacted]`). | remove | remove |
+| `person` | The git name and email in `user_info`, and an `owner` read from a git email or a login. | remove | remove, keep |
+| `query` | Nothing: a URL in a bundle has already lost its query string. | remove | remove, keep |
+| `account` | The login names in `user_info`, and a config's `user` when it is a login name. | keep | keep, pseudonym, remove |
+| `path-user` | The user segment of a home path (`/home/<user>/…`, `/Users/<user>/…`) in every member that holds a path, a harness rule that writes one with two slashes included (`Read(//home/<user>/**)`). `/root` stays. | keep | keep, pseudonym, remove |
+
+A removed value is `[redacted:<class>]`. A replaced one is
+`[pseudonym:<class>:<16 hex>]`: the same value gives the same tag under the
+same key, so two scans still compare, and without the key the tag says
+nothing about the value.
+
+A marker is longer than a short login name, and the schema bounds a path at
+1024 characters in the bundle that leaves. So with `path-user` replaced the
+scanner lists a path of up to 987 characters in `observed_file_access` and
+in an allow-list entry's `binaries` (1005 with it removed). A longer one is
+treated as one past 1024 is without a policy: the file is counted as one the
+list cannot name and the attribute is `PARTIAL`, and the binary is left out,
+with the reason saying that some could not be listed.
+
+Two keys of one object can read the same once the user segment is out of
+them: two users' files of one name where it is removed, or a key an agent
+wrote with a marker already in it. Both entries stay in the bundle. One
+keeps the key and each other one has ` #2`, ` #3` and so on behind it, and
+which one is numbered does not depend on their order in the file.
+
+Why the defaults are what they are:
+
+- **A person's name and email are removed, never replaced.** Whoever holds
+  the key can try every likely value of one, so a pseudonym would hide
+  nothing from that reader. The loader refuses `"person": "pseudonym"`.
+- **The login name is kept unless the file turns it on.** It repeats as the
+  user segment of the home, working-directory, mount and file-access paths,
+  and readers match those by pattern (RailDash's `saved_files` rule, Rail
+  Center's mount ceiling). `account` and `path-user` are turned on together
+  or not at all, and a file that sets one and keeps the other is refused:
+  the name left in place would show what the marker beside it stands for.
+  With both on, a path changes in its user segment only
+  (`/home/[pseudonym:path-user:…]/project/notes.md`). A `saved_files` entry
+  written by hand with a home directory in it then has to use `*` for that
+  segment (`/home/*/project/**`).
+- **Labels and names a reader matches on are never changed**: `host_id`,
+  `sandbox_name`, `agent_key`, `deployment`, hostnames, destinations,
+  container names and image references. A bundle is filed and compared by
+  them. [`SECURITY.md`](../../SECURITY.md) says what that leaves readable.
+
+With a policy, `owner` is read from `--owner` or `RAIL_OWNER` only, and is
+`ABSENT` without them (pod mode reads only those two as it is): the git
+email and the login name are the fallbacks that would carry a person's
+identity off the host. The attribute's `method` then names those two alone.
+
+`key_ref` names the environment variable that holds the key
+(`env:<NAME>`). The key is never in the file, and it is read only when a
+class is `pseudonym`. Another key gives every value another tag.
+
+A bundle does not say which policy it passed. Turning a policy on, or
+changing its `classes` or its key, changes what a bundle holds, so lock a new
+baseline after it.
+
+A policy that cannot be used stops the scan, exit 2, with no bundle written
+or sent: a file `RAIL_SANITIZE_POLICY_FILE` names that is not there, a file
+that is not valid, a key variable that is not set, or an attribute
+`sanitize.py`'s `RULES` has no rule for. There is no falling back to a bundle
+that is not sanitized. A member of the file this RailMon does not know is
+warned about and ignored.
+
+A multi-agent collection passes the same policy: each scope where its scan
+built it, and the collection once more, whole, before it is checked.
+`compose_evidence_bundle_v2.py` passes what it composes too. A scope that
+cannot be sanitized stops the collection as it stops a single scan: every
+scope is still scanned, and no collection is written, registered or sent,
+exit 2. It is not sent as a `FAILED` scope beside the others.
+
+### The lookup file
+
+`lookup_file`, an absolute path, is where the scanner writes each pseudonym
+beside the value it stands for, so the host's operator can read one back:
+
+```bash
+railmon lookup '[pseudonym:account:0123456789abcdef]'
+```
+
+It prints the value, or exits 1 when the file does not hold the tag. The 16
+hex characters alone work too. It reads the policy file for the path and
+needs no key.
+
+The file is created `0600` and holds raw values, so it is as sensitive as
+what the policy hides. Before each write the scanner checks that it is a
+regular file, mode `0600`, owned by the user the scan runs as, with no
+second name (a hard link); if not, the scan stops, exit 2, and no bundle
+leaves. Keep it out of the directories
+bundles and captures are written to, and out of bug reports. RailDash and
+Rail Center never read it. Without `lookup_file` a pseudonym can be compared
+and cannot be read back.
+
 ## RailDash delivery
 
 A user should never have to run a CLI command to get an evidence bundle into

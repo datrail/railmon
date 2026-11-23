@@ -1680,7 +1680,10 @@ def build_evidence_bundle(
         if egress_inputs is None:
             attributes["egress_containment"] = _blind("NOT_COLLECTED_BY_PACK", "observed", method=egress_method)
         else:
-            status, value = egress_containment.classify(docker, egress_inputs, scanner.docker_host_socket())
+            # `path_growth`: the room a binary's path keeps for the marker
+            # a sanitization policy puts in it.
+            status, value = egress_containment.classify(
+                docker, {**egress_inputs, "path_growth": scanner.path_growth(context)}, scanner.docker_host_socket())
             if status == "ANSWERED":
                 attributes["egress_containment"] = _answered(
                     value, "observed", authored_by="none", method=egress_method,
@@ -1764,7 +1767,7 @@ def build_evidence_bundle(
     attributes["http_operations"] = _blind("NOT_COLLECTED_BY_PACK", "declared",
                                            note="API specs are probed by the pod-mode sidecar only")
 
-    attributes.update(registration_attributes(payload))
+    attributes.update(registration_attributes(payload, sanitized=context.get("sanitizer") is not None))
     # A scan mode that reads some attributes its own way fills them last
     # (pod mode's are in tools/scan/gke/sidecar/).
     attributes.update(scanner.mode_attributes(context, payload, _answered, _blind, existing=dict(attributes),
@@ -1927,8 +1930,10 @@ def _split_system_info(system_info: dict[str, Any]) -> tuple[dict[str, Any], dic
     return stable, instance
 
 
-def registration_attributes(payload: dict[str, Any]) -> dict[str, Any]:
-    """The registration payload's fields that no other attribute carries."""
+def registration_attributes(payload: dict[str, Any], sanitized: bool = False) -> dict[str, Any]:
+    """The registration payload's fields that no other attribute carries.
+    `sanitized` says a sanitization policy is in force: `owner` then names
+    the two sources `detect_owner` reads under one."""
     environment = payload.get("environment") or {}
     user_info = environment.get("user_info") or {}
     attributes: dict[str, Any] = {}
@@ -1943,19 +1948,19 @@ def registration_attributes(payload: dict[str, Any]) -> dict[str, Any]:
 
     owner = payload.get("owner")
     owner_source = user_info.get("owner_source") or "unset"
+    owner_sources = "--owner, RAIL_OWNER" + (
+        "" if sanitized else ", GIT_AUTHOR_EMAIL, git user.email, USER, LOGNAME")
     if owner and owner != "unknown":
         attributes["owner"] = _answered(
             {"owner": owner, "source": owner_source}, "declared",
             # Only the scan's own flag is the operator's; every other source
             # is read from the scanned environment.
             authored_by="platform" if owner_source == "cli" else "subject",
-            method="--owner, RAIL_OWNER, GIT_AUTHOR_EMAIL, git user.email, USER, LOGNAME, first set wins",
+            method=f"{owner_sources}, first set wins",
             note="the label the operator files the agent under; not part of its identity",
         )
     else:
-        attributes["owner"] = _absent(
-            "--owner, RAIL_OWNER, GIT_AUTHOR_EMAIL, git user.email, USER, LOGNAME", "declared",
-        )
+        attributes["owner"] = _absent(owner_sources, "declared")
 
     provider = environment.get("llm_provider")
     if provider and provider != "unknown":
@@ -2081,10 +2086,32 @@ def build_verified_bundle(
     consumer in a single `main()` run is handed this same dict rather than
     calling `build_evidence_bundle` again. May raise `ScannerError` from
     `verify_bundle`; callers decide whether that is fatal.
+
+    With a sanitization policy loaded (`context["sanitizer"]`) the bundle is
+    sanitized here, before the contract check and before any consumer sees
+    it: the file, RailDash and rail-center get the same sanitized bytes, the
+    check reads what leaves the host, and an unchanged scan is recognised by
+    its sanitized content. A bundle that cannot be sanitized is a
+    `ScannerError` too, and nothing is written or sent.
     """
-    bundle = build_evidence_bundle(args, context, payload, identity)
+    bundle = sanitized(build_evidence_bundle(args, context, payload, identity), context.get("sanitizer"))
     verify_bundle(bundle)
     return bundle
+
+
+def sanitized(bundle: dict[str, Any], sanitizer: Any) -> dict[str, Any]:
+    """`bundle`, version 1 or 2, as the policy leaves it; the bundle itself
+    where no policy is in force (`sanitizer` is None). A bundle that cannot
+    be sanitized is a `SanitizationError`, which is a `ScannerError`: with a
+    policy asked for, nothing leaves as it was."""
+    if sanitizer is None:
+        return bundle
+    from scan_agent_environment import SanitizationError  # lazy: no cycle at load
+
+    try:
+        return sanitizer.bundle(bundle)
+    except _sibling("sanitize").SanitizeError as exc:
+        raise SanitizationError(f"evidence bundle not sanitized: {exc}") from exc
 
 
 def try_build_verified_bundle(
@@ -2092,6 +2119,8 @@ def try_build_verified_bundle(
     context: dict[str, Any],
     payload: dict[str, Any],
     identity: dict[str, Any],
+    *,
+    unsanitized_raises: bool = False,
 ) -> dict[str, Any] | None:
     """`build_verified_bundle`, reporting failure rather than raising.
 
@@ -2102,12 +2131,18 @@ def try_build_verified_bundle(
     is caught here, symmetrically with `write_evidence_bundle`. (Run as a
     script, the scanner registers itself under its module name, so this lazy
     import is the class `main()` catches too — DR-197.)
+
+    With `unsanitized_raises`, a bundle the sanitization policy could not
+    pass is raised and not reported here: a collection's caller has to tell
+    it from a scope's own failure, because it stops the whole collection.
     """
-    from scan_agent_environment import ScannerError  # lazy: no cycle at load
+    from scan_agent_environment import SanitizationError, ScannerError  # lazy: no cycle at load
 
     try:
         return build_verified_bundle(args, context, payload, identity)
     except ScannerError as exc:
+        if unsanitized_raises and isinstance(exc, SanitizationError):
+            raise
         print(f"agent-environment-scanner: {exc}", file=sys.stderr)
         return None
 

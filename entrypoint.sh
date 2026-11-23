@@ -180,6 +180,11 @@ case "$command_name" in
         # policy and the denials its supervisor logged to RailDash.
         exec python3 "$root/tools/openshell/collector.py" "$@"
         ;;
+    lookup)
+        # What a pseudonym in a sanitized bundle stands for, from the lookup
+        # file this host's sanitization policy names (tools/scan/README.md).
+        exec python3 "$root/tools/scan/sanitize.py" "$@"
+        ;;
     demo)
         # BDL-F4's local quickstart: self-scan plus a real, offline, local
         # capture, from this one container. See tools/local-demo/README.md.
@@ -199,6 +204,7 @@ Commands:
   listen     report sockets the agent opens to accept traffic (AgentSight)
   files      report files the agent opens to read, write or run (AgentSight)
   openshell  post an OpenShell sandbox's policy and denials to RailDash (opt-in)
+  lookup     print the value a pseudonym in a sanitized bundle stands for
   demo       self-scan + a local offline capture, for a clean-checkout first run
 
 Called with no command, or with a flag first, RailMon runs the collector —
