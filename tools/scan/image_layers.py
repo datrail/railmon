@@ -236,3 +236,83 @@ def deleted_across(layers: list[tuple[dict[str, int], set[str], set[str]]]) -> d
                 bisect.insort(ordered, path)
             present[path] = (index, size)
     return {"layers": len(layers), "deleted": deleted}
+
+
+# ── an MCP server's source files (RC-554) ───────────────────────────────────
+# gke-scan's tool_capability_envelope reads an MCP server's JavaScript or
+# TypeScript from its image (tool_envelope.py), as the code the server runs.
+# Only files a `wanted(path)` picks are read, each up to MAX_SOURCE_FILE_BYTES
+# (a larger one is skipped and counted), MAX_SOURCE_FILES and
+# MAX_SOURCE_BYTES across the image; the same header and pax bounds as the
+# deleted-secret walk apply. Text only: nothing is ever run.
+MAX_SOURCE_FILE_BYTES = 512 * 1024
+MAX_SOURCE_FILES = 512
+MAX_SOURCE_BYTES = 4 * 1024 * 1024
+
+
+class SourceLayer(tuple):
+    """(files {path: bytes}, whiteouts, opaque dirs, skipped count) of one layer."""
+
+
+def source_entries(stream: IO[bytes], wanted: Any, max_bytes: int = MAX_SOURCE_BYTES,
+                   max_files: int = MAX_SOURCE_FILES) -> SourceLayer | None:
+    """One uncompressed layer's wanted files with their content, its
+    whiteouts and opaque directories, and how many wanted files were too
+    large to keep; None if not a tar. LayerCapExceeded past `max_bytes` or
+    `max_files` (what is left of the image's), or a header cap."""
+    files: dict[str, bytes] = {}
+    whiteouts: set[str] = set()
+    opaque: set[str] = set()
+    skipped = 0
+    kept = 0
+    bounded = _HeaderBound(stream)
+    try:
+        with tarfile.open(fileobj=bounded, mode="r|") as layer:
+            layer.pax_headers = _GlobalHeaders(layer.pax_headers)
+            while (member := layer.next()) is not None:
+                layer.members.clear()
+                bounded.member(layer)
+                path = _tar_path(member.name)
+                if len(path) > MAX_PATH:
+                    continue
+                directory, _, base = path.rpartition("/")
+                if base == ".wh..wh..opq":
+                    opaque.add(directory or "/")
+                    continue
+                if base.startswith(".wh."):
+                    if base[4:] not in ("", ".", ".."):
+                        whiteouts.add(f"{directory}/{base[4:]}")
+                    continue
+                if not member.isfile() or not wanted(path):
+                    continue
+                if member.size > MAX_SOURCE_FILE_BYTES:
+                    skipped += 1
+                    continue
+                if len(files) + 1 > max_files or kept + member.size > max_bytes:
+                    raise LayerCapExceeded(f"the image's source files are over {max_files} files or "
+                                           f"{max_bytes} bytes")
+                handle = layer.extractfile(member)
+                data = handle.read(MAX_SOURCE_FILE_BYTES + 1) if handle is not None else b""
+                files[path] = data[:MAX_SOURCE_FILE_BYTES]
+                kept += len(files[path])
+                bounded.member(layer)
+    except tarfile.ReadError:
+        return SourceLayer((files, whiteouts, opaque, skipped)) if bounded.position == 0 else None
+    return SourceLayer((files, whiteouts, opaque, skipped))
+
+
+def sources_across(layers: list[SourceLayer]) -> tuple[dict[str, bytes], int]:
+    """The wanted files as the last layer leaves them (a later layer's copy
+    wins, a whiteout or opaque directory removes), and how many were skipped
+    as too large."""
+    present: dict[str, bytes] = {}
+    skipped = 0
+    for files, whiteouts, opaque, layer_skipped in layers:
+        for target in whiteouts:
+            present = {p: d for p, d in present.items() if p != target and not p.startswith(target + "/")}
+        for directory in opaque:
+            prefix = directory.rstrip("/") + "/"
+            present = {p: d for p, d in present.items() if not p.startswith(prefix)}
+        present.update(files)
+        skipped += layer_skipped
+    return present, skipped
