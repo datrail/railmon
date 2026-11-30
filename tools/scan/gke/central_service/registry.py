@@ -56,6 +56,13 @@ status `imageID`), never by tag, so what is read is what runs.
 * The metadata server is asked for gke-scan's token directly, never through
   a proxy (which would see the token in clear) and never following a
   redirect.
+* For an MCP server's tool_capability_envelope (RC-554), `read_sources`
+  reads the JavaScript and TypeScript under the image's WorkingDir (never
+  node_modules), through the same deadlines, budget and digest checks, at
+  most 512 KiB a file, 512 files and 4 MiB in all, as the last layer leaves
+  them. The files are handed to the caller's summary and dropped; only the
+  summary is kept, in its own cache of 64 images. That code is only ever
+  read as text, never run.
 * What was read is kept in an LRU cache of 256 images (and 32 MiB, estimated),
   by registry, repository, digest and platform (so what one registry answers
   for a digest is never what another's image gets): of a config, only the
@@ -67,8 +74,8 @@ status `imageID`), never by tag, so what is read is what runs.
   before the image is read again. One image is read by one thread at a time;
   another asking for it waits up to 60 seconds for that answer.
 
-Nothing here reads file content: the layers give only names, sizes and
-layer indexes. Like the other central_service modules, it uses only the
+Apart from an MCP server's source files, nothing here reads file content:
+the layers give only names, sizes and layer indexes. Like the other central_service modules, it uses only the
 standard library.
 """
 
@@ -569,6 +576,51 @@ class _Unread:
         return getattr(self.fp, name)
 
 
+# ── an MCP server's source files (RC-554) ──
+# Read from under the image's WorkingDir (/app when it sets none): JavaScript
+# and TypeScript, never under node_modules, nor declaration or map files.
+SOURCE_DEFAULT_WORKDIR = "/app"
+SOURCE_EXTENSIONS = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")
+SOURCE_CACHE_IMAGES = 64
+
+
+def source_path(path: str, workdir: str) -> str | None:
+    """`path`'s name relative to `workdir` when it is a source file the
+    envelope reads, else None."""
+    root = workdir.rstrip("/") + "/"
+    if not path.startswith(root):
+        return None
+    relative = path[len(root):]
+    parts = relative.split("/")
+    if not relative or "node_modules" in parts or any(p.startswith(".") for p in parts):
+        return None
+    if relative.endswith((".d.ts", ".d.mts", ".d.cts")) or not relative.endswith(SOURCE_EXTENSIONS):
+        return None
+    return relative
+
+
+def _dict_or_empty(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+@dataclass
+class SourceReport:
+    """An image's source files, read for `summarize`: what it returned (the
+    files themselves aren't kept), or why they couldn't be read."""
+
+    ref: ImageRef
+    platform: str
+    manifest_digest: str | None = None
+    workdir: str | None = None
+    layers: int = 0
+    layers_read: int = 0
+    bytes_read: int = 0
+    files_read: int = 0
+    skipped: int = 0
+    summary: Any = None
+    error: RegistryError | None = None
+
+
 class _Redirects(HTTPRedirectHandler):
     """Follow a blob's redirect over https only, without the registry's
     credential when the host changes, and without reading the redirect's
@@ -753,6 +805,9 @@ class RegistryReader:
         self._retry_at: dict[tuple[str, str, str, str], float] = {}  # when a failed read is tried again
         self._host_bytes: dict[str, int] = {}  # what each registry host's images hold of the cache
         self._reading: dict[tuple[str, str, str, str], threading.Event] = {}  # reads in flight
+        # RC-554: an MCP server image's summarized sources, by the same key.
+        self._sources: OrderedDict[tuple[str, str, str, str], SourceReport] = OrderedDict()
+        self._sources_retry: dict[tuple[str, str, str, str], float] = {}
         self.cache_bytes = CACHE_BYTES
         self._lock = threading.Lock()
         self.hits = 0
@@ -983,9 +1038,10 @@ class RegistryReader:
             report.deleted = deleted[:MAX_DELETED]
 
     def _read_layer(self, ref: ImageRef, index: int, digest: str, size: int, media_type: str,
-                    deadline: _Deadline, report: ImageReport, max_kept_bytes: int) -> Any:
-        """One layer's entries (image_layers.layer_entries), read to its end
-        and checked against its digest, within `deadline`."""
+                    deadline: _Deadline, report: Any, max_kept_bytes: int,
+                    parse: Callable[[Any], Any] | None = None) -> Any:
+        """One layer's entries (image_layers.layer_entries, or `parse`), read
+        to its end and checked against its digest, within `deadline`."""
         layers_module = _image_layers()
         what = f"layer {index}"
         with self._open(ref, "blobs", digest, None, deadline) as resp:
@@ -1000,7 +1056,8 @@ class RegistryReader:
             else:
                 stream = counted
             try:
-                found = layers_module.layer_entries(_Timed(stream, deadline, what), max_kept_bytes)
+                timed = _Timed(stream, deadline, what)
+                found = parse(timed) if parse is not None else layers_module.layer_entries(timed, max_kept_bytes)
             except (OSError, EOFError, zlib.error, ValueError, http.client.HTTPException) as exc:
                 deadline.check(what)
                 raise RegistryError("PARSE_FAILED", f"layer {index} couldn't be decompressed: "
@@ -1080,6 +1137,107 @@ class RegistryReader:
         finally:
             with self._lock:
                 self._reading.pop(key).set()
+
+    # ── an MCP server's source files (RC-554) ──
+
+    def read_sources(self, ref: ImageRef, summarize: Callable[[dict[str, str], str], Any],
+                     os: str = "linux", arch: str = "amd64") -> "SourceReport":
+        """The image's source files under its WorkingDir (`source_path`),
+        as the last layer leaves them, handed to `summarize(files, workdir)`;
+        what it returns is kept, the files aren't. From the source cache when
+        this digest and platform were read before."""
+        key = (ref.api_host, ref.repository, ref.digest, f"{os}/{arch}")
+        with self._lock:
+            cached = self._sources.get(key)
+            if cached is not None and self.clock() < self._sources_retry.get(key, float("inf")):
+                self._sources.move_to_end(key)
+                self.hits += 1
+                return cached
+            self._sources.pop(key, None)
+            self._sources_retry.pop(key, None)
+            self.misses += 1
+        report = SourceReport(ref, f"{os}/{arch}")
+        files: dict[str, bytes] = {}
+        try:
+            files = self._read_sources(report, os, arch)
+            text = {path: data.decode("utf-8", "replace") for path, data in files.items()}
+            report.files_read = len(text)
+            report.summary = summarize(text, report.workdir or SOURCE_DEFAULT_WORKDIR) if text else None
+        except RegistryError as exc:
+            report.error = exc
+        except Exception as exc:  # noqa: BLE001 - nothing an image holds may raise out of the reader
+            report.error = RegistryError("PARSE_FAILED", f"the image's sources couldn't be read ({exc.__class__.__name__})")
+        finally:
+            files.clear()
+        retry = (RETRY_SECONDS if report.error is not None and report.error.reason in ("NO_SOURCE_ACCESS", "PARSE_FAILED")
+                 else PRIVATE_RETRY_SECONDS if report.error is not None and report.error.reason == "PRIVATE_STORE"
+                 else None)
+        with self._lock:
+            self._sources[key] = report
+            if retry is not None:
+                self._sources_retry[key] = self.clock() + retry
+            while len(self._sources) > SOURCE_CACHE_IMAGES:
+                old, _ = self._sources.popitem(last=False)
+                self._sources_retry.pop(old, None)
+        return report
+
+    def _read_sources(self, report: "SourceReport", os: str, arch: str) -> dict[str, bytes]:
+        layers_module = _image_layers()
+        ref = report.ref
+        manifest, report.manifest_digest = self.read_manifest(ref, os, arch)
+        config = _dict_or_empty(self.read_config(ref, manifest).get("config"))
+        workdir = config.get("WorkingDir")
+        report.workdir = workdir if isinstance(workdir, str) and workdir.startswith("/") else SOURCE_DEFAULT_WORKDIR
+
+        def wanted(path: str) -> bool:
+            return source_path(path, report.workdir or SOURCE_DEFAULT_WORKDIR) is not None
+
+        descriptors = [d for d in manifest["layers"] if isinstance(d, dict)]
+        report.layers = len(descriptors)
+        entries: list[Any] = []
+        kept_bytes, kept_files, kept_names = 0, 0, 0
+        layers_end = time.monotonic() + LAYERS_TIMEOUT_SECONDS
+        try:
+            for index, descriptor in enumerate(descriptors):
+                digest = str(descriptor.get("digest"))
+                size = descriptor.get("size")
+                media_type = str(descriptor.get("mediaType") or "")
+                not_read = f"layers {index} to {len(descriptors) - 1} not read"
+                if not DIGEST.match(digest) or not isinstance(size, int) or size < 0:
+                    raise RegistryError("PARSE_FAILED", f"layer {index} has no digest or size")
+                if report.bytes_read + size > self.layer_budget:
+                    raise BudgetExceeded(f"layer {index} ({size} bytes) would pass the {self.layer_budget}-byte "
+                                         f"layer budget after {report.bytes_read} bytes; {not_read}")
+                if "zstd" in media_type and not zstd_supported():
+                    raise RegistryError("NO_SOURCE_ACCESS", f"layer {index} is zstd, which this Python can't read")
+                left = layers_end - time.monotonic()
+                if left <= 0:
+                    raise RegistryError("SIZE_CAP_EXCEEDED", f"the layers took over {LAYERS_TIMEOUT_SECONDS:g} "
+                                                             f"seconds; {not_read}")
+
+                def parse(stream: Any, left_bytes: int = layers_module.MAX_SOURCE_BYTES - kept_bytes,
+                          left_files: int = layers_module.MAX_SOURCE_FILES - kept_files,
+                          left_names: int = layers_module.MAX_KEPT_BYTES - kept_names) -> Any:
+                    return layers_module.source_entries(stream, wanted, left_bytes, left_files, left_names)
+
+                try:
+                    with _Deadline(min(LAYER_TIMEOUT_SECONDS, left)) as deadline:
+                        found = self._read_layer(ref, index, digest, size, media_type, deadline, report, 0, parse)
+                except ReadTimedOut as exc:
+                    raise RegistryError("SIZE_CAP_EXCEEDED", f"layer {index}: {exc.detail}; {not_read}") from None
+                except (layers_module.LayerCapExceeded, ZstdWindowTooLarge) as exc:
+                    raise RegistryError("SIZE_CAP_EXCEEDED", f"layer {index}: {exc}; {not_read}") from None
+                if found is None:
+                    raise RegistryError("PARSE_FAILED", f"layer {index} isn't a tar")
+                entries.append(found)
+                kept_bytes += sum(len(d) for d in found[0].values())
+                kept_files += len(found[0])
+                kept_names += layers_module.source_names_bytes(found)
+                report.layers_read = index + 1
+        except (URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            raise RegistryError("NO_SOURCE_ACCESS", f"reading the layers: {exc.__class__.__name__}") from None
+        files, report.skipped = layers_module.sources_across(entries)
+        return files
 
     def _evict(self, key: tuple[str, str, str, str]) -> None:
         """Drop one image from the cache, with its bytes (under the lock)."""

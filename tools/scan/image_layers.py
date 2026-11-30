@@ -236,3 +236,121 @@ def deleted_across(layers: list[tuple[dict[str, int], set[str], set[str]]]) -> d
                 bisect.insort(ordered, path)
             present[path] = (index, size)
     return {"layers": len(layers), "deleted": deleted}
+
+
+# ── an MCP server's source files (RC-554) ───────────────────────────────────
+# gke-scan's tool_capability_envelope reads an MCP server's JavaScript or
+# TypeScript from its image (tool_envelope.py), as the code the server runs.
+# Only files a `wanted(path)` picks are read, each up to MAX_SOURCE_FILE_BYTES
+# (a larger one is skipped and counted), MAX_SOURCE_FILES and
+# MAX_SOURCE_BYTES across the image; the same header, pax and kept-names
+# bounds as the deleted-secret walk apply (whiteouts and opaque directories
+# count against MAX_KEPT_BYTES, as there). Text only: nothing is ever run.
+MAX_SOURCE_FILE_BYTES = 512 * 1024
+MAX_SOURCE_FILES = 512
+MAX_SOURCE_BYTES = 4 * 1024 * 1024
+
+
+class SourceLayer(tuple):
+    """(files {path: bytes}, whiteouts, opaque dirs, skipped count) of one layer."""
+
+
+def source_names_bytes(layer: SourceLayer) -> int:
+    """What one layer's whiteouts and opaque directories count against
+    MAX_KEPT_BYTES."""
+    _, whiteouts, opaque, _ = layer
+    return sum(len(path) + ENTRY_OVERHEAD for group in (whiteouts, opaque) for path in group)
+
+
+def source_entries(stream: IO[bytes], wanted: Any, max_bytes: int = MAX_SOURCE_BYTES,
+                   max_files: int = MAX_SOURCE_FILES, max_names: int = MAX_KEPT_BYTES) -> SourceLayer | None:
+    """One uncompressed layer's wanted files with their content, its
+    whiteouts and opaque directories, and how many wanted files were too
+    large to keep; None if not a tar. LayerCapExceeded past `max_bytes`,
+    `max_files` or `max_names` (what is left of the image's), or a header
+    cap."""
+    files: dict[str, bytes] = {}
+    whiteouts: set[str] = set()
+    opaque: set[str] = set()
+    skipped = 0
+    kept = 0
+    names = 0
+
+    def keep_name(group: set[str], name: str) -> None:
+        nonlocal names
+        if name in group:
+            return
+        names += len(name) + ENTRY_OVERHEAD
+        if names > max_names:
+            raise LayerCapExceeded(f"the image's whiteouts and opaque directories are over {max_names} bytes")
+        group.add(name)
+
+    bounded = _HeaderBound(stream)
+    try:
+        with tarfile.open(fileobj=bounded, mode="r|") as layer:
+            layer.pax_headers = _GlobalHeaders(layer.pax_headers)
+            while (member := layer.next()) is not None:
+                layer.members.clear()
+                bounded.member(layer)
+                path = _tar_path(member.name)
+                if len(path) > MAX_PATH:
+                    continue
+                directory, _, base = path.rpartition("/")
+                if base == ".wh..wh..opq":
+                    keep_name(opaque, directory or "/")
+                    continue
+                if base.startswith(".wh."):
+                    if base[4:] not in ("", ".", ".."):
+                        keep_name(whiteouts, f"{directory}/{base[4:]}")
+                    continue
+                if not member.isfile() or not wanted(path):
+                    continue
+                if member.size > MAX_SOURCE_FILE_BYTES:
+                    skipped += 1
+                    continue
+                if len(files) + 1 > max_files or kept + member.size > max_bytes:
+                    raise LayerCapExceeded(f"the image's source files are over {max_files} files or "
+                                           f"{max_bytes} bytes")
+                handle = layer.extractfile(member)
+                data = handle.read(MAX_SOURCE_FILE_BYTES + 1) if handle is not None else b""
+                files[path] = data[:MAX_SOURCE_FILE_BYTES]
+                kept += len(files[path])
+                bounded.member(layer)
+    except tarfile.ReadError:
+        return SourceLayer((files, whiteouts, opaque, skipped)) if bounded.position == 0 else None
+    return SourceLayer((files, whiteouts, opaque, skipped))
+
+
+def sources_across(layers: list[SourceLayer]) -> tuple[dict[str, bytes], int]:
+    """The wanted files as the last layer leaves them (a later layer's copy
+    wins, a whiteout or opaque directory removes), and how many were skipped
+    as too large.
+
+    As in `deleted_across`, the paths present are kept sorted, so what a
+    whiteout or an opaque directory removes is a range found by bisection:
+    the work grows with the whiteouts, not with them times the files."""
+    present: dict[str, bytes] = {}
+    ordered: list[str] = []  # the same paths, sorted
+    skipped = 0
+    for files, whiteouts, opaque, layer_skipped in layers:
+        # A whiteout removes its target and everything under it; an opaque
+        # directory, everything under it. "/" sorts just before "0", so the
+        # paths under d are those from d + "/" up to d + "0".
+        for target, itself in [(t, True) for t in whiteouts] + [(d.rstrip("/"), False) for d in opaque]:
+            if not ordered:
+                break
+            if itself:
+                at = bisect.bisect_left(ordered, target)
+                if at < len(ordered) and ordered[at] == target:
+                    del present[ordered.pop(at)]
+            start = bisect.bisect_left(ordered, target + "/")
+            end = bisect.bisect_left(ordered, target + "0", start)
+            for path in ordered[start:end]:
+                del present[path]
+            del ordered[start:end]
+        for path, data in files.items():
+            if path not in present:
+                bisect.insort(ordered, path)
+            present[path] = data
+        skipped += layer_skipped
+    return present, skipped

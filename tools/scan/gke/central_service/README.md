@@ -21,6 +21,7 @@ gke-scan design, in this same process.
 | [`workload.py`](workload.py) | A pod's `namespace/workload`, with each owner checked through the API |
 | [`enforcement.py`](enforcement.py) | Whether the cluster enforces NetworkPolicies: anetd or calico-node in kube-system |
 | [`pod_fields.py`](pod_fields.py) | The agent container, revision, sidecar and `agent_type` of a pod, and the fields read from the pod spec and the objects around it |
+| [`mcp_servers.py`](mcp_servers.py) | An agent's MCP servers, each one's `tool_capability_envelope`, and the API operations behind them (`http_operations`) |
 
 It shares the scanner's `auth_headers` (`RAIL_AUTH_MODE`), `registration_url`
 and register opener, which refuses redirects, through
@@ -330,6 +331,36 @@ what the pod spec injects. A credential is named the way the scanner's
 so a token budget like `AGENT_LLM_MAX_TOKENS=4096` isn't one. Nothing sends
 these yet: gke-scan's bundle is RC-555.
 
+## MCP servers (RC-554)
+
+[`mcp_servers.py`](mcp_servers.py) gives `tool_capability_envelope` and
+gke-scan's part of `http_operations` for an agent pod:
+
+| Step | How |
+|---|---|
+| Discovery | An MCP server is a pod labeled `rail.datrail.io/mcp-server=true` or annotated `rail.datrail.io/source` (the cluster reader keeps them), reached through the Services that select it |
+| The agent's servers | The Services its pod spec names in a URL-shaped literal env value, such as `AGENT_MCP_URL=http://finretail-mcp-server:23004/mcp`: by its bare name from the agent's own namespace, or `<name>.<namespace>`, `.svc` or `.svc.cluster.local`. A server named only in the agent's config files gives `tool_capability_envelope` ABSENT, with a note: it's the sidecar's `mcp_servers_declared` |
+| The envelope | For a server whose pods carry `rail.datrail.io/source` (where its code comes from), its image is read by digest (`registry.py`'s `read_sources`: the JavaScript and TypeScript under its WorkingDir, never `node_modules`, as the last layer leaves them, read as text and never run) and given to [`tool_envelope.py`](../../tool_envelope.py): each tool it registers and the HTTP calls its handler makes, its network call sites, and whether it touches the filesystem or child processes. Names, routes and hosts only: no code is copied. The annotation is listed as `source` with any userinfo and query dropped and a fragment kept only when it is a path in the repository (`#mcp-server`, else `#[redacted]`), its `repo@commit` kept whole, cut to 512 characters. A route's path is listed without its query or fragment, and each segment but a `{parameter}` goes through `asp_redaction.redact_path_segment`, the rule `redact_url` applies (a vendor-shaped key or any segment of 20 or more characters as `[redacted]`), since a literal in the code can hold a key. What a tool calls is still matched against the upstream's operations on the route as written, kept only as a SHA-256 digest and never listed, so a long route segment doesn't read as uncalled; no pod names are listed, since they change on every rollout and would read as drift. Without the annotation, BLIND with NO_SOURCE_ACCESS. With no JavaScript or TypeScript, BLIND with NOT_COLLECTED_BY_PACK |
+| Upstreams | The URL-shaped literal env values of the server's own pod spec (never one from a Secret), redacted. Each upstream's API spec is asked for, and `not_called_by_any_tool` lists the operations no tool's handler calls |
+| The spec probes | The scanner's `probe_openapi` (RC-512): no credentials, no redirect to another origin, http and https only, 5 seconds a path. On each server's Service (the origin the agent uses) and each upstream, each destination once with the servers it serves. A server behind a context path (`/finretail/mcp`) is asked there too (`/finretail/v3/api-docs`), as the sidecar asks it (`mcp_mount_path`). Only cluster-local names (a bare Service, `*.svc`, `*.cluster.local`) are asked unless `--probe-external` is set; another is listed, and named in the note, as not asked. gke-scan runs in its own namespace, where a bare name is another Service or none, so a name is asked as it resolves where it was written: a server's Service, bare or `<name>.<namespace>` (also an outside name's shape, as in `github.com`), as the `<name>.<namespace>.svc` it matched, and a bare upstream as `<name>.<namespace>.svc` in the server's namespace. Each is listed as it was written, with `asked_as`; an upstream named `<name>.<namespace>` matched no Service and stays outside |
+
+The image reads and the spec probes share one pool of 4 workers (the
+sidecar's `ProbePool`). A server's summarized sources are cached by digest,
+for 64 images; source files are read up to 512 KiB each (a larger one makes
+the server's entry PARTIAL), 512 files and 4 MiB per image, and the envelope
+lists at most 512 tools and 32 hosts a file, 128 in all, each name cut to
+128 characters, a route's path to 256 and a host to 253 (past any of these,
+PARTIAL with SIZE_CAP_EXCEEDED: one server's envelope stays under 1 MiB, so a
+hostile image can't push the bundle past 4 MB), with its
+whiteouts and opaque directories under the same 8 MiB names cap as the
+deleted-secret walk (past any of these caps, BLIND with
+SIZE_CAP_EXCEEDED). When every Service and upstream is outside the cluster
+and none is asked, `http_operations` is BLIND with NOT_COLLECTED_BY_PACK.
+When one of
+several servers can't be read, the envelope is PARTIAL with each server's
+own status, reason and note. Nothing sends these yet: gke-scan's bundle is
+RC-555.
+
 ## Running it
 
 ```sh
@@ -416,6 +447,15 @@ private repository, a Google-identity repository and blob redirects to
 another host, with images built in the test (the test bed's deleted-secret
 layer, its baked test key, a multi-arch index). `tests-python/test_image_layers.py`
 covers the layer walker.
+
+`tests-python/test_gke_scan_mcp.py` covers the MCP servers: on RC-551's
+recorded agent pod and a synthetic MCP server image written to the test bed's
+finretail server's shapes, the server is found through `AGENT_MCP_URL` and its
+envelope matches the research's recorded output (the same tools, routes,
+network call sites and uncalled upstream operations); the missing-annotation,
+config-only, other-language, private-image and partial cases; and, against
+fake services, parsed operations, 401, external hosts with and without
+`--probe-external`, and a redirect to another host not followed.
 
 `tests-python/test_gke_scan_reader.py` covers the configuration (a missing or
 bad value exits 2 naming it; variables over defaults, flags over variables),
