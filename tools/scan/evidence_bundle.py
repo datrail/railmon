@@ -168,6 +168,10 @@ BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # as RAIL_OBSERVED_FILE reports observed_destinations and
 # undeclared_destinations from it (BLIND before), with the runtime source's
 # window_seconds; tool_names stays BLIND, since the file holds no tool calls.
+# Pack 19 also (DR-295): a destination's host is spelled without one
+# trailing dot in declared_destinations, observed_destinations and
+# undeclared_destinations, and a model base URL such as api.anthropic.com.
+# reads canonical rather than unknown_proxy.
 RULE_PACK_VERSION = 19
 
 # The value shape of observed_file_access (DR-154), published in the v1
