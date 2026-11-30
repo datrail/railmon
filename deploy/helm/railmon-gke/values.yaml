@@ -14,6 +14,7 @@ clusterName: ""
 # The namespaces whose labeled pods get the sidecar. Each gets the CA
 # ConfigMap the sidecar trusts gke-scan with, gke-scan's read access, and
 # the agent pods' egress NetworkPolicy. The webhook ignores every other
+# namespace. Each is named: * isn't taken, since each of those is made per
 # namespace.
 enrolledNamespaces: []
 
@@ -88,9 +89,31 @@ gkeScan:
   resources:
     requests:
       cpu: 100m
-      memory: 128Mi
-    limits:
+      # gke-scan holds the cluster reader's copy, each pod's latest sidecar
+      # report and the image cache in memory. To be set from the load run
+      # (RC-558).
       memory: 256Mi
+    limits:
+      memory: 512Mi
+  # gke-scan's settings, in the gke-scan-settings ConfigMap. Seconds between
+  # full lists of the cluster and between each workload's builds
+  # (RAIL_INTERVAL_SECONDS).
+  intervalSeconds: 3600
+  # Bytes of image layers read per image (RAIL_LAYER_BUDGET): a number, or
+  # with K, M, G, Ki, Mi or Gi.
+  layerBudget: 2Gi
+  # Also fetch API specs from hosts outside the cluster (RAIL_PROBE_EXTERNAL).
+  # In-cluster MCP servers' Services and upstreams are asked either way.
+  # Every spec target, in the cluster or out, needs its egress in
+  # networkPolicy.specTargets.
+  probeExternal: false
+  # Send a cluster-only bundle for a labeled workload with no sidecar
+  # (RAIL_REGISTER_WITHOUT_SIDECAR). Leave it off until Rail Center keeps an
+  # agent's skills when such a bundle comes in (RC-519).
+  registerWithoutSidecar: false
+  # Rail Center's /data-guardrail route (RAIL_DATA_GUARDRAIL_URL). Empty:
+  # nothing is sent there.
+  dataGuardrailUrl: ""
 
 webhook:
   replicas: 2
@@ -120,8 +143,8 @@ networkPolicy:
     # namespace's own work as well: NetworkPolicies add up.
     extraEgress: []
   # gke-scan accepts only labeled pods from enrolled namespaces, and reaches
-  # only Rail Center, the Kubernetes API, DNS, the metadata server and the
-  # spec targets. The webhook accepts the API server and reaches nothing.
+  # only Rail Center, the Kubernetes API, DNS, the metadata server, the image
+  # registries and the spec targets. The webhook accepts the API server and reaches nothing.
   railSystem:
     enabled: true
   dns:
@@ -148,8 +171,21 @@ networkPolicy:
       port: 80
     - cidr: 169.254.169.252/32
       port: 988
+  # The image registries gke-scan reads agents' and MCP servers' images from
+  # (RC-553), as CIDRs, since a NetworkPolicy can't match a hostname. For
+  # Artifact Registry through Private Google Access, private.googleapis.com's
+  # 199.36.153.8/30 (with *.pkg.dev resolving there); otherwise Google's
+  # published ranges (https://www.gstatic.com/ipranges/goog.json). Another
+  # registry needs its own addresses and those of where it redirects blobs.
+  # Empty: gke-scan reaches no registry, and each image read fails, unless
+  # another NetworkPolicy allows it.
+  registryCidrs: []
+  registryPorts: [443]
   # What gke-scan probes for API specs, as NetworkPolicyEgressRule items
-  # (to and ports), added to its egress as they are.
+  # (to and ports), added to its egress as they are: the MCP servers'
+  # Services and their upstreams in the cluster (RC-554, asked by default),
+  # and outside hosts with gkeScan.probeExternal. Empty: no spec probe gets
+  # out, so no server's spec can be read.
   specTargets: []
 
 tls:

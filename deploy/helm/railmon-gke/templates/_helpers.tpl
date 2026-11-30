@@ -19,6 +19,9 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- if not .Values.enrolledNamespaces -}}
 {{- fail "enrolledNamespaces is required: the namespaces whose labeled pods get the scan sidecar" -}}
 {{- end -}}
+{{- if has "*" .Values.enrolledNamespaces -}}
+{{- fail "enrolledNamespaces can't be *: the webhook, the CA ConfigMap the sidecar trusts and the agents' egress NetworkPolicy are made per namespace, so the chart needs each one named. gke-scan's own --namespaces '*' works outside the chart" -}}
+{{- end -}}
 {{- if has .Release.Namespace .Values.enrolledNamespaces -}}
 {{- fail (printf "enrolledNamespaces can't include %s, the chart's own namespace" .Release.Namespace) -}}
 {{- end -}}

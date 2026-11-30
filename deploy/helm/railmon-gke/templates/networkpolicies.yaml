@@ -45,7 +45,7 @@ spec:
 ---
 # gke-scan accepts only labeled pods from enrolled namespaces, on its port,
 # and reaches only Rail Center, the Kubernetes API, DNS, the metadata server
-# (its Google identity) and the spec targets. Its path out of the cluster
+# (its Google identity), the image registries (RC-557) and the spec targets. Its path out of the cluster
 # (Cloud NAT on private nodes) is the only one.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -95,6 +95,18 @@ spec:
             cidr: {{ .cidr }}
       ports:
         - {protocol: TCP, port: {{ .port }}}
+    {{- end }}
+    {{- with $np.registryCidrs }}
+    # The image registries gke-scan reads images from by digest (RC-553).
+    - to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        {{- range $np.registryPorts }}
+        - {protocol: TCP, port: {{ . }}}
+        {{- end }}
     {{- end }}
     {{- include "railmon-gke.dnsEgress" . | nindent 4 }}
     {{- with $np.specTargets }}

@@ -10,6 +10,20 @@ allow. An agent that reached its MCP servers or model endpoint without a
 policy needs one now. To leave egress to your own policies, set
 networkPolicy.agentEgress.enabled=false (they must then allow gke-scan and DNS).
 {{- end }}
+{{- if and .Values.networkPolicy.railSystem.enabled (not .Values.networkPolicy.registryCidrs) }}
+
+NOTE: networkPolicy.registryCidrs is empty, so gke-scan's NetworkPolicy lets it
+reach no image registry, and it can't read the agents' images (their user,
+framework and deleted secrets) unless another policy allows it. For Artifact
+Registry through Private Google Access: networkPolicy.registryCidrs={199.36.153.8/30}.
+{{- end }}
+{{- if and .Values.networkPolicy.railSystem.enabled (not .Values.networkPolicy.specTargets) }}
+
+NOTE: networkPolicy.specTargets is empty, so gke-scan's NetworkPolicy lets no
+spec probe out, not even to the MCP servers' Services in the cluster, so no
+server's spec can be read. Add an egress rule for each MCP server's
+namespace and port (and for outside hosts, with gkeScan.probeExternal).
+{{- end }}
 
 What the webhook had to guess for a pod (its UID, its config volume) is on the
 pod: kubectl describe pod <pod> | grep scan-sidecar-warnings

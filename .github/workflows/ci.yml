@@ -322,6 +322,10 @@ jobs:
       - name: Pod-mode scan in the image, read-only and unprivileged
         run: python3 tests/scan_sidecar_acceptance.py --image scan-sidecar:ci
 
+      # RC-557: gke-scan as the chart runs it, against a fake Kubernetes API.
+      - name: gke-scan starts in the image, read-only and unprivileged
+        run: python3 tests/gke_scan_container_acceptance.py --image scan-sidecar:ci
+
       - name: Image size
         run: |
           docker image inspect scan-sidecar:ci --format 'image size: {{.Size}} bytes'
@@ -382,3 +386,34 @@ jobs:
           set -euo pipefail
           python3 tests/extract_sidecar_spec.py "$RUNNER_TEMP/railmon-gke.yaml" > "$RUNNER_TEMP/sidecar.json"
           RAILMON_SIDECAR_SPEC="$RUNNER_TEMP/sidecar.json" python3 -m unittest tests-python/test_scan_webhook.py
+
+      # RC-557: gke-scan reads only what it needs, never a Secret or a write,
+      # and in kube-system only the enforcers; its settings are checked.
+      - name: gke-scan's RBAC and settings
+        run: |
+          set -euo pipefail
+          python3 tests/chart_rbac_check.py "$RUNNER_TEMP/railmon-gke.yaml"
+          # gke-scan's egress to the registry ci/test-values.yaml names.
+          grep -q 'cidr: 199.36.153.8/30' "$RUNNER_TEMP/railmon-gke.yaml"
+          render() {
+            helm template railmon-gke deploy/helm/railmon-gke -n rail-system \
+              -f deploy/helm/railmon-gke/ci/test-values.yaml "$@"
+          }
+          # Each of these is refused: the chart needs each namespace named,
+          # and a setting gke-scan would refuse at start is refused here.
+          for bad in 'enrolledNamespaces={*}' gkeScan.intervalSeconds=0 gkeScan.layerBudget=2GB \
+                     gkeScan.probeExternal=yes gkeScan.registerWithoutSidecar=1 \
+                     gkeScan.dataGuardrailUrl=rail-center.example.com; do
+            if render --set "$bad" > /dev/null 2>&1; then
+              echo "::error::the chart rendered with $bad"
+              exit 1
+            fi
+          done
+          # A byte count in a values file stays a whole number.
+          printf 'gkeScan:\n  layerBudget: 1073741824\n  intervalSeconds: 86400\n' > "$RUNNER_TEMP/big-values.yaml"
+          render -f "$RUNNER_TEMP/big-values.yaml" > "$RUNNER_TEMP/big.yaml"
+          grep -q 'RAIL_LAYER_BUDGET: "1073741824"' "$RUNNER_TEMP/big.yaml"
+          grep -q 'RAIL_INTERVAL_SECONDS: "86400"' "$RUNNER_TEMP/big.yaml"
+          # A data-guardrail URL is taken as given.
+          render --set gkeScan.dataGuardrailUrl=https://rail-center.example.com/data-guardrail > "$RUNNER_TEMP/url.yaml"
+          grep -q 'RAIL_DATA_GUARDRAIL_URL: "https://rail-center.example.com/data-guardrail"' "$RUNNER_TEMP/url.yaml"

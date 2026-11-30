@@ -34,6 +34,9 @@ spec:
       labels:
         app.kubernetes.io/name: gke-scan
         {{- include "railmon-gke.labels" . | nindent 8 }}
+      annotations:
+        # A change to gke-scan's settings restarts it.
+        checksum/settings: {{ include (print $.Template.BasePath "/gke-scan-settings.yaml") . | sha256sum }}
     spec:
       serviceAccountName: gke-scan
       {{- with .Values.imagePullSecrets }}
@@ -47,6 +50,11 @@ spec:
           image: {{ include "railmon-gke.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: ["gke-scan"]
+          # Its settings (gke-scan-settings.yaml); a variable under env wins
+          # over one of the same name here.
+          envFrom:
+            - configMapRef:
+                name: gke-scan-settings
           env:
             - name: RAIL_CLUSTER_NAME
               value: {{ .Values.clusterName | quote }}
@@ -128,7 +136,9 @@ subjects:
 ---
 # Read access to a pod and the owners it names, bound in enrolled namespaces
 # only. rollouts.argoproj.io even without Argo: without it every read is 403,
-# not 404, and every post is answered 503.
+# not 404, and every post is answered 503. The cluster reader (RC-550,
+# cluster_reader.py) lists and watches the pods, Services, NetworkPolicies and
+# claims in each enrolled namespace (RC-557).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -137,8 +147,11 @@ metadata:
     {{- include "railmon-gke.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["get"]
+    resources: ["pods", "services", "persistentvolumeclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
     resources: ["replicasets", "deployments", "statefulsets", "daemonsets"]
     verbs: ["get"]
@@ -166,3 +179,34 @@ subjects:
     name: gke-scan
     namespace: {{ $ns }}
 {{- end }}
+---
+# The enrolled namespaces themselves, by name (RC-557): the cluster reader
+# lists and watches each with a metadata.name field selector, which
+# resourceNames allows. Namespaces are cluster-scoped, so this one is bound
+# cluster-wide, and reads nothing it doesn't name.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rail-gke-scan-namespace-reader
+  labels:
+    {{- include "railmon-gke.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: {{ toJson .Values.enrolledNamespaces }}
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rail-gke-scan-namespace-reader
+  labels:
+    {{- include "railmon-gke.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rail-gke-scan-namespace-reader
+subjects:
+  - kind: ServiceAccount
+    name: gke-scan
+    namespace: {{ $ns }}

@@ -1,0 +1,43 @@
+{{- $s := .Values.gkeScan -}}
+{{- /* A number in values YAML is a float64 to helm, printed 1.073741824e+09
+       past six digits: give it as an integer before reading it as text. */ -}}
+{{- $interval := $s.intervalSeconds -}}
+{{- if and (kindIs "float64" $interval) (eq $interval (float64 (int64 $interval))) }}{{ $interval = int64 $interval }}{{ end -}}
+{{- $budget := $s.layerBudget -}}
+{{- if and (kindIs "float64" $budget) (eq $budget (float64 (int64 $budget))) }}{{ $budget = int64 $budget }}{{ end -}}
+{{- if not (regexMatch "^[1-9][0-9]*$" (toString $interval)) -}}
+{{- fail (printf "gkeScan.intervalSeconds is a whole number of seconds, at least 1, not %v" $s.intervalSeconds) -}}
+{{- end -}}
+{{- if not (regexMatch "^[1-9][0-9]*([KMG]i?)?$" (toString $budget)) -}}
+{{- fail (printf "gkeScan.layerBudget is a number of bytes, or with K, M, G, Ki, Mi or Gi, not %v" $s.layerBudget) -}}
+{{- end -}}
+{{- range $key := list "probeExternal" "registerWithoutSidecar" -}}
+{{- if not (kindIs "bool" (index $s $key)) -}}
+{{- fail (printf "gkeScan.%s is true or false, not %v" $key (index $s $key)) -}}
+{{- end -}}
+{{- end -}}
+{{- /* As gke_scan.py's parse_http_url: an http or https URL with a host. */ -}}
+{{- with $s.dataGuardrailUrl -}}
+{{- if not (and (kindIs "string" .) (regexMatch "(?i)^https?://[^/?#]+" .)) -}}
+{{- fail (printf "gkeScan.dataGuardrailUrl is an http or https URL with a host, not %v" .) -}}
+{{- end -}}
+{{- end -}}
+# gke-scan's settings beyond the intake's (RC-557), as the variables
+# gke_scan.py reads (tools/scan/gke/central_service/README.md, Running it).
+# The Deployment takes them with envFrom, and its pod template carries their
+# checksum, so changing one restarts gke-scan.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gke-scan-settings
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "railmon-gke.labels" . | nindent 4 }}
+data:
+  RAIL_INTERVAL_SECONDS: {{ toString $interval | quote }}
+  RAIL_LAYER_BUDGET: {{ toString $budget | quote }}
+  RAIL_PROBE_EXTERNAL: {{ $s.probeExternal | toString | quote }}
+  RAIL_REGISTER_WITHOUT_SIDECAR: {{ $s.registerWithoutSidecar | toString | quote }}
+  {{- with $s.dataGuardrailUrl }}
+  RAIL_DATA_GUARDRAIL_URL: {{ . | quote }}
+  {{- end }}
