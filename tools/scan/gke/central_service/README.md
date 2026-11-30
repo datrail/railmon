@@ -2,17 +2,21 @@
 
 `railmon gke-scan` is the central GKE service: one per cluster, a single
 replica in the `rail-system` namespace. It reads what the cluster declares
-about each agent pod through the Kubernetes API, and it relays each scan
-sidecar's bundle to Rail Center. The sidecar is in [`../sidecar/`](../sidecar/README.md).
+about each agent pod through the Kubernetes API, takes each scan sidecar's
+report on its intake, and merges the two into one evidence bundle per
+workload, which it sends to Rail Center. It is the only writer for a
+workload's key. The sidecar is in [`../sidecar/`](../sidecar/README.md).
 
-So far it is the sidecar intake (RC-515) and the cluster reader (RC-550),
-which keeps a watched copy of the enrolled namespaces. The cluster field
-collectors and its own bundle per workload come in the later tasks of the
-gke-scan design, in this same process.
+One process runs the sidecar intake (RC-515), the cluster reader (RC-550),
+the field collectors (RC-551 to RC-554), and the bundle builder and scheduler
+(RC-555). Delivery's dedupe and retries, logs, metrics and health are RC-556.
 
 | File | What it does |
 |---|---|
-| [`gke_scan.py`](gke_scan.py) | The entry point: configuration, the relay to Rail Center, SIGTERM |
+| [`gke_scan.py`](gke_scan.py) | The entry point: configuration, the post to Rail Center, the wiring, SIGTERM |
+| [`reports.py`](reports.py) | Each pod's latest checked sidecar report, current for two sidecar intervals |
+| [`bundle.py`](bundle.py) | `build_cluster_bundle`: which pod's view, what is sent, and the merge into one verified v1 bundle |
+| [`scheduler.py`](scheduler.py) | When each workload is built and sent: 10 seconds after its last change, and every interval |
 | [`registry.py`](registry.py) | An image's manifest, config and layers, read by digest from its registry |
 | [`image_fields.py`](image_fields.py) | `user`, `framework_identity`, `credential_provenance` and `in_layer_deleted_secrets`, from the pod spec and the image |
 | [`intake.py`](intake.py) | The intake's HTTPS server and its checks |
@@ -36,7 +40,7 @@ path as Rail Center's, so the sidecar's reporter only needs a different
 `--center-url`. It authenticates with its projected service account token
 (audience `gke-scan`) as a bearer token.
 
-Before anything is relayed, gke-scan checks, in order:
+Before anything is kept, gke-scan checks, in order:
 
 | Check | Refused with |
 |---|---|
@@ -50,25 +54,23 @@ Before anything is relayed, gke-scan checks, in order:
 | The token's pod still exists with that UID and is labeled `rail.datrail.io/scan=true` | 403 |
 | The whole `sandbox_name` is the pod's own `namespace/workload`, with each owner it names checked through the API ([below](#the-workload)) | 403 |
 | The post names no `?agent_key=` | 422 |
-| No other bundle from the same pod is being relayed | 409 |
+| No other bundle from the same pod is being taken | 409 |
 
-A bundle that fails any check is refused and never relayed. If the
-Kubernetes API can't answer a check, the answer is 503, which the sidecar
-retries.
+A bundle that fails any check is refused and never kept. If the Kubernetes
+API can't answer a check, the answer is 503, which the sidecar retries.
 
-A bundle that passes goes to Rail Center's `/v1/agents/register` unchanged,
-byte for byte, with `X-Rail-Source: sidecar` and `X-Rail-Pod-UID`, under
-gke-scan's own credential (`RAIL_AUTH_MODE=gcp`: its Google identity through
-Workload Identity). gke-scan doesn't parse it beyond the checks, merge,
-change or retry it.
+A bundle that passes is kept, in memory, as its pod's latest report
+([`reports.py`](reports.py), RC-555), its workload is marked changed, and the
+sidecar gets 202. Nothing a sidecar sends reaches Rail Center as it is:
+gke-scan takes its in-pod view into the workload's merged bundle
+([below](#the-bundle-rc-555)). Until RC-555 the intake relayed each bundle
+to Rail Center unchanged; the merge replaced that (the gke-scan design's
+"One gke-scan per cluster, merging both views").
 
-No `?agent_key=` is ever relayed. A v1 bundle names no key of its own, and
-Rail Center files one under the `?agent_key=` it comes with, so passing a
-key on would let a pod with a valid token file its bundle under another
-agent's key, in any namespace, past every check above. Without one, Rail
-Center files the bundle under its `host_id` and `sandbox_name`, both of which
-gke-scan checks. A sidecar run with `--agent-key` or `RAIL_AGENT_KEY` gets
-422, final, rather than having its key dropped without a word.
+No `?agent_key=` is ever taken. A report is kept under its checked
+`host_id` and `sandbox_name`, never a key a pod names, and a sidecar run with
+`--agent-key` or `RAIL_AGENT_KEY` gets 422, final, rather than having its key
+dropped without a word.
 
 ### The workload
 
@@ -123,15 +125,8 @@ a CronJob's run (`<name>-<8 digits>`), which the sidecar keys as `<name>`, and
 a CronJob's run in the moment before the CronJob lists it as active; the
 sidecar's next scan sends again.
 
-| Rail Center answers | The sidecar gets |
-|---|---|
-| 2xx, 409, 413, 422, 429 or any other 4xx | The same status and body, with any `Retry-After` |
-| 401 or 403 (gke-scan's credential refused) | 503 |
-| 5xx | 503, with any `Retry-After` |
-| No answer (refused, timed out), or gke-scan couldn't get its credential | 503 |
-
-None of the 503s is the sidecar's to fix. Its reporter retries them with its
-own backoff ([RC-513](../sidecar/README.md#reporting-to-gke-scan-rc-513)).
+A 503 is never the sidecar's to fix. Its reporter retries it with its own
+backoff ([RC-513](../sidecar/README.md#reporting-to-gke-scan-rc-513)).
 
 The pod check answers from the cluster reader's watched copy when the copy
 has the token's pod with the token's UID, and reads the pod from the
@@ -187,8 +182,8 @@ must be `<name>.<namespace>`, `.svc` or `.svc.cluster.local`. A pod's workload
 is read from the API once per pod UID and owner references; when its owners
 can't be read, it's tried again on the pod's next change. Those reads happen
 before the copy is locked, and a change's workloads come from what was read,
-so a slow API server never holds up the intake's pod check. Nothing consumes the
-changes yet: the bundle builder and scheduler ([RC-555](https://railxia.atlassian.net/browse/RC-555)) will.
+so a slow API server never holds up the intake's pod check. The scheduler
+([below](#the-bundle-rc-555)) builds each workload a change names.
 
 ## Pod-spec fields (RC-551)
 
@@ -239,7 +234,7 @@ it. What its peers allow is `egress_containment`'s to say (RC-552).
 
 The attributes are built with the scanner's own helpers, handed in, so they
 have its shape; `authored_by` is added where gke-scan's bundle is built
-(RC-555). Nothing sends them yet.
+([below](#the-bundle-rc-555)).
 
 ## Image fields (RC-553)
 
@@ -251,8 +246,21 @@ container's status `imageID`), never by tag, with [`registry.py`](registry.py):
 | Artifact Registry and Container Registry (`*-docker.pkg.dev`, `gcr.io`, `*.gcr.io`) | gke-scan's Google identity: an access token from the metadata server, through Workload Identity. Needs `roles/artifactregistry.reader` on each repository (the setup script, RC-557) |
 | Any other | An anonymous pull token from the token endpoint the registry's `WWW-Authenticate` names, as the public reads it. A registry that still refuses holds a private image: PRIVATE_STORE |
 
-An image index (multi-arch) is followed to the manifest for the node's OS and
-architecture (`linux/amd64` unless the caller says otherwise). Manifests and
+gke-scan must be able to reach the registries. The chart's NetworkPolicy for
+gke-scan allows only what `networkPolicy.registryCidrs` lists (addresses, since a
+NetworkPolicy can't match a hostname). With none, `gkeScan.registryAccess:
+auto` sets `RAIL_REGISTRY_ACCESS=false`, as `--no-registry-access` does, so
+the image fields and `tool_capability_envelope` say the image isn't read
+rather than each build waiting out a deadline on a read the policy drops.
+
+An image index (multi-arch) is followed to the manifest for the pod's OS and
+architecture, as its spec pins them (`image_fields.pod_platform`: the
+`kubernetes.io/os` and `kubernetes.io/arch` nodeSelector, else the one value
+its required node affinity allows). An unpinned pod is read as `linux/amd64`.
+On GKE an arm64 pod pins `kubernetes.io/arch`. gke-scan doesn't read Nodes,
+so a pod that tolerates the arm64 taint without selecting arm64 is still
+read as amd64. The agent's image is read for the agent pod's platform, and
+an MCP server's for its own pod's. Manifests and
 configs get 10 seconds and 4 MiB each, and each is checked against its
 digest. Each layer gets 120 seconds, and an image's layers 10 minutes in all.
 These are deadlines, not socket timeouts: when one passes the read's sockets
@@ -309,10 +317,12 @@ more often while it stays in the cache however often the image is asked
 for, so a registry that always fails a read halfway can't have every scan
 download the image again. A refusal (PRIVATE_STORE) is kept for 30 minutes,
 so a permission granted later is seen within that. While one thread reads an
-image, another asking for it waits up to 60 seconds for that answer rather
-than reading it alongside, and past that answers NO_SOURCE_ACCESS (not
-cached), so a slow registry holds one thread, not every thread that asks
-for its image.
+image, or an MCP server image's source files, another asking for it waits up
+to 60 seconds for that answer rather than reading it alongside, and past that
+answers NO_SOURCE_ACCESS (not cached), so a slow registry holds one thread,
+not every thread that asks for its image. Builds run 4 at a time and
+workloads share MCP server images, so without this each build would
+download the same layers.
 
 From the pod spec and that image, [`image_fields.py`](image_fields.py) gives:
 
@@ -328,8 +338,7 @@ With `--no-registry-access`, nothing is read: `framework_identity` and
 only from a `runAsUser`, and `credential_provenance` is PARTIAL with only
 what the pod spec injects. A credential is named the way the scanner's
 `credential_inventory` names one (`looks_secret`, `is_benign_secret_name`),
-so a token budget like `AGENT_LLM_MAX_TOKENS=4096` isn't one. Nothing sends
-these yet: gke-scan's bundle is RC-555.
+so a token budget like `AGENT_LLM_MAX_TOKENS=4096` isn't one.
 
 ## MCP servers (RC-554)
 
@@ -350,16 +359,87 @@ for 64 images; source files are read up to 512 KiB each (a larger one makes
 the server's entry PARTIAL), 512 files and 4 MiB per image, and the envelope
 lists at most 512 tools and 32 hosts a file, 128 in all, each name cut to
 128 characters, a route's path to 256 and a host to 253 (past any of these,
-PARTIAL with SIZE_CAP_EXCEEDED: one server's envelope stays under 1 MiB, so a
-hostile image can't push the bundle past 4 MB), with its
-whiteouts and opaque directories under the same 8 MiB names cap as the
-deleted-secret walk (past any of these caps, BLIND with
-SIZE_CAP_EXCEEDED). When every Service and upstream is outside the cluster
+PARTIAL with SIZE_CAP_EXCEEDED: one server's envelope stays under 1 MiB). The
+envelope's server entries take at most 2 MiB in all (`MAX_ENVELOPE_BYTES`),
+since an agent can name 32 servers and a bundle past 4 MB isn't sent: a
+server whose entry would pass that, after the servers before it, is listed
+by name only, BLIND with SIZE_CAP_EXCEEDED. An image's
+whiteouts and opaque directories come under the same 8 MiB names cap as the
+deleted-secret walk (past it, or past 512 files or 4 MiB, BLIND with
+SIZE_CAP_EXCEEDED). A source read cut short by a layer's deadline is
+SIZE_CAP_EXCEEDED too, but is tried again after 5 minutes, like a network
+failure, rather than kept until it leaves the cache. When every Service and upstream is outside the cluster
 and none is asked, `http_operations` is BLIND with NOT_COLLECTED_BY_PACK.
 When one of
 several servers can't be read, the envelope is PARTIAL with each server's
-own status, reason and note. Nothing sends these yet: gke-scan's bundle is
-RC-555.
+own status, reason and note. The bundle merges this `http_operations` with
+the sidecar's ([below](#the-bundle-rc-555)).
+
+## The bundle (RC-555)
+
+For each workload, [`bundle.py`](bundle.py) reads its pods from the cluster
+reader's copy and its sidecars' current reports, and decides what is sent:
+
+| The workload's pods | Sent |
+|---|---|
+| A Ready pod with a current report | The merged bundle, `agent_type` from the report |
+| The sidecar, and no Ready pod with a current report (a new pod before its first report, or a dead sidecar) | Nothing: the workload waits for a report |
+| No sidecar, the `rail.datrail.io/agent-type` label, and a Ready pod | A cluster-only bundle, with `agent_type` from the label and the in-pod attributes BLIND, only with `--register-without-sidecar` (until RC-519 lands); else nothing |
+| No sidecar and no label | Nothing |
+| None (scaled to zero, deleted) | Nothing, and the workload is forgotten |
+
+**Which pod's view.** The pods are grouped by revision, newest first by
+their pods' creation times. The in-pod view comes from a Ready pod on the
+newest revision that has a Ready pod with a current report (one that
+arrived within two `--sidecar-interval`s): the newest report, ties broken by
+pod name. An older revision is used only while every newer one has none,
+and then `image_digest`'s note names the newer revision and its pods (a
+stuck rollout). Every other current report on that revision is compared
+with the chosen one on each in-pod attribute's status, reason and value,
+with each pod's own name, UID and node taken out and `agent_instance` left
+aside; an attribute that differs gets a note naming the pods.
+
+**The merge.**
+
+| Attribute | From |
+|---|---|
+| The cluster fields: `image_digest`, `mounts`, `user`, `permissions`, `sandbox_network_policy`, `egress_containment`, `declared_ports`, `services_exposing_agent`, `credential_provenance`, `in_layer_deleted_secrets`, `tool_capability_envelope` | gke-scan, over the chosen revision's Ready pods; image and MCP fields from the chosen pod. The report's copies are never used |
+| `agent_instance` | gke-scan: every pod with its name, UID, node, revision, Ready and `has_sidecar`, `pod` and `in_pod_view_from` naming the pod the in-pod view came from (none for a cluster-only bundle), at most 256 pods. The report's is never used |
+| `http_operations` | Both, merged by destination: the sidecar's for its MCP servers' origins (RC-512), gke-scan's for Services and MCP servers' upstreams. A destination both list keeps the newer entry that served a spec (the report's arrival against gke-scan's build), else the newer one, so its status is the better of the two; the attribute's status is worked out over the merged list as each side's is |
+| `framework_identity`, `owner` | The report's, unless it has no value (not ANSWERED, PARTIAL or TEMPLATED); then gke-scan's: the image config's runtime versions, and the namespace's `rail.datrail.io/owner` label, with a note |
+| Everything else, `agent_type` included | The report |
+
+The envelope is gke-scan's: `host_id` is `--cluster-name`, `sandbox_name` the
+workload's key, a new `bundle_id`, the build's `collected_at` and gke-scan's
+rule pack. `attestations` and `inputs_attempted` are the report's, with
+`image` and `manifest` gke-scan's. Each gke-scan attribute that carries a
+value has `authored_by` `platform`, but `http_operations` (tier
+`interrogated`) and `tool_capability_envelope`, `external`. A bundle that
+fails `verify_bundle`, or whose compact JSON passes 4 MB, is never sent, and
+is logged and counted.
+
+**When.** [`scheduler.py`](scheduler.py) builds a workload 10 seconds after
+the last change that names it (a pod, a Service, a NetworkPolicy, a claim,
+the namespace, an MCP server, a sidecar report kept or expired), so a
+rollout's burst gives one build, and again every `--interval`. At most 4
+builds run at a time, one per workload; a workload changed during its build
+is built again after it. A workload isn't built while the reader's copy of
+its namespace is older than two intervals, or not listed yet. Each tick drops
+reports past two sidecar intervals and those of pods that are gone, and
+rebuilds their workloads, so a sidecar silent for two intervals stops its
+workload's delivery. A pod is gone once the reader's copy has had it since
+its report arrived and no longer does. A report from a pod the copy hasn't
+had yet is kept until the pod shows up, or until it is two sidecar
+intervals old. The intake reads such a pod from the API, for example when
+the watch is running behind.
+
+Each build is one log line: the workload, what was decided and why, its pods
+and those without the sidecar, the count of each status, and Rail Center's
+answer. gke-scan posts the bundle to `/v1/agents/register` with its own
+credential (`RAIL_AUTH_MODE=gcp`: its Google identity through Workload
+Identity), no `agent_key`, never following a redirect; Rail Center files it
+under its `host_id` and `sandbox_name`. Dedupe, retries and backoff are
+RC-556's.
 
 ## Running it
 
@@ -383,7 +463,7 @@ With `RAIL_AUTH_MODE=gcp` and `RAIL_AUTH_AUDIENCE` set to Rail Center's URL.
 | `--kube-api-url`, `--kube-token-file`, `--kube-ca-file` | | the in-cluster API and gke-scan's service account, where Kubernetes mounts them |
 | `--namespaces` | `RAIL_NAMESPACES` | required: the enrolled namespaces, comma-separated, or `*` for every namespace |
 | `--label-selector` | `RAIL_LABEL_SELECTOR` | `rail.datrail.io/scan=true`: the agent pods |
-| `--interval` | `RAIL_INTERVAL_SECONDS` | `3600`: seconds between full lists (and, with RC-555, resends) |
+| `--interval` | `RAIL_INTERVAL_SECONDS` | `3600`: seconds between full lists and between each workload's builds |
 | `--registry-access`, `--no-registry-access` | `RAIL_REGISTRY_ACCESS` | yes: read images from their registry (RC-553) |
 | `--layer-budget` | `RAIL_LAYER_BUDGET` | `2Gi`: bytes of image layers read per image, plain or with `K`, `M`, `G`, `Ki`, `Mi`, `Gi` (RC-553) |
 | `--probe-external`, `--no-probe-external` | `RAIL_PROBE_EXTERNAL` | no: fetch API specs from hosts outside the cluster (RC-554) |
@@ -394,13 +474,15 @@ With `RAIL_AUTH_MODE=gcp` and `RAIL_AUTH_AUDIENCE` set to Rail Center's URL.
 A flag wins over its variable, and a variable over the default. A true or
 false variable takes `true`, `false`, `yes`, `no`, `on`, `off`, `1` or `0`. A
 missing required value, or one that doesn't parse, exits 2 and names it.
-Only the reader's settings are used so far; the rest are read now for the
-tasks named. SIGTERM stops taking posts, gives relays in flight up to 10
-seconds, and exits 0.
+`--data-guardrail-url` is read now for the task that sends there. SIGTERM
+stops taking posts and building, gives posts in flight (sidecars' to the
+intake, and gke-scan's builds and posts to Rail Center) up to 10 seconds in
+all, abandons the rest, and exits 0.
 
 gke-scan needs `create` on `tokenreviews` (the `system:auth-delegator`
 ClusterRole), and `get` in enrolled namespaces on pods, and on the controllers
-it checks a pod's owners against:
+it checks a pod's owners against (the chart's `rail-gke-scan-workload-reader`,
+which also holds the cluster reader's verbs below):
 
 | API group | Resources |
 |---|---|
@@ -414,7 +496,8 @@ checks permission before it looks for the resource, so without the rule
 every read is refused (403) rather than not found (404), and every
 sidecar's post is answered 503 until it's granted. The log line names the
 read that was refused. The [`railmon-gke` chart](../../../../deploy/helm/railmon-gke/README.md)
-grants exactly this, and runs gke-scan with its Service and NetworkPolicy (RC-518).
+grants this and the cluster reader's reads, and runs gke-scan with its
+Service and NetworkPolicy (RC-518).
 
 The cluster reader also needs `list` and `watch`, in each enrolled namespace,
 on `pods`, `services`, `persistentvolumeclaims` and
@@ -429,10 +512,23 @@ intake's pod check reads the API as before.
 ## Tests
 
 `tests-python/test_gke_scan_intake.py` runs the intake on loopback with a
-mocked TokenReview and pod read, and relays through the real relay to a fake
-Rail Center. It covers every check, every Rail Center answer, one bundle per
-pod at a time, HTTPS with a test certificate, and `KubeClient` against a fake
-Kubernetes API.
+mocked TokenReview and pod read, keeping what passes in the real report
+store. It covers every check, one bundle per pod at a time, HTTPS with a test
+certificate, gke-scan's post against a fake Rail Center (its credential, no
+agent key, no redirect, each answer as it was), and `KubeClient` against a
+fake Kubernetes API.
+
+`tests-python/test_gke_scan_bundle.py` covers the bundle and the scheduler,
+with reports copied from a real pod-mode scan: a rollout reported only once
+the new revision has a Ready pod with a report, a stuck rollout's note, a pod
+without the sidecar, each attribute from its source, `http_operations`
+merged by destination, two replicas (the newest report, a differing one
+named, per-pod values not counted as differences), what is sent for each
+kind of workload, the research's recorded pods passing `verify_bundle`, an
+invalid or oversized bundle not sent; and, with a fake clock, a burst giving
+one build, a report or a Service change rebuilding what it affects, interval
+resends, and scaling to zero, a silent sidecar or a stale copy stopping
+delivery; and one run through the real cluster reader to a fake Rail Center.
 
 `tests-python/test_gke_scan_pod_fields.py` covers the resolver and the
 pod-spec fields: every workload kind keys as the sidecar's `workload_name`

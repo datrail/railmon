@@ -46,7 +46,9 @@ spec:
 # gke-scan accepts only labeled pods from enrolled namespaces, on its port,
 # and reaches only Rail Center, the Kubernetes API, DNS, the metadata server
 # (its Google identity), the image registries (RC-557) and the spec targets. Its path out of the cluster
-# (Cloud NAT on private nodes) is the only one.
+# (Cloud NAT on private nodes) is the only one. With no registryCidrs,
+# gkeScan.registryAccess auto turns its registry reads off (gke-scan.yaml),
+# since this policy would drop them.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

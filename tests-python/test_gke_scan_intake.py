@@ -1,12 +1,14 @@
-"""RC-515: gke-scan's sidecar intake relays the sidecar's bundle.
+"""RC-515: gke-scan's sidecar intake checks who sent each bundle; RC-555: it
+keeps a checked bundle as the pod's latest report, in place of the relay.
 
 The intake (tools/scan/gke/central_service/intake.py) runs on loopback with a
-mocked TokenReview and pod read, and relays through the real relay
-(gke_scan.make_relay) to a fake Rail Center, so what is asserted is what
-reached Rail Center and what the sidecar got back. The ticket's exit
-criteria are the first three tests: a valid bundle is relayed byte for byte
-with the headers; another pod's token gives 403; Rail Center's 401 reaches
-the sidecar as 503. KubeClient is tested against a fake Kubernetes API.
+mocked TokenReview and pod read, and keeps what passes in the real report
+store (reports.py), so what is asserted is what was kept and what the
+sidecar got back. The first tests are the exit criteria: a valid bundle is
+kept as its pod's report and its workload marked changed; another pod's
+token gives 403 and nothing is kept. gke-scan's own post to Rail Center
+(gke_scan.make_poster) is tested against a fake Rail Center, and KubeClient
+against a fake Kubernetes API.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ def _load(name: str, path: Path):
 gke_scan = _load("gke_scan_entry", CENTRAL / "gke_scan.py")
 intake = gke_scan.intake_module()
 kube = gke_scan.kube_module()
+reports = gke_scan.reports_module()
 
 CLUSTER = "gke-test"
 AUDIENCE = "gke-scan"
@@ -57,8 +60,7 @@ UNBOUND_TOKEN = "service-account-token-no-pod"
 
 
 def bundle_bytes(**overrides: Any) -> bytes:
-    """A v1 bundle as the sidecar writes it. Indented and unsorted on purpose,
-    so a relay that re-serialized it would change the bytes."""
+    """A v1 bundle as the sidecar writes it, indented and unsorted."""
     bundle: dict[str, Any] = {
         "bundle_version": 1,
         "bundle_id": "bnd-0123456789ab",
@@ -192,6 +194,26 @@ class FakeCenter:
         self.server.server_close()
 
 
+class Store(reports.ReportStore):
+    """The real report store, recording each put; `hold` keeps a put from
+    finishing, as a slow one would."""
+
+    def __init__(self) -> None:
+        self.changed: list[set[str]] = []
+        super().__init__(3600, on_change=self.changed.append)
+        self.puts: list[Any] = []
+        self.hold: threading.Event | None = None
+        self.entered = threading.Event()
+
+    def put(self, *args: Any) -> Any:
+        self.entered.set()
+        if self.hold is not None:
+            self.hold.wait(10)
+        report = super().put(*args)
+        self.puts.append(report)
+        return report
+
+
 class IntakeTestCase(unittest.TestCase):
     max_bytes = intake.MAX_BUNDLE_BYTES
 
@@ -201,14 +223,12 @@ class IntakeTestCase(unittest.TestCase):
         self.addCleanup(env.stop)
         os.environ.pop("RAIL_AUTH_TOKEN_FILE", None)
         self.kube = FakeKube()
-        self.center = FakeCenter()
-        self.addCleanup(self.center.close)
+        self.store = Store()
         self.logs: list[str] = []
         patcher = mock.patch.object(intake, "log", self.logs.append)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.intake = intake.Intake(self.kube, gke_scan.make_relay(self.center.url, timeout=5),
-                                    CLUSTER, AUDIENCE, max_bytes=self.max_bytes)
+        self.intake = intake.Intake(self.kube, self.store, CLUSTER, AUDIENCE, max_bytes=self.max_bytes)
         self.server = intake.IntakeServer(("127.0.0.1", 0), self.intake, None)
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -229,33 +249,32 @@ class IntakeTestCase(unittest.TestCase):
 
 
 class ExitCriteriaTest(IntakeTestCase):
-    def test_a_valid_bundle_is_relayed_byte_for_byte_with_the_headers(self):
+    def test_a_valid_bundle_is_kept_as_its_pods_report_and_its_workload_marked_changed(self):
         data = bundle_bytes()
         status, body, _ = self.post(data)
-        self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body), {"status": "registered", "agent_id": "agt-1"})
-        self.assertEqual(len(self.center.requests), 1)
-        sent = self.center.requests[0]
-        self.assertEqual(sent["body"], data)
-        self.assertEqual(sent["path"], intake.REGISTER_PATH)
-        self.assertEqual(sent["headers"]["x-rail-source"], "sidecar")
-        self.assertEqual(sent["headers"]["x-rail-pod-uid"], "uid-1")
-        # gke-scan's own credential, never the sidecar's token.
-        self.assertEqual(sent["headers"]["authorization"], f"Bearer {CENTER_TOKEN}")
-        self.assertNotIn(SIDECAR_TOKEN, json.dumps(sent["headers"]))
+        self.assertEqual(status, 202)
+        self.assertEqual(json.loads(body), {"status": "accepted"})
+        self.assertEqual(len(self.store.puts), 1)
+        kept = self.store.puts[0]
+        self.assertEqual((kept.pod_uid, kept.namespace, kept.pod_name, kept.workload),
+                         ("uid-1", "agents", "agent-finretail-58cd78b55d-48jcw", "agents/agent-finretail"))
+        self.assertEqual(kept.bundle, json.loads(data))
+        self.assertEqual(self.store.current("uid-1"), kept)
+        self.assertEqual(self.store.changed, [{"agents/agent-finretail"}])
         self.assertEqual(self.kube.reviews, [(SIDECAR_TOKEN, AUDIENCE)])
+        self.assertIn("kept as the pod's latest report: 202", self.logs[-1])
 
     def test_another_pods_token_gives_403(self):
         status, body, _ = self.post(bundle_bytes(), token=OTHER_POD_TOKEN)
         self.assertEqual(status, 403)
         self.assertIn("pod UID", json.loads(body)["error"])
-        self.assertEqual(self.center.requests, [])
+        self.assertEqual(self.store.puts, [])
 
-    def test_rail_centers_401_reaches_the_sidecar_as_503(self):
-        self.center.status, self.center.body = 401, b'{"error": "unauthorized"}'
-        status, _, _ = self.post(bundle_bytes())
-        self.assertEqual(status, 503)
-        self.assertEqual(len(self.center.requests), 1)
+    def test_a_newer_report_from_the_same_pod_replaces_the_last(self):
+        self.post(bundle_bytes(bundle_id="first"))
+        self.post(bundle_bytes(bundle_id="second"))
+        self.assertEqual(len(self.store), 1)
+        self.assertEqual(self.store.current("uid-1").bundle["bundle_id"], "second")
 
 
 class TokenTest(IntakeTestCase):
@@ -267,12 +286,12 @@ class TokenTest(IntakeTestCase):
     def test_a_token_the_review_rejects_is_401(self):
         status, _, _ = self.post(bundle_bytes(), token="expired-or-wrong-audience")
         self.assertEqual(status, 401)
-        self.assertEqual(self.center.requests, [])
+        self.assertEqual(self.store.puts, [])
 
     def test_a_token_bound_to_no_pod_is_403(self):
         status, _, _ = self.post(bundle_bytes(), token=UNBOUND_TOKEN)
         self.assertEqual(status, 403)
-        self.assertEqual(self.center.requests, [])
+        self.assertEqual(self.store.puts, [])
 
     def test_a_token_from_another_namespace_is_403(self):
         status, body, _ = self.post(bundle_bytes(), token=OTHER_NAMESPACE_TOKEN)
@@ -283,7 +302,7 @@ class TokenTest(IntakeTestCase):
         self.kube.fail = "review"
         status, _, _ = self.post(bundle_bytes())
         self.assertEqual(status, 503)
-        self.assertEqual(self.center.requests, [])
+        self.assertEqual(self.store.puts, [])
 
     def test_the_token_is_never_logged(self):
         self.post(bundle_bytes())
@@ -294,17 +313,17 @@ class TokenTest(IntakeTestCase):
 
 
 class BundleTest(IntakeTestCase):
-    def test_only_v1_is_relayed(self):
+    def test_only_v1_is_taken(self):
         for version in (2, "1", True):
             status, _, _ = self.post(bundle_bytes(bundle_version=version))
             self.assertEqual(status, 422, version)
-        self.assertEqual(self.center.requests, [])
+        self.assertEqual(self.store.puts, [])
 
     def test_a_body_that_isnt_a_json_object_is_422(self):
         for data in (b"not json", b"[1, 2]"):
             status, _, _ = self.post(data)
             self.assertEqual(status, 422)
-        self.assertEqual(self.center.requests, [])
+        self.assertEqual(self.store.puts, [])
 
     def test_another_clusters_host_id_is_403(self):
         status, _, _ = self.post(bundle_bytes(host_id="other-cluster"))
@@ -313,7 +332,7 @@ class BundleTest(IntakeTestCase):
     def test_a_bundle_with_no_pod_uid_is_403(self):
         status, _, _ = self.post(bundle_bytes(attributes={"agent_instance": {"status": "BLIND", "value": None}}))
         self.assertEqual(status, 403)
-        self.assertEqual(self.center.requests, [])
+        self.assertEqual(self.store.puts, [])
 
 
 class WorkloadCheckTest(IntakeTestCase):
@@ -330,13 +349,13 @@ class WorkloadCheckTest(IntakeTestCase):
         status, body, _ = self.post(bundle_bytes(sandbox_name="agents/agent-billing"))
         self.assertEqual(status, 403)
         self.assertIn("workload", json.loads(body)["error"])
-        self.assertEqual(self.center.requests, [])
+        self.assertEqual(self.store.puts, [])
 
     def test_a_sandbox_name_without_exactly_one_workload_is_403(self):
         for name in ("agents", "agents/", "agents/agent-finretail/extra", "agents/agent-finretail-58cd78b55d"):
             status, _, _ = self.post(bundle_bytes(sandbox_name=name))
             self.assertEqual(status, 403, name)
-        self.assertEqual(self.center.requests, [])
+        self.assertEqual(self.store.puts, [])
 
     def test_a_bare_pod_named_after_a_deployment_is_403(self):
         # The reviewer's case: no forgery, just a bare pod named payments-api.
@@ -346,14 +365,15 @@ class WorkloadCheckTest(IntakeTestCase):
         self.kube.identities[SIDECAR_TOKEN] = kube.TokenIdentity("agents", "default", "payments-api", "uid-1")
         status, _, _ = self.post(bundle_bytes(sandbox_name="agents/payments-api"))
         self.assertEqual(status, 403)
-        self.assertEqual(self.center.requests, [])
+        self.assertEqual(self.store.puts, [])
 
-    def test_a_bare_pod_with_a_name_of_its_own_is_relayed(self):
+    def test_a_bare_pod_with_a_name_of_its_own_is_kept(self):
         self.kube.pods[("agents", "debug-agent")] = {"metadata": {
             "name": "debug-agent", "uid": "uid-1", "labels": {intake.SCAN_LABEL: "true"}}}
         self.kube.identities[SIDECAR_TOKEN] = kube.TokenIdentity("agents", "default", "debug-agent", "uid-1")
         status, _, _ = self.post(bundle_bytes(sandbox_name="agents/debug-agent"))
-        self.assertEqual(status, 200)
+        self.assertEqual(status, 202)
+        self.assertEqual(self.store.puts[0].workload, "agents/debug-agent")
 
     def test_an_owner_that_doesnt_exist_is_403(self):
         self.set_pod(owner={"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "agent-billing-58cd78b55d",
@@ -392,7 +412,7 @@ class WorkloadCheckTest(IntakeTestCase):
         self.kube.fail = "owners"
         status, _, _ = self.post(bundle_bytes())
         self.assertEqual(status, 503)
-        self.assertEqual(self.center.requests, [])
+        self.assertEqual(self.store.puts, [])
 
 
 workload = sys.modules.get("gke_scan_workload") or intake._workload()
@@ -592,7 +612,7 @@ class PodTest(IntakeTestCase):
         self.kube.fail = "pod"
         status, _, _ = self.post(bundle_bytes())
         self.assertEqual(status, 503)
-        self.assertEqual(self.center.requests, [])
+        self.assertEqual(self.store.puts, [])
 
 
 class SizeTest(IntakeTestCase):
@@ -602,100 +622,111 @@ class SizeTest(IntakeTestCase):
         data = bundle_bytes(padding="x" * 4096)
         status, _, _ = self.post(data)
         self.assertEqual(status, 413)
-        self.assertEqual(self.center.requests, [])
+        self.assertEqual(self.store.puts, [])
 
     def test_the_default_limit_is_4_mb(self):
         self.assertEqual(intake.MAX_BUNDLE_BYTES, 4 * 1024 * 1024)
 
 
-class RailCenterAnswerTest(IntakeTestCase):
-    def test_403_and_5xx_become_503_and_retry_after_is_kept(self):
-        for code in (403, 500, 502, 503):
-            self.center.status = code
-            self.center.headers = {"Retry-After": "30"} if code >= 500 else {}
-            status, _, headers = self.post(bundle_bytes())
-            self.assertEqual(status, 503, code)
-            if code >= 500:
-                self.assertEqual(headers.get("Retry-After"), "30")
+class PosterTest(unittest.TestCase):
+    """gke-scan's own post of a workload's bundle (gke_scan.make_poster): its
+    credential, no sidecar's, no agent_key, no redirect, and Rail Center's
+    answer as it was (what to do with it is RC-556's)."""
 
-    def test_no_answer_becomes_503(self):
-        self.center.close()
-        status, _, _ = self.post(bundle_bytes())
-        self.assertEqual(status, 503)
+    def setUp(self) -> None:
+        env = mock.patch.dict(os.environ, {"RAIL_AUTH_MODE": "bearer", "RAIL_AUTH_TOKEN": CENTER_TOKEN})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("RAIL_AUTH_TOKEN_FILE", None)
+        self.center = FakeCenter()
+        self.addCleanup(self.center.close)
+        self.post = gke_scan.make_poster(self.center.url, timeout=5)
 
-    def test_other_answers_pass_through_as_is(self):
-        for code, body in ((200, b'{"duplicate": true}'), (409, b'{"error": "bundle_id reused"}'),
-                           (413, b'{"error": "too large"}'), (422, b'{"error": "schema"}'),
-                           (429, b'{"error": "slow down"}')):
+    def test_the_bundle_goes_byte_for_byte_with_gke_scans_credential(self):
+        data = bundle_bytes()
+        answer = self.post("agents/agent-finretail", data)
+        self.assertEqual(answer.status, 200)
+        sent = self.center.requests[0]
+        self.assertEqual(sent["body"], data)
+        self.assertEqual(sent["path"], intake.REGISTER_PATH)
+        self.assertEqual(sent["headers"]["authorization"], f"Bearer {CENTER_TOKEN}")
+        self.assertNotIn("x-rail-source", sent["headers"], "gke-scan is the only writer: no source to name")
+        self.assertNotIn("x-rail-pod-uid", sent["headers"])
+
+    def test_rail_centers_answers_come_back_as_they_were(self):
+        for code, body in ((200, b'{"duplicate": true}'), (401, b'{"error": "unauthorized"}'),
+                           (409, b'{"error": "bundle_id reused"}'), (422, b'{"error": "schema"}'),
+                           (429, b'{"error": "slow down"}'), (503, b'{"error": "down"}')):
             self.center.status, self.center.body = code, body
-            self.center.headers = {"Retry-After": "7"} if code == 429 else {}
-            status, answered, headers = self.post(bundle_bytes())
-            self.assertEqual((status, answered), (code, body))
-            if code == 429:
-                self.assertEqual(headers.get("Retry-After"), "7")
+            self.center.headers = {"Retry-After": "7"} if code in (429, 503) else {}
+            answer = self.post("agents/agent-finretail", bundle_bytes())
+            self.assertEqual((answer.status, answer.body), (code, body))
+            self.assertEqual(answer.retry_after, "7" if code in (429, 503) else None)
+
+    def test_no_answer_is_status_none(self):
+        self.center.close()
+        answer = self.post("agents/agent-finretail", bundle_bytes())
+        self.assertIsNone(answer.status)
+        self.assertTrue(answer.detail)
 
     def test_a_redirect_is_not_followed(self):
         self.center.status, self.center.headers = 302, {"Location": self.center.url + "/elsewhere"}
-        status, _, _ = self.post(bundle_bytes())
-        self.assertEqual(status, 302)
+        answer = self.post("agents/agent-finretail", bundle_bytes())
+        self.assertEqual(answer.status, 302)
         self.assertEqual(len(self.center.requests), 1)
 
-    def test_a_credential_gke_scan_cant_get_is_503(self):
+    def test_a_credential_gke_scan_cant_get_sends_nothing(self):
         with mock.patch.dict(os.environ, {"RAIL_AUTH_MODE": "gcp"}):
             os.environ.pop("RAIL_AUTH_TOKEN", None)
             os.environ.pop("RAIL_AUTH_AUDIENCE", None)
-            status, _, _ = self.post(bundle_bytes())
-        self.assertEqual(status, 503)
+            answer = self.post("agents/agent-finretail", bundle_bytes())
+        self.assertIsNone(answer.status)
         self.assertEqual(self.center.requests, [])
 
-    def test_no_agent_key_is_ever_relayed(self):
-        self.post(bundle_bytes())
+    def test_no_agent_key_is_ever_sent(self):
+        import inspect
+        self.post("agents/agent-finretail", bundle_bytes())
         self.assertEqual(self.center.requests[0]["path"], intake.REGISTER_PATH)
+        self.assertEqual(list(inspect.signature(self.post).parameters), ["workload", "data"])
 
 
 class AgentKeyTest(IntakeTestCase):
     """RC-515 rail review: a pod with a valid token must not choose the key
-    Rail Center files its bundle under, since Rail Center files a v1 bundle
-    under the ?agent_key= it comes with."""
+    its report is kept under."""
 
-    def test_a_post_naming_another_agents_key_is_422_and_never_relayed(self):
+    def test_a_post_naming_another_agents_key_is_422_and_never_kept(self):
         for query in ("?agent_key=payments%2Fagent-billing", "?agent_key=agents%2Fagent-finretail",
                       "?agent_key=", "?x=1&agent_key=other"):
             status, body, _ = self.post(bundle_bytes(), url=self.url + query)
             self.assertEqual(status, 422, query)
             self.assertIn("agent_key", json.loads(body)["error"])
-        self.assertEqual(self.center.requests, [])
-
-    def test_the_relay_has_no_way_to_send_a_key(self):
-        import inspect
-        self.assertEqual(list(inspect.signature(gke_scan.make_relay(self.center.url)).parameters),
-                         ["data", "pod_uid"])
+        self.assertEqual(self.store.puts, [])
 
 
 class OneAtATimeTest(IntakeTestCase):
     def test_a_second_bundle_from_the_same_pod_in_flight_is_409(self):
-        self.center.hold = threading.Event()
+        self.store.hold = threading.Event()
         first: list[int] = []
         thread = threading.Thread(target=lambda: first.append(self.post(bundle_bytes())[0]))
         thread.start()
-        self.assertTrue(self.center.entered.wait(5))
+        self.assertTrue(self.store.entered.wait(5))
         status, _, _ = self.post(bundle_bytes())
         self.assertEqual(status, 409)
-        self.center.hold.set()
+        self.store.hold.set()
         thread.join(10)
-        self.assertEqual(first, [200])
-        self.assertEqual(len(self.center.requests), 1)
+        self.assertEqual(first, [202])
+        self.assertEqual(len(self.store.puts), 1)
         # Once the first is done, the pod can post again.
-        self.center.hold = None
-        self.assertEqual(self.post(bundle_bytes())[0], 200)
+        self.store.hold = None
+        self.assertEqual(self.post(bundle_bytes())[0], 202)
 
-    def test_drain_waits_for_relays_in_flight(self):
-        self.center.hold = threading.Event()
+    def test_drain_waits_for_posts_in_flight(self):
+        self.store.hold = threading.Event()
         thread = threading.Thread(target=lambda: self.post(bundle_bytes()))
         thread.start()
-        self.assertTrue(self.center.entered.wait(5))
+        self.assertTrue(self.store.entered.wait(5))
         self.assertEqual(self.server.drain(grace=0.2), 1)
-        self.center.hold.set()
+        self.store.hold.set()
         thread.join(10)
         self.assertEqual(self.server.drain(grace=1), 0)
 
@@ -837,12 +868,9 @@ class TLSTest(unittest.TestCase):
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                         "-subj", "/CN=gke-scan.rail-system.svc", "-addext", "subjectAltName=IP:127.0.0.1",
                         "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
-        center = FakeCenter()
-        self.addCleanup(center.close)
-        with mock.patch.dict(os.environ, {"RAIL_AUTH_MODE": "bearer", "RAIL_AUTH_TOKEN": CENTER_TOKEN}), \
-                mock.patch.object(intake, "log", lambda line: None):
-            server = intake.IntakeServer(("127.0.0.1", 0), intake.Intake(
-                FakeKube(), gke_scan.make_relay(center.url, timeout=5), CLUSTER, AUDIENCE),
+        store = Store()
+        with mock.patch.object(intake, "log", lambda line: None):
+            server = intake.IntakeServer(("127.0.0.1", 0), intake.Intake(FakeKube(), store, CLUSTER, AUDIENCE),
                 intake.server_tls_context(str(cert), str(key)))
             threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
             self.addCleanup(server.server_close)
@@ -851,7 +879,7 @@ class TLSTest(unittest.TestCase):
             req = Request(f"https://127.0.0.1:{server.server_address[1]}{intake.REGISTER_PATH}",
                           data=bundle_bytes(), method="POST", headers={"Authorization": f"Bearer {SIDECAR_TOKEN}"})
             with urlopen(req, timeout=10, context=context) as resp:
-                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.status, 202)
 
             # The chart signs a new certificate on every render; sidecars
             # trusting the new CA reach the running intake without a restart.
@@ -866,8 +894,8 @@ class TLSTest(unittest.TestCase):
             req = Request(f"https://127.0.0.1:{server.server_address[1]}{intake.REGISTER_PATH}",
                           data=bundle_bytes(), method="POST", headers={"Authorization": f"Bearer {SIDECAR_TOKEN}"})
             with urlopen(req, timeout=10, context=ssl.create_default_context(cafile=str(renewed / "tls.crt"))) as resp:
-                self.assertIn(resp.status, (200, 409))
-        self.assertEqual(center.requests[0]["body"], bundle_bytes())
+                self.assertIn(resp.status, (202, 409))
+        self.assertEqual(store.puts[0].bundle, json.loads(bundle_bytes()))
 
 
 class EntryPointTest(unittest.TestCase):

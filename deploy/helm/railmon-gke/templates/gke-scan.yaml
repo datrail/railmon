@@ -1,6 +1,14 @@
 {{- $ns := .Release.Namespace -}}
-# gke-scan, the central service (tools/scan/gke/central_service/): so far, the
-# sidecar intake and relay (RC-515). Its RBAC is what that README lists.
+{{- $registryAccess := .Values.gkeScan.registryAccess | toString -}}
+{{- if eq $registryAccess "auto" -}}
+{{- $np := .Values.networkPolicy -}}
+{{- $registryAccess = or (not $np.railSystem.enabled) (not (empty $np.registryCidrs)) | toString -}}
+{{- else if not (has $registryAccess (list "true" "false")) -}}
+{{- fail (printf "gkeScan.registryAccess is auto, true or false, not %q" $registryAccess) -}}
+{{- end -}}
+# gke-scan, the central service (tools/scan/gke/central_service/): the sidecar
+# intake (RC-515) and one merged bundle per workload (RC-555). Its RBAC is
+# what that README lists.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -43,7 +51,7 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      # SIGTERM gives relays in flight 10 seconds.
+      # SIGTERM gives posts in flight (sidecars' and Rail Center's) 10 seconds.
       terminationGracePeriodSeconds: 20
       containers:
         - name: gke-scan
@@ -78,6 +86,10 @@ spec:
               value: {{ join "," .Values.enrolledNamespaces | quote }}
             - name: RAIL_SIDECAR_INTERVAL_SECONDS
               value: {{ .Values.sidecar.intervalSeconds | quote }}
+            # Off when gke-scan's NetworkPolicy has no registryCidrs
+            # (gkeScan.registryAccess auto): every read would be dropped.
+            - name: RAIL_REGISTRY_ACCESS
+              value: {{ $registryAccess | quote }}
           ports:
             - name: https
               containerPort: {{ .Values.gkeScan.port }}

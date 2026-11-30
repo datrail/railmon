@@ -74,9 +74,9 @@ sidecar:
   extraEnv: []
 
 gkeScan:
-  # Rail Center's URL, where gke-scan relays bundles. Required.
+  # Rail Center's URL, where gke-scan sends each workload's bundle. Required.
   centerUrl: ""
-  # RAIL_AUTH_MODE for the relay: gcp, gke-scan's Google identity through
+  # RAIL_AUTH_MODE for gke-scan's posts: gcp, gke-scan's Google identity through
   # Workload Identity, minted for authAudience (default: centerUrl).
   authMode: gcp
   authAudience: ""
@@ -86,6 +86,14 @@ gkeScan:
   # The audience sidecar tokens carry.
   audience: gke-scan
   port: 8443
+  # Whether gke-scan reads images from their registry (RAIL_REGISTRY_ACCESS),
+  # for image_digest, user, credential_provenance, in_layer_deleted_secrets
+  # and the MCP servers' tool_capability_envelope. auto: yes unless
+  # networkPolicy.railSystem is on with no registryCidrs, where its policy
+  # would drop every read: the fields are then BLIND with NO_SOURCE_ACCESS,
+  # saying the image isn't read, rather than waiting out a deadline on
+  # each build. true or false sets it.
+  registryAccess: auto
   resources:
     requests:
       cpu: 100m
@@ -177,8 +185,9 @@ networkPolicy:
   # 199.36.153.8/30 (with *.pkg.dev resolving there); otherwise Google's
   # published ranges (https://www.gstatic.com/ipranges/goog.json). Another
   # registry needs its own addresses and those of where it redirects blobs.
-  # Empty: gke-scan reaches no registry, and each image read fails, unless
-  # another NetworkPolicy allows it.
+  # Empty: gke-scan reaches no registry, so gkeScan.registryAccess auto
+  # turns its registry reads off; set registryAccess true if another
+  # NetworkPolicy allows them.
   registryCidrs: []
   registryPorts: [443]
   # What gke-scan probes for API specs, as NetworkPolicyEgressRule items

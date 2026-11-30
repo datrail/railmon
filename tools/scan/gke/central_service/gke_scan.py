@@ -1,19 +1,28 @@
 """`railmon gke-scan`: the central GKE service, one per cluster in rail-system.
 
-It runs the sidecar intake (RC-515), which takes each scan sidecar's evidence
-bundle, checks who sent it, and relays the same bytes to Rail Center
-(intake.py), and the cluster reader (RC-550), which lists and watches the
-enrolled namespaces and keeps a copy that the intake's pod check answers from
-(cluster_reader.py). gke-scan's field collectors and its own bundle per
-workload come in later tasks of the gke-scan design, in this same process,
-and read the configuration below that they need.
+It runs, in one process:
+
+* the sidecar intake (RC-515), which takes each scan sidecar's evidence
+  bundle, checks who sent it, and keeps it as that pod's latest report
+  (intake.py, reports.py);
+* the cluster reader (RC-550), which lists and watches the enrolled
+  namespaces and keeps a copy that the intake's pod check and the builds
+  read (cluster_reader.py);
+* the builder (RC-555), which merges a workload's cluster view with one
+  pod's report into one verified v1 bundle (bundle.py), from the pod spec
+  fields (pod_fields.py), the image fields (image_fields.py, registry.py) and
+  the MCP servers' fields (mcp_servers.py);
+* and the scheduler (RC-555), which builds each workload 10 seconds after
+  its last change and every interval, and posts the bundle to Rail Center
+  under gke-scan's own credential (scheduler.py). gke-scan is the only
+  writer for a workload's key.
 
 Configuration, each flag also read from its environment variable:
 
 * `--cluster-name` / RAIL_CLUSTER_NAME: this cluster's name, the `host_id`
   every sidecar in it reports under (the webhook gives sidecars the same
   value as RAIL_HOST_ID). Required.
-* `--center-url` / RAIL_CENTER_URL: Rail Center, where bundles are relayed.
+* `--center-url` / RAIL_CENTER_URL: Rail Center, where bundles are sent.
   Required. The credential is RAIL_AUTH_MODE's, as for the scanner: `gcp`
   in the cluster, gke-scan's Google identity through Workload Identity, for
   RAIL_AUTH_AUDIENCE.
@@ -50,7 +59,9 @@ Configuration, each flag also read from its environment variable:
 A flag wins over its variable, and the variable over the default. A missing
 required value, or one that doesn't parse, exits 2 naming it.
 
-SIGTERM stops taking posts, gives relays in flight up to 10 seconds, and exits.
+SIGTERM stops taking posts and building, gives posts in flight (sidecars'
+to the intake, and gke-scan's builds and posts to Rail Center) up to 10
+seconds in all, abandons the rest, and exits.
 """
 
 from __future__ import annotations
@@ -62,6 +73,7 @@ import re
 import signal
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -74,9 +86,10 @@ HERE = Path(__file__).resolve().parent
 SCAN_DIR = HERE.parent.parent
 DEFAULT_LISTEN = "0.0.0.0:8443"
 DEFAULT_AUDIENCE = "gke-scan"
-# gke-scan's post to Rail Center (the gke-scan design's timeouts); the
-# sidecar's own post allows 30 seconds, which covers it.
-RELAY_TIMEOUT_SECONDS = 15.0
+# gke-scan's post to Rail Center (the gke-scan design's timeouts).
+POST_TIMEOUT_SECONDS = 15.0
+# The spec probes and image reads of one build share a pool with this deadline.
+BUILD_DEADLINE_SECONDS = 60.0
 DEFAULT_LABEL_SELECTOR = "rail.datrail.io/scan=true"
 DEFAULT_INTERVAL_SECONDS = 3600
 DEFAULT_SIDECAR_INTERVAL_SECONDS = 3600
@@ -102,7 +115,11 @@ def _load(name: str, path: Path) -> ModuleType:
 def scanner() -> ModuleType:
     """The scanner (tools/scan/scan_agent_environment.py), for the parts
     gke-scan shares with it: auth_headers, registration_url and the register
-    opener, which refuses redirects."""
+    opener, which refuses redirects, its redaction and secret rules, the spec
+    prober and evidence_bundle. Its directory goes on sys.path, as when it
+    runs as a script, for the modules it imports by name."""
+    if str(SCAN_DIR) not in sys.path:
+        sys.path.append(str(SCAN_DIR))
     return _load("scan_agent_environment", SCAN_DIR / "scan_agent_environment.py")
 
 
@@ -118,44 +135,58 @@ def reader_module() -> ModuleType:
     return _load("gke_scan_cluster_reader", HERE / "cluster_reader.py")
 
 
-def make_relay(center_url: str, auth_mode: str | None = None, timeout: float = RELAY_TIMEOUT_SECONDS) -> Any:
-    """The relay: the sidecar's bytes, unchanged, to Rail Center's register
-    route, with X-Rail-Source and X-Rail-Pod-UID and gke-scan's credential.
-    Rail Center's answer is returned raw, whatever it is; the intake decides
-    what the sidecar gets."""
+def reports_module() -> ModuleType:
+    return _load("gke_scan_reports", HERE / "reports.py")
+
+
+def bundle_module() -> ModuleType:
+    return _load("gke_scan_bundle", HERE / "bundle.py")
+
+
+def scheduler_module() -> ModuleType:
+    return _load("gke_scan_scheduler", HERE / "scheduler.py")
+
+
+@dataclass(frozen=True)
+class PostAnswer:
+    """What Rail Center answered: `status` is None when nothing answered."""
+
+    status: int | None
+    body: bytes = b""
+    retry_after: str | None = None
+    detail: str = ""
+
+
+def make_poster(center_url: str, auth_mode: str | None = None, timeout: float = POST_TIMEOUT_SECONDS) -> Any:
+    """gke-scan's post of a workload's bundle to Rail Center's register route,
+    with gke-scan's credential, never following a redirect. Rail Center files
+    it under the bundle's own host_id and sandbox_name: no agent_key is
+    sent. Retries and dedupe are RC-556's."""
     scan = scanner()
-    intake = intake_module()
     opener = scan.registration_opener(None)
 
-    def relay(data: bytes, pod_uid: str) -> Any:
-        # No agent_key, ever: Rail Center files the bundle under its own
-        # host_id and sandbox_name, which the intake has checked against the
-        # sender's token (RC-515 rail review).
+    def post(workload: str, data: bytes) -> PostAnswer:
+        try:
+            credential = scan.auth_headers(auth_mode, timeout)
+        except Exception as exc:  # noqa: BLE001 - no credential: nothing is sent anonymously instead
+            return PostAnswer(None, detail=f"gke-scan's credential can't be had: {exc.__class__.__name__}: {exc}")
         request = Request(
             scan.registration_url(center_url),
             data=data,
             method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                intake.SOURCE_HEADER: intake.SOURCE_SIDECAR,
-                intake.POD_UID_HEADER: pod_uid,
-                **scan.auth_headers(auth_mode, timeout),
-            },
+            headers={"Content-Type": "application/json", "Accept": "application/json", **credential},
         )
         try:
             with opener.open(request, timeout=timeout) as resp:
-                return intake.RelayAnswer(resp.status, resp.read(), resp.headers.get("Content-Type"),
-                                          resp.headers.get("Retry-After"))
+                return PostAnswer(resp.status, resp.read(65536), resp.headers.get("Retry-After"))
         except HTTPError as exc:
             headers = exc.headers
-            return intake.RelayAnswer(exc.code, exc.read(),
-                                      headers.get("Content-Type") if headers is not None else None,
-                                      headers.get("Retry-After") if headers is not None else None)
+            return PostAnswer(exc.code, exc.read(65536),
+                              headers.get("Retry-After") if headers is not None else None)
         except (URLError, TimeoutError, OSError) as exc:
-            return intake.RelayAnswer(None, detail=f"{exc.__class__.__name__}: {exc}")
+            return PostAnswer(None, detail=f"{exc.__class__.__name__}: {exc}")
 
-    return relay
+    return post
 
 
 def first(*values: str | None) -> str | None:
@@ -297,8 +328,9 @@ def parse_config(argv: list[str] | None, env: Any) -> Config:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="railmon gke-scan",
-        description="gke-scan, the central GKE service: relays each scan sidecar's evidence bundle "
-                    "to Rail Center after checking the pod that sent it (tools/scan/gke/central_service/README.md).")
+        description="gke-scan, the central GKE service: merges each workload's cluster view with its scan "
+                    "sidecar's report into one evidence bundle and sends it to Rail Center "
+                    "(tools/scan/gke/central_service/README.md).")
     parser.add_argument("--cluster-name", help="This cluster's name, the host_id sidecars report under. "
                         "Also RAIL_CLUSTER_NAME.")
     parser.add_argument("--center-url", help="Rail Center's URL. Also RAIL_CENTER_URL; the credential is "
@@ -349,11 +381,39 @@ def main(argv: list[str] | None = None) -> int:
         print(f"gke-scan: {exc}", file=sys.stderr)
         return 2
     address, cluster_name, audience = config.listen, config.cluster_name, config.audience
-    reader = reader_module().ClusterReader(client, config.namespaces, config.label_selector, config.interval)
-    server = intake.IntakeServer(address, intake.Intake(client, make_relay(config.center_url), cluster_name,
-                                                        audience, pods=reader), context)
+    scan = scanner()
+    reports_mod, bundle_mod, scheduler_mod = reports_module(), bundle_module(), scheduler_module()
+    scheduler_box: list[Any] = []
+
+    def changed(workloads: set[str] | frozenset[str]) -> None:
+        if scheduler_box and workloads:
+            scheduler_box[0].changed(workloads)
+
+    store = reports_mod.ReportStore(config.sidecar_interval, on_change=changed)
+    reader = reader_module().ClusterReader(client, config.namespaces, config.label_selector, config.interval,
+                                           on_change=lambda event: changed(event.workloads))
+    registry = _load("gke_scan_registry", HERE / "registry.py")
+    enforcement = _load("gke_scan_enforcement", HERE / "enforcement.py")
+    sources = bundle_mod.Sources(
+        image_reader=registry.RegistryReader(config.layer_budget) if config.registry_access else None,
+        enforcement=enforcement.EnforcementCheck(client, config.interval),
+        probe_pool=lambda: scan._probe_pool().ProbePool(workers=4, deadline=time.monotonic() + BUILD_DEADLINE_SECONDS))
+    builder = bundle_mod.BundleBuilder(cluster_name, reader, store, scan, sources,
+                                       registry_access=config.registry_access, probe_external=config.probe_external,
+                                       register_without_sidecar=config.register_without_sidecar)
+
+    def expire() -> None:
+        live = {str((pod.get("metadata") or {}).get("uid"))
+                for pod in reader.objects(reader_module().AGENT_PODS)}
+        store.expire(live if reader.synced() else None)
+
+    scheduler = scheduler_mod.Scheduler(builder.build, make_poster(config.center_url), reader.copy_age,
+                                        config.interval, expire=expire)
+    scheduler_box.append(scheduler)
+    server = intake.IntakeServer(address, intake.Intake(client, store, cluster_name, audience, pods=reader), context)
 
     def stop(signum: int, frame: Any) -> None:
+        scheduler.stop()
         threading.Thread(target=server.shutdown, name="gke-scan-shutdown", daemon=True).start()
 
     signal.signal(signal.SIGTERM, stop)
@@ -363,14 +423,20 @@ def main(argv: list[str] | None = None) -> int:
     print(f"gke-scan: reading {', '.join(config.namespaces)} for pods matching {config.label_selector}, "
           f"listing again every {config.interval}s", file=sys.stderr, flush=True)
     reader.start()
+    scheduler.start()
     try:
         server.serve_forever()
     finally:
+        scheduler.stop()
         reader.stop()
+        deadline = time.monotonic() + intake.SHUTDOWN_GRACE_SECONDS
         left = server.drain()
+        builds = scheduler.drain(max(0.0, deadline - time.monotonic()))
         server.server_close()
-        print(f"gke-scan: stopped" + (f"; {left} relay(s) still in flight were abandoned" if left else ""),
-              file=sys.stderr, flush=True)
+        abandoned = [f"{left} post(s) from sidecars"] if left else []
+        abandoned += [f"{builds} build(s) or post(s) to Rail Center"] if builds else []
+        print(f"gke-scan: stopped" + (f"; {' and '.join(abandoned)} still in flight were abandoned"
+                                      if abandoned else ""), file=sys.stderr, flush=True)
     return 0
 
 

@@ -46,6 +46,7 @@ Like the other central_service modules, it uses only the standard library.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import sys
 from dataclasses import dataclass, field
@@ -59,6 +60,12 @@ SCAN_DIR = HERE.parent.parent
 SOURCE_ANNOTATION = "rail.datrail.io/source"
 POOL_WORKERS = 4
 MAX_SERVERS = 32
+# What the envelope's server entries take in all, as compact JSON. One
+# server's entry stays under 1 MiB (tool_envelope's caps), but an agent can
+# name MAX_SERVERS of them, and a bundle past 4 MB isn't sent at all. A
+# server whose entry would pass this, after the ones before it, is listed
+# BLIND with SIZE_CAP_EXCEEDED in its place.
+MAX_ENVELOPE_BYTES = 2 * 1024 * 1024
 MAX_UPSTREAMS = 16
 MAX_SOURCE_CHARS = 512              # the rail.datrail.io/source annotation, as listed
 # A Service's name is a DNS-1035 label: it starts with a letter, so no IP
@@ -308,13 +315,64 @@ def _unanswered_entry(destination: str, redact_text: Callable[[str], str]) -> di
             "note": "the probe didn't finish"}
 
 
+def http_operations_from(destinations: list[dict[str, Any]], servers: int, spec: Any,
+                         b: dict[str, Builder]) -> dict[str, Any]:
+    """http_operations over destination entries, through the sidecar's
+    `http_operations_attribute` (spec_probe.py). A destination not asked
+    (outside the cluster) doesn't count as one that didn't answer: it is
+    listed beside the others, and the note names it. Also used for the
+    merge with the sidecar's destinations (bundle.py, RC-555)."""
+    skipped = [e for e in destinations if e.get("reason") == "NOT_COLLECTED_BY_PACK"]
+    asked = spec.cap_http_operations([e for e in destinations if e not in skipped])
+    skipped_note = ("not asked, outside the cluster (--probe-external asks them): "
+                    + ", ".join(e["destination"] for e in skipped)) if skipped else None
+    if skipped and not asked:
+        # Every destination was left out, so nothing is established: BLIND,
+        # not the no-destination ABSENT ("only command servers").
+        return b["blind"]("NOT_COLLECTED_BY_PACK", "declared", note=skipped_note)
+    attribute = spec.http_operations_attribute(asked, {}, b, servers=servers)
+    if skipped:
+        attribute["note"] = "; ".join(filter(None, [attribute.get("note"), skipped_note]))
+        if isinstance(attribute.get("value"), list):
+            attribute["value"] = attribute["value"] + skipped
+    return attribute
+
+
+def _entry_bytes(entry: dict[str, Any]) -> int:
+    return len(json.dumps(entry, separators=(",", ":"), ensure_ascii=False).encode())
+
+
+def _within_envelope_budget(entries: list[dict[str, Any]],
+                            limit: int | None = None) -> list[dict[str, Any]]:
+    """The entries, in order, each kept whole while the whole ones fit in
+    MAX_ENVELOPE_BYTES; one that doesn't keeps only what names the server,
+    BLIND with SIZE_CAP_EXCEEDED, and a later smaller one can still fit. So
+    several large servers can't take the bundle past 4 MB and stop it from
+    being sent."""
+    limit = MAX_ENVELOPE_BYTES if limit is None else limit
+    kept, used = [], 0
+    for entry in entries:
+        size = _entry_bytes(entry)
+        if used + size <= limit:
+            kept.append(entry)
+            used += size
+            continue
+        stub = {key: entry[key] for key in ("server", "configured_by", "url", "source", "image") if key in entry}
+        stub.update(status="BLIND", reason="SIZE_CAP_EXCEEDED",
+                    note=f"its envelope ({size} bytes) would take the envelope past {limit} bytes "
+                         "after the servers listed before it")
+        kept.append(stub)  # a few hundred bytes, at most MAX_SERVERS of them: not counted
+    return kept
+
+
 def mcp_attributes(agent_pod: dict[str, Any], mcp_pods: Iterable[dict[str, Any]], services: Iterable[dict[str, Any]],
                    reader: Any, pool: Any, scanner: Any, b: dict[str, Builder], probe_external: bool = False,
-                   registry_access: bool = True, os: str = "linux", arch: str = "amd64") -> dict[str, dict[str, Any]]:
+                   registry_access: bool = True) -> dict[str, dict[str, Any]]:
     """`tool_capability_envelope` and gke-scan's `http_operations` for one
     agent pod. `pool` is a ProbePool (probe_pool_module().ProbePool) shared
     with the image reads; `scanner` is scan_agent_environment, for its
-    redaction and the spec prober it registers."""
+    redaction and the spec prober it registers. Each server's image is read
+    for the platform of the pod its digest came from (image_fields.pod_platform)."""
     spec = scanner._spec_probe()
     redact_url, redact_text = scanner.redact_url, scanner.redact_text
     servers = servers_for_agent(agent_pod, mcp_pods, services, redact_url, spec.mcp_mount_path)
@@ -325,15 +383,17 @@ def mcp_attributes(agent_pod: dict[str, Any], mcp_pods: Iterable[dict[str, Any]]
     image_ids = _load("gke_scan_image_fields", HERE / "image_fields.py")
     # (where it is asked, as it was written, via, server, upstream)
     probes: list[tuple[str, str, str, Server, dict[str, str] | None]] = []
-    reads: dict[str, Any] = {}
+    reads: dict[str, tuple[Any, str, str]] = {}   # server name: (image ref, os, arch)
     for server in servers:
         probes.append((server.ask_as or server.origin, server.origin, "service", server, None))
         for upstream in upstreams(server, redact_url):
             probes.append((upstream["_ask"], upstream["_origin"], "upstream", server, upstream))
-        ref = next((r for r in (image_ids.agent_image_ref(p) for p in server.pods) if r is not None), None)
+        ref, ref_pod = next(((r, p) for r, p in ((image_ids.agent_image_ref(p), p) for p in server.pods)
+                             if r is not None), (None, None))
         if registry_access and source_of(server) and ref is not None:
-            reads[server.name] = ref
-            pool.submit(("sources", str(ref)), reader.read_sources, ref, _summarize, os, arch)
+            os, arch = image_ids.pod_platform(ref_pod)
+            reads[server.name] = (ref, os, arch)
+            pool.submit(("sources", str(ref), os, arch), reader.read_sources, ref, _summarize, os, arch)
     # Each destination is asked where `ask_origin` puts it and keyed by that,
     # so the same bare name in two namespaces is two destinations; it is
     # listed as it was written (the sidecar's spelling too), with `asked_as`.
@@ -371,22 +431,7 @@ def mcp_attributes(agent_pod: dict[str, Any], mcp_pods: Iterable[dict[str, Any]]
             entry = destinations[ask] = {**probed(ask, written), "via": via, "servers": []}
         if server.name not in entry["servers"]:
             entry["servers"].append(server.name)
-    # A destination not asked (outside the cluster) doesn't count as one that
-    # didn't answer: it is listed beside the others, and the note names it.
-    skipped = [e for e in destinations.values() if e.get("reason") == "NOT_COLLECTED_BY_PACK"]
-    asked = spec.cap_http_operations([e for e in destinations.values() if e not in skipped])
-    skipped_note = ("not asked, outside the cluster (--probe-external asks them): "
-                    + ", ".join(e["destination"] for e in skipped)) if skipped else None
-    if skipped and not asked:
-        # Every destination was left out, so nothing is established: BLIND,
-        # not the no-destination ABSENT ("only command servers").
-        http_operations = b["blind"]("NOT_COLLECTED_BY_PACK", "declared", note=skipped_note)
-    else:
-        http_operations = spec.http_operations_attribute(asked, {}, b, servers=len(servers))
-        if skipped:
-            http_operations["note"] = "; ".join(filter(None, [http_operations.get("note"), skipped_note]))
-            if isinstance(http_operations.get("value"), list):
-                http_operations["value"] = http_operations["value"] + skipped
+    http_operations = http_operations_from(list(destinations.values()), len(servers), spec, b)
     http_operations["method"] = SPEC_METHOD
 
     # tool_capability_envelope: one entry per server.
@@ -396,7 +441,8 @@ def mcp_attributes(agent_pod: dict[str, Any], mcp_pods: Iterable[dict[str, Any]]
         # ANSWERED list is compared exactly, so they would read as drift.
         entry: dict[str, Any] = {"server": server.name, "configured_by": server.configured_by, "url": server.url}
         source = source_of(server)
-        ref = reads.get(server.name)
+        read = reads.get(server.name)
+        ref = read[0] if read is not None else None
         if source:
             entry["source"] = redact_source(source, redact_text)
         if not registry_access:
@@ -408,9 +454,10 @@ def mcp_attributes(agent_pod: dict[str, Any], mcp_pods: Iterable[dict[str, Any]]
         elif ref is None:
             entry.update(status="BLIND", reason="NO_SOURCE_ACCESS", note="the server's pods report no image digest yet")
         else:
+            _, os, arch = read
             failed = _registry().SourceReport(ref, f"{os}/{arch}")
             failed.error = _registry().RegistryError("NO_SOURCE_ACCESS", "the image read didn't finish")
-            report = pool.wait(("sources", str(ref)), failed)
+            report = pool.wait(("sources", str(ref), os, arch), failed)
             entry["image"] = str(ref)
             if report.error is not None:
                 entry.update(status="BLIND", reason=report.error.reason, note=report.error.detail)
@@ -448,6 +495,7 @@ def mcp_attributes(agent_pod: dict[str, Any], mcp_pods: Iterable[dict[str, Any]]
                     ups.append(item)
                 entry["upstreams"] = ups
         entries.append(entry)
+    entries = _within_envelope_budget(entries)
     statuses = [e["status"] for e in entries]
     gaps = [e for e in entries if e["status"] != "ANSWERED"]
     notes = "; ".join(f"{e['server']}: {e.get('note')}" for e in gaps if e.get("note"))

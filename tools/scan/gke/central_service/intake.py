@@ -1,16 +1,16 @@
 """gke-scan's sidecar intake (RC-515): take a sidecar's evidence bundle, check
-who sent it, and relay the same bytes to Rail Center.
+who sent it, and keep it as that pod's latest report (RC-555).
 
 The sidecar posts to `POST /v1/agents/register` on gke-scan's ClusterIP
 Service in rail-system, over HTTPS, with its projected token (audience
-gke-scan) as a bearer token. Before anything is relayed:
+gke-scan) as a bearer token. Before anything is kept:
 
 1. **The token.** A TokenReview checks its signature, audience and expiry
    (401 if it fails). It must be a service account's token bound to a pod,
    which a projected token is (403 if not).
 2. **The size.** At most 4 MB (MAX_BUNDLE_BYTES), by Content-Length, checked
    before the body is read (413; 411 without a length).
-3. **The bundle.** A JSON object with `bundle_version` 1: only v1 is relayed
+3. **The bundle.** A JSON object with `bundle_version` 1: only v1 is taken
    (422 otherwise).
 4. **The key and the pod.** The bundle's `host_id` is this cluster's name, the
    namespace in its `sandbox_name` (namespace/workload) is the token's, and
@@ -25,21 +25,18 @@ gke-scan) as a bearer token. Before anything is relayed:
    making one that, to Kubernetes, is a workload's replica, and gke-scan
    can't tell it apart: pod creation in an enrolled namespace is the trust
    boundary (workload.py).
-5. **No agent key.** A post naming `?agent_key=` is refused (422). A v1
-   bundle names no key of its own, and Rail Center files one under the
-   `?agent_key=` it is sent with, so a key passed through would let a pod
-   file its bundle under another agent's key, past the checks above. A
-   sidecar's bundle is filed under its checked host_id and sandbox_name.
+5. **No agent key.** A post naming `?agent_key=` is refused (422): a report
+   is kept under its checked host_id and sandbox_name, never a key it names.
 6. **One at a time.** One bundle per pod in flight (409 for a second).
 
-A bundle that fails any check is refused and never relayed. One that passes
-goes to Rail Center unchanged, with `X-Rail-Source: sidecar` and
-`X-Rail-Pod-UID`, under gke-scan's own credential. Rail Center's answer goes
-back to the sidecar as is, except that 401, 403, 5xx or no answer becomes 503:
-none of them is the sidecar's to fix, and the sidecar retries a 503 with its
-own backoff (RC-513). gke-scan doesn't parse beyond these checks, merge,
-change or retry the bundle. When the Kubernetes API can't answer a check, the
-answer is 503 for the same reason.
+A bundle that fails any check is refused and never kept. One that passes is
+kept as the pod's latest report in the report store (reports.py), which
+marks its workload changed, and the sidecar gets 202. Nothing a sidecar
+sends goes to Rail Center as it is: gke-scan merges the report's in-pod view
+with its own cluster view into one bundle per workload (bundle.py) and is
+the only writer for the workload's key. When the Kubernetes API can't answer
+a check, the answer is 503: it isn't the sidecar's to fix, and the sidecar
+retries a 503 with its own backoff (RC-513).
 
 The pod check answers from the cluster reader's copy of the labeled pods
 (cluster_reader.py, RC-550) when the copy has the token's pod with its UID,
@@ -50,7 +47,7 @@ always read from the API (workload.py).
 Like the sidecar's modules, this one imports nothing of railmon's but two
 standard-library helpers loaded by path, workload.py beside it and
 tls_reload.py (its certificate, shared with the webhook): the entry point
-(gke_scan.py) hands it the Kubernetes client and the relay.
+(gke_scan.py) hands it the Kubernetes client and the report store.
 """
 
 from __future__ import annotations
@@ -71,15 +68,12 @@ REGISTER_PATH = "/v1/agents/register"
 MAX_BUNDLE_BYTES = 4 * 1024 * 1024
 BUNDLE_VERSION = 1
 SCAN_LABEL = "rail.datrail.io/scan"
-SOURCE_HEADER = "X-Rail-Source"
-POD_UID_HEADER = "X-Rail-Pod-UID"
-SOURCE_SIDECAR = "sidecar"
 # How long a sidecar may take to send its request, so a slow or stalled
 # client can't hold a server thread.
 REQUEST_READ_TIMEOUT_SECONDS = 30.0
 # A refused body is read and dropped up to this much (IntakeHandler._discard_body).
 DISCARD_MAX_BYTES = 2 * MAX_BUNDLE_BYTES
-# On SIGTERM, relays in flight get this long (the gke-scan design's shutdown).
+# On SIGTERM, posts in flight get this long (the gke-scan design's shutdown).
 SHUTDOWN_GRACE_SECONDS = 10.0
 
 
@@ -117,20 +111,8 @@ class KubeAPI(Protocol):
     def get_object(self, api_version: str, plural: str, namespace: str, name: str) -> dict[str, Any] | None: ...
 
 
-@dataclass(frozen=True)
-class RelayAnswer:
-    """What Rail Center answered: `status` is None when nothing answered."""
-
-    status: int | None
-    body: bytes = b""
-    content_type: str | None = None
-    retry_after: str | None = None
-    detail: str = ""
-
-
-# The relay takes the bundle's bytes and the pod UID, and nothing that would
-# let the sender choose where Rail Center files it.
-Relay = Callable[[bytes, str], RelayAnswer]
+class Reports(Protocol):
+    def put(self, pod_uid: str, namespace: str, pod_name: str, workload: str, bundle: dict[str, Any]) -> Any: ...
 
 
 @dataclass(frozen=True)
@@ -166,30 +148,17 @@ def bundle_pod_uid(bundle: dict[str, Any]) -> str | None:
     return uid if isinstance(uid, str) and uid else None
 
 
-def relayed_answer(answer: RelayAnswer) -> Answer:
-    """Rail Center's answer as the sidecar gets it: 401, 403, 5xx or no answer
-    becomes 503, and everything else passes through."""
-    status = answer.status
-    if status is None:
-        return refusal(503, "rail center did not answer", f"rail center did not answer ({answer.detail}): 503")
-    if status in (401, 403):
-        return refusal(503, "rail center refused gke-scan's credential",
-                       f"rail center answered {status} to gke-scan's credential: 503")
-    if 500 <= status <= 599:
-        out = refusal(503, f"rail center answered {status}", f"rail center answered {status}: 503")
-        return Answer(503, out.body, retry_after=answer.retry_after, log=out.log)
-    return Answer(status, answer.body, answer.content_type or "application/json",
-                  retry_after=answer.retry_after, log=f"rail center answered {status}")
+ACCEPTED = json.dumps({"status": "accepted"}).encode()
 
 
 class Intake:
-    """The checks and the relay, apart from HTTP, so each step is testable."""
+    """The checks and the report store, apart from HTTP, so each step is testable."""
 
-    def __init__(self, kube: KubeAPI, relay: Relay, cluster_name: str, audience: str,
+    def __init__(self, kube: KubeAPI, reports: Reports, cluster_name: str, audience: str,
                  max_bytes: int = MAX_BUNDLE_BYTES, pods: WatchedPods | None = None):
         self.kube = kube
         self.pods = pods
-        self.relay = relay
+        self.reports = reports
         self.cluster_name = cluster_name
         self.audience = audience
         self.max_bytes = max_bytes
@@ -212,7 +181,7 @@ class Intake:
         return identity, None
 
     def check_bundle(self, identity: Any, data: bytes) -> Answer | None:
-        """None when the bundle may be relayed for this token's pod."""
+        """None when the bundle may be kept for this token's pod."""
         try:
             bundle = json.loads(data)
         except (ValueError, UnicodeDecodeError):
@@ -221,7 +190,7 @@ class Intake:
             return refusal(422, "the body isn't a JSON object")
         version = bundle.get("bundle_version")
         if version != BUNDLE_VERSION or isinstance(version, bool):
-            return refusal(422, f"only bundle_version {BUNDLE_VERSION} is relayed",
+            return refusal(422, f"only bundle_version {BUNDLE_VERSION} is taken",
                            f"bundle_version {version!r}: 422")
         who = f"{identity.namespace}/{identity.pod_name}"
         host_id = bundle.get("host_id")
@@ -269,19 +238,18 @@ class Intake:
         except Exception:  # noqa: BLE001 - the API answers instead
             return None
 
-    def relay_bundle(self, identity: Any, data: bytes) -> Answer:
+    def keep_bundle(self, identity: Any, data: bytes) -> Answer:
+        """Keep a checked bundle as its pod's latest report: 202."""
         uid = identity.pod_uid
         with self._lock:
             if uid in self._in_flight:
-                return refusal(409, "a bundle from this pod is already being relayed",
+                return refusal(409, "a bundle from this pod is already being taken",
                                f"{identity.namespace}/{identity.pod_name}: a bundle already in flight: 409")
             self._in_flight.add(uid)
         try:
-            try:
-                answer = self.relay(data, uid)
-            except Exception as exc:  # no credential to mint, say: not the sidecar's to fix
-                answer = RelayAnswer(None, detail=f"{exc.__class__.__name__}: {exc}")
-            return relayed_answer(answer)
+            bundle = json.loads(data)
+            self.reports.put(uid, identity.namespace, identity.pod_name, bundle["sandbox_name"], bundle)
+            return Answer(202, ACCEPTED, log="kept as the pod's latest report: 202")
         finally:
             with self._lock:
                 self._in_flight.discard(uid)
@@ -337,7 +305,7 @@ class IntakeHandler(BaseHTTPRequestHandler):
         self.close_connection = True
         identity, answer = intake.authenticate(self.headers.get("Authorization"))
         if answer is None:
-            answer = self._read_and_relay(intake, identity, parts.query)
+            answer = self._read_and_keep(intake, identity, parts.query)
         else:
             self._discard_body()
         who = f"{identity.namespace}/{identity.pod_name}" if identity is not None else self.client_address[0]
@@ -358,10 +326,10 @@ class IntakeHandler(BaseHTTPRequestHandler):
         except (ValueError, OSError):
             return
 
-    def _read_and_relay(self, intake: Intake, identity: Any, query: str) -> Answer:
+    def _read_and_keep(self, intake: Intake, identity: Any, query: str) -> Answer:
         if "agent_key" in dict(parse_qsl(query, keep_blank_values=True)):
             self._discard_body()
-            return refusal(422, "agent_key isn't accepted: a sidecar's bundle is filed under its host_id "
+            return refusal(422, "agent_key isn't accepted: a sidecar's bundle is kept under its host_id "
                                 "and sandbox_name", "a post naming agent_key: 422")
         if self.headers.get("Transfer-Encoding"):
             return refusal(411, "a Content-Length is required")
@@ -383,7 +351,7 @@ class IntakeHandler(BaseHTTPRequestHandler):
         problem = intake.check_bundle(identity, data)
         if problem is not None:
             return problem
-        return intake.relay_bundle(identity, data)
+        return intake.keep_bundle(identity, data)
 
 
 class IntakeServer(ThreadingHTTPServer):
@@ -410,7 +378,7 @@ class IntakeServer(ThreadingHTTPServer):
 
     def drain(self, grace: float = SHUTDOWN_GRACE_SECONDS, clock: Callable[[], float] = time.monotonic,
               sleep: Callable[[float], None] = time.sleep) -> int:
-        """Wait up to `grace` seconds for relays in flight; how many are left."""
+        """Wait up to `grace` seconds for posts in flight; how many are left."""
         deadline = clock() + grace
         while self.intake.in_flight() and clock() < deadline:
             sleep(0.05)

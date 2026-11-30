@@ -5002,15 +5002,40 @@ def build_registration_state(
         # and whether this send was a resend of bytes it already held.
         "evidence_bundle_id": body.get("evidence_bundle_id"),
         "duplicate": body.get("duplicate"),
-        "request_summary": {
-            "type": payload.get("type"),
-            "owner": payload.get("owner"),
-            "host_id": payload.get("host_id"),
-            "sandbox_name": payload.get("sandbox_name"),
-            "environment": payload.get("environment"),
-            "skills_count": len(payload.get("skills") or []),
-        },
+        "request_summary": request_summary(payload),
         "response": strip_ticket(body),
+    }
+
+
+def request_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    """What a registration state keeps of the scan's local payload."""
+    return {
+        "type": payload.get("type"),
+        "owner": payload.get("owner"),
+        "host_id": payload.get("host_id"),
+        "sandbox_name": payload.get("sandbox_name"),
+        "environment": payload.get("environment"),
+        "skills_count": len(payload.get("skills") or []),
+    }
+
+
+def build_report_state(center_url: str, payload: dict[str, Any], response: dict[str, Any]) -> dict[str, Any]:
+    """What pod mode keeps when gke-scan took its bundle (RC-555).
+
+    gke-scan keeps the bundle as the pod's latest report and answers 202
+    `{"status": "accepted"}`. Rail Center hears of the agent only from
+    gke-scan's merged bundle for the workload, so there is no agent id to
+    keep here: only that gke-scan has the report, and when.
+    """
+    body = response.get("body")
+    if not isinstance(body, dict):
+        raise ScannerError("gke-scan's answer did not contain an object body")
+    return {
+        "reported_at": datetime.now(timezone.utc).isoformat(),
+        "gke_scan_url": center_url.rstrip("/"),
+        "status": response.get("status"),
+        "outcome": body.get("status") if isinstance(body.get("status"), str) else None,
+        "request_summary": request_summary(payload),
     }
 
 
@@ -5098,7 +5123,26 @@ def store_registration(
     state_path: Path,
     agent_key: str | None = None,
 ) -> None:
-    """Keep one agent's registration state (never a ticket) and report it."""
+    """Keep one agent's registration state (never a ticket) and report it.
+
+    In pod mode the answer is gke-scan's (RC-555): it keeps the bundle as the
+    pod's latest report and names no agent, so what is kept is that report's
+    state. An answer that does name one, from a gke-scan that still relays
+    Rail Center's answer, is kept as any registration is.
+    """
+    body = response.get("body")
+    if args.mode == "pod" and not (isinstance(body, dict) and isinstance(body.get("agent"), dict)):
+        state = build_report_state(center_url, payload, response)
+        store_json(state_path, state, args.compact)
+        if args.output_register_response:
+            print(render_json(state, args.compact))
+        else:
+            print(
+                f"[agent-environment-scanner] reported to gke-scan: HTTP {response.get('status')} "
+                f"{state['outcome'] or 'accepted'}, kept as the pod's latest report; state_file={state_path}",
+                file=sys.stderr,
+            )
+        return
     state = build_registration_state(center_url, payload, response, agent_key)
     store_json(state_path, state, args.compact)
     if args.output_register_response:

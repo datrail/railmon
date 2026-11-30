@@ -11,7 +11,7 @@ variables the manifest maps from the pod's fields, and a volume holding the
 pod's labels. The kubelet writes both, so the agent process cannot change
 them while it runs. The pod's name and labels are still whatever the pod's
 creator chose; only the namespace and UID are the cluster's own, which is
-why gke-scan checks the key against the pod's owner before relaying a bundle.
+why gke-scan checks the key against the pod's owner before keeping a bundle.
 
 This module imports nothing of railmon's, so it loads by path without a
 cycle. The attribute builders take evidence_bundle's `answered` and `blind`

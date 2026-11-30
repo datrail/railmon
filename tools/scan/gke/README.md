@@ -9,8 +9,9 @@ RailMon's scanner on GKE comes in three parts:
 | The admission webhook that adds the sidecar: `railmon scan-webhook` | In `rail-system` | [`webhook/`](webhook/README.md) |
 
 The sidecar reads what only the pod can see and posts its bundle to gke-scan.
-gke-scan checks the pod that sent it and relays the same bytes to Rail Center.
-It will also send the cluster's own view of each workload as a second bundle.
+gke-scan checks the pod that sent it, keeps the bundle as that pod's report,
+and merges it with the cluster's own view into one bundle per workload, which
+it sends to Rail Center (RC-555).
 
 The sidecar and gke-scan share the scanner's bundle builder, verifier and
 reporter code in `tools/scan/`, and nothing else. Neither imports the other,
