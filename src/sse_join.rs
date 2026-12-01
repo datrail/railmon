@@ -108,22 +108,35 @@ impl ReplyFramingNote {
     }
 }
 
-/// A whole response head in `bytes` with neither Content-Length nor
-/// Transfer-Encoding.
-fn close_delimited_head(bytes: &[u8]) -> bool {
-    let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return false;
-    };
-    !String::from_utf8_lossy(&bytes[..end])
-        .split("\r\n")
-        .skip(1)
-        .any(|line| {
-            line.split_once(':').is_some_and(|(name, _)| {
-                let name = name.trim();
-                name.eq_ignore_ascii_case("content-length")
-                    || name.eq_ignore_ascii_case("transfer-encoding")
-            })
-        })
+/// The final response head in `bytes` is whole and has neither
+/// Content-Length nor Transfer-Encoding. An interim (1xx) head before it in
+/// the same read is passed over, as the parser passes it on its own; a
+/// 204 or 304, which has no body, is not close-delimited.
+fn close_delimited_head(mut bytes: &[u8]) -> bool {
+    loop {
+        let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return false;
+        };
+        let head = String::from_utf8_lossy(&bytes[..end]);
+        let mut lines = head.split("\r\n");
+        let status = lines
+            .next()
+            .and_then(|line| line.split(' ').nth(1))
+            .and_then(|code| code.parse::<u16>().ok());
+        match status {
+            Some(100..=199) => bytes = &bytes[end + 4..],
+            Some(204 | 304) | None => return false,
+            Some(_) => {
+                return !lines.any(|line| {
+                    line.split_once(':').is_some_and(|(name, _)| {
+                        let name = name.trim();
+                        name.eq_ignore_ascii_case("content-length")
+                            || name.eq_ignore_ascii_case("transfer-encoding")
+                    })
+                })
+            }
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -591,6 +604,23 @@ mod tests {
                 "{heads:?}: {out:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_head_is_read_past_an_interim_reply() {
+        assert!(close_delimited_head(b"HTTP/1.1 200 OK\r\nA: b\r\n\r\ndata"));
+        assert!(!close_delimited_head(
+            b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\n"
+        ));
+        assert!(!close_delimited_head(b"HTTP/1.1 200 OK\r\nA: b\r\n"));
+        assert!(!close_delimited_head(b"HTTP/1.1 204 No Content\r\n\r\n"));
+        assert!(!close_delimited_head(
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 900\r\n\r\n"
+        ));
+        assert!(close_delimited_head(
+            b"HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\nHTTP/1.1 200 OK\r\n\r\n"
+        ));
+        assert!(!close_delimited_head(b"HTTP/1.1 100 Continue\r\n\r\n"));
     }
 
     #[test]
