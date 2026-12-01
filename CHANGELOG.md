@@ -13,6 +13,10 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+## [v0.1.0-m21] - 2026-12-01
+
+**Rule pack 19** (was 18 since v0.1.0-m20). A baseline locked on pack 18 reads `CONTRACT_MISMATCH` until it is re-locked.
+
 ### Added
 
 - The `railmon-gke` chart's remaining gke-scan setup (RC-557). The cluster reader's reads: `list` and `watch` on pods, Services, PersistentVolumeClaims and NetworkPolicies in each enrolled namespace (the workload reader, which had only `get`), and on each enrolled namespace by name (a `rail-gke-scan-namespace-reader` ClusterRole with `resourceNames`), without which every list and watch on a cluster was refused. A `kube-system` Role lets gke-scan get the `anetd` and `calico-node` DaemonSets by name and nothing else there (no `list` on pods, which a Role can't narrow to the enforcers'), so `egress_containment` can tell whether NetworkPolicies are enforced. gke-scan's settings (`gkeScan.intervalSeconds`, `layerBudget`, `probeExternal`, `registerWithoutSidecar`, `dataGuardrailUrl`) go in a `gke-scan-settings` ConfigMap taken with `envFrom`, checked at render time (a whole number, a size, true or false, an http or https URL) and restarting gke-scan when they change, and its memory is 256Mi requested, 512Mi limit (was 128Mi and 256Mi). gke-scan's NetworkPolicy reaches the image registries in `networkPolicy.registryCidrs` on 443 (Artifact Registry through Private Google Access is `199.36.153.8/30`), and the install notes say so when it's empty, as they do when `networkPolicy.specTargets` is (the spec probes on in-cluster MCP servers, RC-554, need it too). `enrolledNamespaces: ["*"]` is refused, since the webhook, the CA ConfigMap and the agents' egress policy are per namespace. `deploy/gke/setup-gcp.sh` makes gke-scan's Google service account, its Workload Identity binding and `roles/artifactregistry.reader` on each repository, skipping what's done, with `--dry-run`. CI checks the rendered RBAC (`tests/chart_rbac_check.py`: reads only, no Secrets, subresources or unnamed cluster-wide reads, and every list and watch the cluster reader makes granted) and starts gke-scan from the image read-only, as UID 65532 with no capabilities, against a fake Kubernetes API (`tests/gke_scan_container_acceptance.py`). No bundle changes.
@@ -315,6 +319,8 @@ The initial public release, commit `45c58a8`. The work merged before it
 Note: the `v0.1.0` tag points at the same commit `45c58a8`. It is a stray
 tag, not a release; the milestone is `v0.1.0-m2`.
 
+[v0.1.0-m21]: https://github.com/datrail/railmon/compare/v0.1.0-m20...v0.1.0-m21
+[v0.1.0-m20]: https://github.com/datrail/railmon/compare/v0.1.0-m19...v0.1.0-m20
 [v0.1.0-m19]: https://github.com/datrail/railmon/compare/v0.1.0-m18...v0.1.0-m19
 [v0.1.0-m18]: https://github.com/datrail/railmon/compare/v0.1.0-m17...v0.1.0-m18
 [v0.1.0-m17]: https://github.com/datrail/railmon/compare/v0.1.0-m16...v0.1.0-m17
