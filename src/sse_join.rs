@@ -208,6 +208,27 @@ fn joined(reply: Reply, reason: Option<&str>) -> Event {
     } = reply;
     let last_piece = piece_bytes(&last.data).len();
     if let Some(obj) = last.data.as_object_mut() {
+        // The parser read `content_length` from a Content-Length header, which
+        // an HTTP/1 reply that ended on its last chunk or at its close did
+        // not have; an HTTP/2 reply's is its body's length. It also took the
+        // header out of a streamed reply's headers: one framed by it gets it
+        // back, as a whole message kept it there.
+        let http1 =
+            obj.get("correlation_method").and_then(Value::as_str) == Some("h1_connection_fifo");
+        let framed_by_length = !http1 || (reason.is_none() && last_piece > 0);
+        if http1 && framed_by_length && dropped == 0 {
+            if let Some(headers) = obj.get_mut("headers").and_then(Value::as_object_mut) {
+                headers.insert("content-length".into(), json!(body.len().to_string()));
+            }
+        }
+        obj.insert(
+            "content_length".into(),
+            if framed_by_length && !body.is_empty() {
+                json!(body.len())
+            } else {
+                Value::Null
+            },
+        );
         let head = obj
             .get("first_line")
             .and_then(Value::as_str)
@@ -224,20 +245,6 @@ fn joined(reply: Reply, reason: Option<&str>) -> Event {
         let text = String::from_utf8_lossy(&body).into_owned();
         obj.insert("message_type".into(), json!("response"));
         obj.insert("has_body".into(), json!(!body.is_empty()));
-        // The parser read `content_length` from a Content-Length header, which
-        // an HTTP/1 reply that ended on its last chunk or at its close did
-        // not have; an HTTP/2 reply's is its body's length.
-        let http1 =
-            obj.get("correlation_method").and_then(Value::as_str) == Some("h1_connection_fifo");
-        let framed_by_length = !http1 || (reason.is_none() && last_piece > 0);
-        obj.insert(
-            "content_length".into(),
-            if framed_by_length && !body.is_empty() {
-                json!(body.len())
-            } else {
-                Value::Null
-            },
-        );
         // As the parser counts a message: start line, headers, body, the
         // blank line.
         obj.insert("total_size".into(), json!(head + text.len() + 4));
@@ -384,8 +391,10 @@ mod tests {
             })
             .collect();
         assert_eq!(bodies, vec![("ex-2", "two"), ("ex-1", "one")]);
-        // Ended on data: a Content-Length reply.
+        // Ended on data: a Content-Length reply, which says so again.
         assert_eq!(out[0].data["content_length"], 3);
+        assert_eq!(out[0].data["headers"]["content-length"], "3");
+        assert!(out[1].data["headers"].get("content-length").is_none());
     }
 
     #[test]
