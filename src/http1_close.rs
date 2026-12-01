@@ -352,6 +352,7 @@ mod tests {
             Box::new(ClosedReplyEnder::new(ended.clone())),
             Box::new(CompressedReplyDecoder::new()),
             Box::new(HTTPParser::new().disable_raw_data()),
+            Box::new(crate::sse_join::SseChunkJoiner::new()),
             Box::new(MarkEndedAtClose::new(ended)),
             Box::new(HTTPDecompressor::new()),
         ];
@@ -455,6 +456,31 @@ mod tests {
         events.push(close(90, Some("0xa")));
         let out = chain(events).await;
         assert!(of_type(&out, "response").is_empty(), "{out:?}");
+    }
+
+    /// A reply framed by its connection's close (neither Content-Length nor
+    /// chunked) is recorded at the close, as AgentSight 1.0.35's parser
+    /// recorded it, now that 1.0.36 streams it in pieces (DR-332).
+    #[tokio::test]
+    async fn a_close_delimited_reply_is_recorded_at_the_close() {
+        let head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+        let mut events = exchange(Some("0xa"), head, EVENTS.concat().as_bytes());
+        events.push(close(90, Some("0xa")));
+        let out = chain(events).await;
+        let [request] = of_type(&out, "request")[..] else {
+            panic!("{out:?}")
+        };
+        let [response] = of_type(&out, "response")[..] else {
+            panic!("{out:?}")
+        };
+        assert_eq!(
+            response.data["http_exchange_id"],
+            request.data["http_exchange_id"]
+        );
+        assert_eq!(response.data["completion_reason"], "closed");
+        assert_eq!(response.data["body"], EVENTS.concat());
+        assert_eq!(response.timestamp, 90);
+        assert!(response.data.get("ended_at_close").is_none());
     }
 
     #[tokio::test]
