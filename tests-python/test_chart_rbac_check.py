@@ -55,9 +55,18 @@ class ChartRBACCheckTest(unittest.TestCase):
     def test_more_in_kube_system_is_caught(self):
         self.assert_caught(RENDERED.replace('    resourceNames: ["anetd", "calico-node"]\n', ''),
                            "in kube-system grants")
-        self.assert_caught(RENDERED.replace('resourceNames: ["anetd", "calico-node"]\n    verbs: ["get"]\n',
-                                            'resourceNames: ["anetd", "calico-node"]\n    verbs: ["get"]\n'
-                                            '  - apiGroups: [""]\n    resources: ["pods"]\n    verbs: ["list"]\n'),
+        # RC-572 lists pods there; watching them, or another kind, is more.
+        self.assert_caught(RENDERED.replace('resources: ["pods"]\n    verbs: ["list"]',
+                                            'resources: ["pods"]\n    verbs: ["list", "watch"]'),
+                           "in kube-system grants")
+        self.assert_caught(RENDERED.replace('resources: ["pods"]\n    verbs: ["list"]',
+                                            'resources: ["pods", "services"]\n    verbs: ["list"]'),
+                           "in kube-system grants")
+
+    def test_kube_system_without_the_pod_list_is_caught(self):
+        self.assert_caught(RENDERED.replace('  - apiGroups: [""]\n    resources: ["pods"]\n    verbs: ["list"]\n'
+                                            '---\n# Source: railmon-gke/templates/gke-scan-kube-system.yaml',
+                                            '---\n# Source: railmon-gke/templates/gke-scan-kube-system.yaml'),
                            "in kube-system grants")
 
     def test_no_kube_system_role_is_caught(self):

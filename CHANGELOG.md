@@ -12,6 +12,9 @@ re-locked.
 Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
+### Changed
+
+- gke-scan judges `egress_containment` on each agent pod's own node (RC-572). `central_service/enforcement.py` lists, at most once an interval, the pods of the `anetd` and `calico-node` DaemonSets in `kube-system` (by the DaemonSet's selector, owned by it), keeping only each one's name, node and readiness. A node with a Ready enforcer pod is enforced; one with none, while an enforcer exists, isn't (a node missing from the interval's view, perhaps added since it was read, is first listed again on its own, by `spec.nodeName`), so an agent on a node pool part way through enabling network policy is `open` rather than `allow_list_enforced`; one whose enforcer pod isn't Ready, or a pod list refused, is unknown (PARTIAL at `open`). With replicas on several nodes, each Ready pod is classified on its own node and the least contained answer is reported, the others that differ named in the note. The chart's `kube-system` Role gains `list` on pods, which `tests/chart_rbac_check.py` allows there and nothing more. `egress_containment` can say less than before for an agent on a node without an enforcer, so its value changes there; the scanner's own bundles don't change, so no rule pack bump.
 
 ## [v0.1.0-m21] - 2026-12-01
 

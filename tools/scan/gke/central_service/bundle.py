@@ -466,7 +466,14 @@ class BundleBuilder:
         def here(store: str) -> list[dict[str, Any]]:
             return [o for o in self.reader.objects(store) if _metadata(o).get("namespace") == namespace]
 
-        enforcement = self.sources.enforcement.current() if self.sources.enforcement is not None else None
+        # On each pod's own node (RC-572): the view is read at most once per
+        # interval, and a node it has no enforcer pod on is listed again on its
+        # own (enforcement.EnforcementCheck.for_node). A check that has only
+        # the cluster-wide answer gives that.
+        check = self.sources.enforcement
+        enforcement = None
+        if check is not None:
+            enforcement = check.for_node if hasattr(check, "for_node") else check.current()
         attributes = pod_fields().pod_spec_attributes(members, here(r.SERVICES), here(r.CLAIMS),
                                                       here(r.NETWORK_POLICIES), self.b, enforcement) or {}
         if "egress_containment" not in attributes:

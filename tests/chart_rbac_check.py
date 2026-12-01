@@ -13,8 +13,9 @@ rule's `apiGroups`, `resources`, `resourceNames` and `verbs` as flow lists
    system:auth-delegator (TokenReview), or to a ClusterRole whose every rule
    names its objects (resourceNames): nothing cluster-wide beyond them.
 3. In kube-system, gke-scan may get the anetd and calico-node DaemonSets by
-   name (RC-552's enforcement check), and nothing else: no list on pods, which
-   a Role can't narrow to the enforcers'.
+   name (RC-552's enforcement check) and list pods (RC-572's per-node check,
+   which asks only for the enforcers' pods), and nothing else: no watch, no
+   other kind.
 4. gke-scan can read what its cluster reader lists and watches (RC-550):
    pods, Services, PVCs and NetworkPolicies in each enrolled namespace (each
    namespace a workload-reader RoleBinding is in), and each of those
@@ -37,6 +38,8 @@ READ_VERBS = {"get", "list", "watch"}
 NEVER = {"secrets", "configmaps", "*"}
 KUBE_SYSTEM_RULES = [
     {"apiGroups": ["apps"], "resources": ["daemonsets"], "resourceNames": ["anetd", "calico-node"], "verbs": ["get"]},
+    # RC-572: which nodes the enforcers' pods run on.
+    {"apiGroups": [""], "resources": ["pods"], "resourceNames": [], "verbs": ["list"]},
 ]
 # What cluster_reader.stream_specs lists and watches in each enrolled namespace.
 READER_KINDS = {("", "pods"), ("", "services"), ("", "persistentvolumeclaims"),
@@ -190,7 +193,7 @@ def problems(rendered: str) -> list[str]:
             rules = sorted(role.rules, key=lambda r: r["resources"])
             if rules != sorted(KUBE_SYSTEM_RULES, key=lambda r: r["resources"]):
                 found.append(f"{role.kind} {role.name} in kube-system grants {role.rules}, "
-                             "not only the enforcers' DaemonSets by name")
+                             "not only the enforcers' DaemonSets by name and list on pods")
     if not any(namespace == "kube-system" for _, namespace in granted):
         found.append("no Role in kube-system for the enforcement check (anetd, calico-node)")
 
