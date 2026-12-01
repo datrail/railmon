@@ -12,9 +12,15 @@ collector directly. It sits in the host PID namespace and, each round:
    runtimes that bundle OpenSSL or BoringSSL, so no libssl is loaded for a
    `--comm` filter to hook). A mapped libssl is checked first, because a
    program linked against libssl names `SSL_write` without containing it;
-3. runs the collector with `--binary-path` naming that file through the
-   kernel's own link to it (`/proc/<pid>/map_files/<range>` or
-   `/proc/<pid>/exe`) and `--process-tree` set to the container's init.
+3. opens that file through the kernel's own link to it
+   (`/proc/<pid>/map_files/<range>` or `/proc/<pid>/exe`), holds it open,
+   and runs the collector with `--binary-path` naming the held descriptor
+   (`/proc/<supervisor pid>/fd/<n>`) and `--process-tree` set to the
+   container's init. The descriptor outlives the process it was found in: a
+   short-lived process (Claude Code in print mode, which has TLS built into
+   its binary) is gone before the collector attaches, and its `/proc/<pid>`
+   links go with it (DR-325). A uprobe is set on the file itself, so every
+   later process that runs the same file is captured.
    Every process descending from it that uses that file is captured, a
    worker that starts a session of its own included (OpenClaw's, on every
    turn, datrail/railmon#70); others, the host's and `docker exec`
@@ -127,6 +133,31 @@ def mapped_libssl(pid: int, proc: str = PROC) -> tuple[str, str] | None:
     return None
 
 
+def hold(path: str) -> int | None:
+    """An open descriptor on the regular file `path` names (a kernel link to
+    the inode a process has mapped or runs), or None. Opened without
+    blocking and close-on-exec: the collector reads it by its
+    /proc/<supervisor pid>/fd/<n> path, never inherits it."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            return fd
+    except OSError:
+        pass
+    os.close(fd)
+    return None
+
+
+def held_path(fd: int) -> str:
+    """The path the collector attaches by: this process's link to the held
+    file, which stays valid while the supervisor holds it, whatever becomes
+    of the process the file was found in."""
+    return f"{PROC}/{os.getpid()}/fd/{fd}"
+
+
 def children(pid: int, proc: str = PROC) -> list[int]:
     """Every thread's children: the kernel lists a child under the thread
     that forked it, and a multi-threaded init (OpenShell's sandbox, DR-206)
@@ -188,6 +219,14 @@ def no_target_reason(container: str, init: int, proc: str = PROC) -> str:
 def file_identity(path: str) -> tuple[int, int] | None:
     try:
         st = os.stat(path)
+        return st.st_dev, st.st_ino
+    except OSError:
+        return None
+
+
+def _fd_identity(fd: int) -> tuple[int, int] | None:
+    try:
+        st = os.fstat(fd)
         return st.st_dev, st.st_ino
     except OSError:
         return None
@@ -294,10 +333,16 @@ def main() -> int:
         waiting.clear()
         if stopping:  # a signal that landed during docker inspect
             break
-        pid, path, how = target
-        identity = file_identity(path)
+        pid, found_path, how = target
+        held = hold(found_path)
+        if held is None:
+            # The process it was found in exited before it could be opened.
+            time.sleep(POLL_SECONDS)
+            continue
+        identity = _fd_identity(held)
+        path = held_path(held)
         log(f"attaching to {args.container}: pid {pid} ({comm_of(pid)}) {how}; "
-            f"--binary-path {path} --process-tree {init}")
+            f"--binary-path {path} (held from {found_path}) --process-tree {init}")
         started = time.monotonic()
         agent_gone = False
         child = subprocess.Popen([args.collector, *passthrough, "--binary-path", path,
@@ -329,6 +374,7 @@ def main() -> int:
                     pid = replaced[0]
         code = stop(child)
         child = None
+        os.close(held)
         if stopping:
             return code
         if (reason.startswith("collector exited") and not agent_gone

@@ -235,7 +235,9 @@ class FollowTest(unittest.TestCase):
             call = self.wait_for_calls(1)[0].split()
             self.assertEqual(call[:4], ["--mode", "http", "--webhook", "http://x/hook"])
             path = call[call.index("--binary-path") + 1]
-            self.assertTrue(path.startswith(f"/proc/{first}/map_files/"), path)
+            # DR-325: the supervisor's own descriptor on the file, not the
+            # agent's /proc/<pid> link, which ends with the agent's process.
+            self.assertTrue(path.startswith(f"/proc/{sup.pid}/fd/"), path)
             self.assertIn("libssl.so", os.readlink(path))
             self.assertEqual(call[call.index("--process-tree") + 1], str(first))
             self.assertNotIn("--session", call)
@@ -251,6 +253,63 @@ class FollowTest(unittest.TestCase):
             _, err = sup.communicate(timeout=30)
         self.assertEqual(sup.returncode, 0, err)
         self.assertIn("restarted; re-attaching", err)
+
+    def test_a_short_lived_process_stays_attached_after_it_exits(self):
+        # DR-325: Claude Code in print mode lives a few seconds under a
+        # long-lived init with no TLS of its own. The file it was found in
+        # stays attachable after it exits, and the supervisor keeps the
+        # attach rather than re-attaching.
+        init = subprocess.Popen(["/bin/sh", "-c", f"{sys.executable} -c 'import ssl, time; time.sleep(4)'; sleep 120"],
+                                start_new_session=True)
+        self.agents.append(init)
+        task = None
+        for _ in range(100):
+            kids = tls.children(init.pid)
+            if kids and tls.mapped_libssl(kids[0]):
+                task = kids[0]
+                break
+            time.sleep(0.05)
+        if task is None:
+            self.skipTest("this python's ssl module does not map a libssl.so")
+        self.pid_file.write_text(f"{init.pid}\n")
+        env = dict(os.environ, RAIL_DOCKER=str(self.docker))
+        sup = subprocess.Popen([sys.executable, str(SCRIPT), "--collector", str(self.collector), "agent"],
+                               env=env, stderr=subprocess.PIPE, text=True)
+        try:
+            call = self.wait_for_calls(1)[0].split()
+            path = call[call.index("--binary-path") + 1]
+            self.assertEqual(call[call.index("--process-tree") + 1], str(init.pid))
+            before = os.stat(path)
+            for _ in range(200):
+                if not tls.alive(task):
+                    break
+                time.sleep(0.05)
+            self.assertFalse(tls.alive(task))
+            time.sleep(tls.POLL_SECONDS * 2)
+            after = os.stat(path)  # still names the file the task ran
+            self.assertEqual((before.st_dev, before.st_ino), (after.st_dev, after.st_ino))
+            self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+        finally:
+            sup.send_signal(signal.SIGTERM)
+            _, err = sup.communicate(timeout=30)
+        self.assertEqual(sup.returncode, 0, err)
+
+    def test_hold_keeps_a_file_whose_process_has_exited(self):
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            fd = tls.hold(f"/proc/{proc.pid}/exe")
+        finally:
+            proc.kill()
+            proc.wait()
+        self.assertIsNotNone(fd)
+        try:
+            self.assertFalse(os.path.exists(f"/proc/{proc.pid}/exe"))
+            link = tls.held_path(fd)
+            self.assertTrue(os.path.realpath(link).startswith("/"))
+            with open(link, "rb") as f:
+                self.assertEqual(f.read(4), b"\x7fELF")
+        finally:
+            os.close(fd)
 
     def test_a_collector_that_keeps_failing_ends_the_supervisor_with_its_status(self):
         self.start_agent()
