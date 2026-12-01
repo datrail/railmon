@@ -379,10 +379,10 @@ class FollowTest(unittest.TestCase):
             _, err = sup.communicate(timeout=30)
         self.assertEqual(sup.returncode, 0, err)
 
-    def test_an_agent_with_built_in_tls_also_gets_its_containers_libssl(self):
-        # DR-339: Claude Code's shape. Its executable has TLS built in, and the
-        # curl its Bash tool runs uses the container's libssl, a second file
-        # to attach. Here the "container" root is this host's.
+    def start_builtin_agent(self) -> tuple[Path, list[str]]:
+        """Claude Code's shape: an executable with TLS built in, under a
+        "container" whose root is this host's. Returns it and the libssl
+        names the host has."""
         held = tls.container_libssl(os.getpid())
         names = [name for _, name in held]
         for fd, _ in held:
@@ -397,6 +397,41 @@ class FollowTest(unittest.TestCase):
         agent = subprocess.Popen([str(agent_exe), "120"], start_new_session=True)
         self.agents.append(agent)
         self.pid_file.write_text(f"{agent.pid}\n")
+        return agent_exe, names
+
+    def test_a_libssl_the_collector_fails_with_is_left_out_not_the_agent(self):
+        # The agent controls the file at the libssl path; a probe that can't
+        # attach it must not stop the capture of the agent's own TLS.
+        self.start_builtin_agent()
+        picky = self.tmp / "picky"
+        picky.write_text(textwrap.dedent(f"""\
+            #!/bin/sh
+            echo "$*" >> {self.calls}
+            case "$*" in *--extra-binary-path*) exit 3;; esac
+            trap 'exit 0' TERM
+            while :; do sleep 0.1; done
+            """))
+        picky.chmod(0o755)
+        env = dict(os.environ, RAIL_DOCKER=str(self.docker))
+        sup = subprocess.Popen([sys.executable, str(SCRIPT), "--collector", str(picky), "agent"],
+                               env=env, stderr=subprocess.PIPE, text=True)
+        try:
+            calls = self.wait_for_calls(2)
+            self.assertIn("--extra-binary-path", calls[0])
+            self.assertNotIn("--extra-binary-path", calls[1])
+            time.sleep(tls.POLL_SECONDS * 2)
+            self.assertIsNone(sup.poll())
+            self.assertEqual(len(self.calls.read_text().splitlines()), 2)
+        finally:
+            sup.send_signal(signal.SIGTERM)
+            _, err = sup.communicate(timeout=30)
+        self.assertEqual(sup.returncode, 0, err)
+        self.assertIn("leaving out container agent's libssl", err)
+
+    def test_an_agent_with_built_in_tls_also_gets_its_containers_libssl(self):
+        # DR-339: the curl Claude Code's Bash tool runs uses the container's
+        # libssl, a second file to attach.
+        agent_exe, names = self.start_builtin_agent()
         env = dict(os.environ, RAIL_DOCKER=str(self.docker))
         sup = subprocess.Popen([sys.executable, str(SCRIPT), "--collector", str(self.collector), "agent"],
                                env=env, stderr=subprocess.PIPE, text=True)

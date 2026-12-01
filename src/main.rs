@@ -583,8 +583,9 @@ async fn main() -> Result<()> {
                 sink.flush_if_due().await
             }
 
-            // The one tap is attached for as long as its probe's output runs;
-            // the loop ends with it.
+            // The one agent's tap is attached for as long as its probes'
+            // output runs (one probe per attached file, DR-339); the loop ends
+            // with the first that stops.
             _ = heartbeat_ticker.tick(), if sink.heartbeat_interval().is_some() => sink.heartbeat(1).await,
 
             _ = shutdown.requested() => {
