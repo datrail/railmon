@@ -354,9 +354,12 @@ def main() -> int:
                 break
             if child.poll() is not None:
                 reason = f"collector exited ({child.returncode})"
-                # An attach that failed because the agent exited while the
-                # collector started is the agent's restart, not a failure.
-                agent_gone = not alive(init) or not alive(pid)
+                # An attach that failed because the container's init exited
+                # while the collector started is the agent's restart, not a
+                # failure. The process the file was found in may be gone
+                # (a short-lived one usually is), but the held file isn't, so
+                # its exit says nothing about why the collector failed.
+                agent_gone = not alive(init)
                 break
             now = container_pid(docker, args.container)
             # 0 is Docker not answering, or for openshell:<sandbox> no single
