@@ -5,45 +5,140 @@
 //! binds an uncompressed `text/event-stream` reply on a connection it names to
 //! its request's `http_exchange_id` as soon as the reply's headers are read,
 //! and then emits it as `response_chunk` events: an empty one at the headers,
-//! one per HTTP/1 transfer chunk or HTTP/2 DATA frame, the last with
-//! `end_stream`. It no longer emits the reply as one `response`. Upstream's
-//! own chain joins the pieces in its SSEProcessor, which RailMon leaves out
-//! (see `pipeline::start_tap`); without a join here no SSE request would pair.
+//! one per HTTP/1 transfer chunk, Content-Length slice or HTTP/2 DATA frame,
+//! the last with `end_stream`. It no longer emits the reply as one
+//! `response`. Upstream's own chain joins the pieces in its SSEProcessor,
+//! which RailMon leaves out (see `pipeline::start_tap`); without a join here
+//! no SSE request would pair.
 //!
 //! [`SseChunkJoiner`] sits right after the parser. It keeps each exchange's
 //! pieces by `http_exchange_id`, never by PID/TID, and when the last one
 //! arrives passes on one `response` in the shape the parser gave an SSE reply
 //! before 1.0.36: the whole body, dated by the read that completed it, with
-//! the last piece's capture provenance, which is cumulative for the reply. Every other event passes through unchanged and in order.
+//! the last piece's capture provenance, which is cumulative for the reply.
+//! Every other event passes through unchanged and in order.
 //!
 //! An exchange that ends without its last piece keeps the outcome it had on
 //! 1.0.35:
-//! - its connection closed, the reply was close-delimited and nothing was
-//!   left mid-message: the reply is passed on, marked `completion_reason:
-//!   "closed"`, as the parser used to record it at the close;
-//! - anything else (a close inside a chunk, a reset, a capture loss, a
-//!   timeout): its pieces are dropped and the terminal record passes on, so
-//!   the pairer forwards the request as incomplete. A stream that simply ends
-//!   drops what it holds the same way.
+//! - its connection closed and the reply's head framed it by neither
+//!   Content-Length nor Transfer-Encoding: the reply is passed on, marked
+//!   `completion_reason: "closed"`, as the parser used to record it at the
+//!   close. The parser takes those headers out of a streamed reply, so
+//!   [`ReplyFramingNote`], in front of the parser, reads them from the
+//!   reply's own head;
+//! - anything else (a close before a Content-Length or chunked reply ended, a
+//!   reset, a capture loss, a timeout): its pieces are dropped and the
+//!   terminal record passes on, so the pairer forwards the request as
+//!   incomplete. A stream that simply ends drops what it holds the same way.
 //!
 //! Bounded as the parser was: a reply keeps at most [`MAX_BODY_BYTES`] of
-//! body, and is passed on cut, with `body_truncated`, as a longer one was;
-//! at most [`MAX_STREAMS`] replies are held, and past that the oldest is
-//! dropped, leaving its request to the pairer's pending timeout.
+//! body, and is passed on cut, with `body_truncated`, as a longer one was. At
+//! most [`MAX_STREAMS`] replies are held; past that the one that moved least
+//! recently is dropped, with any later piece of it, leaving its request to
+//! the pairer's pending timeout.
 
-use crate::http1_guard::{hex_decode, MAX_BODY_BYTES, MAX_STREAMS};
+use crate::http1_guard::{connection_key, event_bytes, hex_decode, MAX_BODY_BYTES, MAX_STREAMS};
 use agentsight_capture::analyzers::Analyzer;
 use agentsight_capture::runners::EventStream;
 use agentsight_capture::Event;
 use futures::StreamExt;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
 
 /// The parser's `message_type` for one piece of a streamed reply.
 const CHUNK: &str = "response_chunk";
 
 /// The parser's reason for a cut body (`TRUNCATION_BODY_LIMIT` there).
 const BODY_LIMIT: &str = "body_limit";
+
+/// The named connections, keyed as [`connection_key`] keys them, whose
+/// latest HTTP/1 reply head framed its body by the connection's close:
+/// neither Content-Length nor Transfer-Encoding.
+pub type CloseDelimited = Arc<Mutex<HashSet<(u32, u64)>>>;
+
+/// In front of the parser: notes, for each named connection, whether the
+/// reply head it read last is close-delimited, for [`SseChunkJoiner`]. A head
+/// it can't read whole in one read is noted as not close-delimited, so such
+/// a reply cut by a close is dropped rather than passed on as whole.
+#[derive(Default)]
+pub struct ReplyFramingNote {
+    close_delimited: CloseDelimited,
+}
+
+impl ReplyFramingNote {
+    pub fn new(close_delimited: CloseDelimited) -> Self {
+        Self { close_delimited }
+    }
+
+    fn observe(&mut self, event: &Event) {
+        if event.source != "ssl" {
+            return;
+        }
+        let Some(connection) = connection_key(event) else {
+            return;
+        };
+        let function = event
+            .data
+            .get("function")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        if !(function.contains("READ") || function.contains("RECV")) {
+            return;
+        }
+        let Some(text) = event.data.get("data").and_then(Value::as_str) else {
+            return;
+        };
+        let bytes = event_bytes(event, text);
+        if !bytes.starts_with(b"HTTP/1.") {
+            return;
+        }
+        let key = (event.pid, connection);
+        let mut set = self.close_delimited.lock().expect("close-delimited set");
+        if close_delimited_head(&bytes) {
+            if set.len() >= MAX_STREAMS {
+                // Entries of connections long gone; the set only bounds them.
+                set.clear();
+            }
+            set.insert(key);
+        } else {
+            set.remove(&key);
+        }
+    }
+}
+
+/// A whole response head in `bytes` with neither Content-Length nor
+/// Transfer-Encoding.
+fn close_delimited_head(bytes: &[u8]) -> bool {
+    let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    !String::from_utf8_lossy(&bytes[..end])
+        .split("\r\n")
+        .skip(1)
+        .any(|line| {
+            line.split_once(':').is_some_and(|(name, _)| {
+                let name = name.trim();
+                name.eq_ignore_ascii_case("content-length")
+                    || name.eq_ignore_ascii_case("transfer-encoding")
+            })
+        })
+}
+
+#[async_trait::async_trait]
+impl Analyzer for ReplyFramingNote {
+    async fn process(
+        &mut self,
+        stream: EventStream,
+    ) -> std::result::Result<EventStream, Box<dyn std::error::Error + Send + Sync>> {
+        let mut note = std::mem::take(self);
+        Ok(Box::pin(stream.map(move |event| {
+            note.observe(&event);
+            event
+        })))
+    }
+}
 
 struct Reply {
     /// The latest piece; its fields (provenance included) and its timestamp
@@ -52,22 +147,28 @@ struct Reply {
     body: Vec<u8>,
     /// Body bytes past [`MAX_BODY_BYTES`], counted but not kept.
     dropped: usize,
-    /// The parser left bytes of this reply's connection unparsed at its end,
-    /// so the reply stopped inside a message.
-    cut: bool,
-    /// Order of arrival, for dropping the oldest past [`MAX_STREAMS`].
-    seq: u64,
+    /// When it last moved, in pieces seen, for dropping the stalest past
+    /// [`MAX_STREAMS`].
+    moved: u64,
 }
 
 #[derive(Default)]
 pub struct SseChunkJoiner {
     replies: HashMap<String, Reply>,
-    next_seq: u64,
+    pieces: u64,
+    close_delimited: CloseDelimited,
+    /// Exchanges dropped past [`MAX_STREAMS`], whose later pieces are
+    /// dropped too rather than joined into a reply missing its start.
+    retired: HashSet<String>,
+    retired_order: VecDeque<String>,
 }
 
 impl SseChunkJoiner {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(close_delimited: CloseDelimited) -> Self {
+        Self {
+            close_delimited,
+            ..Self::default()
+        }
     }
 
     fn observe(&mut self, event: Event) -> Vec<Event> {
@@ -86,23 +187,27 @@ impl SseChunkJoiner {
                 return vec![event];
             };
             let ended = data.get("end_stream").and_then(Value::as_bool) == Some(true);
+            if self.retired.contains(&id) {
+                if ended {
+                    self.retired.remove(&id);
+                }
+                return Vec::new();
+            }
             let payload = piece_bytes(data);
+            self.pieces += 1;
             let mut reply = match self.replies.remove(&id) {
                 Some(mut reply) => {
                     reply.last = event;
                     reply
                 }
-                None => {
-                    self.next_seq += 1;
-                    Reply {
-                        last: event,
-                        body: Vec::new(),
-                        dropped: 0,
-                        cut: false,
-                        seq: self.next_seq,
-                    }
-                }
+                None => Reply {
+                    last: event,
+                    body: Vec::new(),
+                    dropped: 0,
+                    moved: 0,
+                },
             };
+            reply.moved = self.pieces;
             let room = MAX_BODY_BYTES.saturating_sub(reply.body.len());
             let kept = payload.len().min(room);
             reply.body.extend_from_slice(&payload[..kept]);
@@ -115,38 +220,28 @@ impl SseChunkJoiner {
             return Vec::new();
         }
 
+        // The parser ended this exchange without its last piece.
         if message_type.is_none() && event.source == "http_correlation" {
-            match exchange {
-                // The parser ended this exchange without its last piece.
-                Some(id) => {
-                    if let Some(reply) = self.replies.remove(&id) {
-                        let reason = data.get("completion_reason").and_then(Value::as_str);
-                        let http1 = data.get("correlation_method").and_then(Value::as_str)
+            if let Some(id) = exchange {
+                self.retired.remove(&id);
+                if let Some(reply) = self.replies.remove(&id) {
+                    let closed = data.get("completion_reason").and_then(Value::as_str)
+                        == Some("closed")
+                        && data.get("correlation_method").and_then(Value::as_str)
                             == Some("h1_connection_fifo");
-                        if reason == Some("closed") && http1 && !reply.cut {
-                            // The response goes first and takes the request;
-                            // the terminal record after it then finds none.
-                            // Dated by the close, as the parser dated it.
-                            let mut response = joined(reply, Some("closed"));
-                            response.timestamp = event.timestamp;
-                            return vec![response, event];
-                        }
-                    }
-                }
-                // Bytes the parser held for a connection it is ending: a
-                // reply of that connection stopped inside a message.
-                None => {
-                    if data.get("direction").and_then(Value::as_str) == Some("response") {
-                        if let Some(connection) = data.get("connection_id").and_then(Value::as_str)
-                        {
-                            for reply in self.replies.values_mut() {
-                                if reply.last.data.get("connection_id").and_then(Value::as_str)
-                                    == Some(connection)
-                                {
-                                    reply.cut = true;
-                                }
-                            }
-                        }
+                    let framed_by_close = connection_key(&reply.last).is_some_and(|connection| {
+                        self.close_delimited
+                            .lock()
+                            .expect("close-delimited set")
+                            .remove(&(reply.last.pid, connection))
+                    });
+                    if closed && framed_by_close {
+                        // The response goes first and takes the request;
+                        // the terminal record after it then finds none.
+                        // Dated by the close, as the parser dated it.
+                        let mut response = joined(reply, Some("closed"));
+                        response.timestamp = event.timestamp;
+                        return vec![response, event];
                     }
                 }
             }
@@ -156,18 +251,26 @@ impl SseChunkJoiner {
 
     fn evict(&mut self) {
         while self.replies.len() > MAX_STREAMS {
-            let Some(oldest) = self
+            let Some(stalest) = self
                 .replies
                 .iter()
-                .min_by_key(|(_, reply)| reply.seq)
+                .min_by_key(|(_, reply)| reply.moved)
                 .map(|(id, _)| id.clone())
             else {
                 return;
             };
-            self.replies.remove(&oldest);
+            self.replies.remove(&stalest);
             log::warn!(
-                "more than {MAX_STREAMS} streamed replies in flight; the oldest ({oldest}) is dropped"
+                "more than {MAX_STREAMS} streamed replies in flight; the one that moved least \
+                 recently ({stalest}) is dropped"
             );
+            if self.retired_order.len() >= MAX_STREAMS {
+                if let Some(old) = self.retired_order.pop_front() {
+                    self.retired.remove(&old);
+                }
+            }
+            self.retired.insert(stalest.clone());
+            self.retired_order.push_back(stalest);
         }
     }
 }
@@ -208,48 +311,67 @@ fn joined(reply: Reply, reason: Option<&str>) -> Event {
     } = reply;
     let last_piece = piece_bytes(&last.data).len();
     if let Some(obj) = last.data.as_object_mut() {
-        // The parser read `content_length` from a Content-Length header, which
-        // an HTTP/1 reply that ended on its last chunk or at its close did
-        // not have; an HTTP/2 reply's is its body's length. It also took the
-        // header out of a streamed reply's headers: one framed by it gets it
-        // back, as a whole message kept it there.
         let http1 =
             obj.get("correlation_method").and_then(Value::as_str) == Some("h1_connection_fifo");
-        let framed_by_length = !http1 || (reason.is_none() && last_piece > 0);
-        if http1 && framed_by_length && dropped == 0 {
-            if let Some(headers) = obj.get_mut("headers").and_then(Value::as_object_mut) {
-                headers.insert("content-length".into(), json!(body.len().to_string()));
-            }
-        }
-        obj.insert(
-            "content_length".into(),
-            if framed_by_length && !body.is_empty() {
-                json!(body.len())
-            } else {
-                Value::Null
-            },
-        );
-        let head = obj
-            .get("first_line")
-            .and_then(Value::as_str)
-            .map_or(0, str::len)
-            + obj
-                .get("headers")
+        let text = (!body.is_empty()).then(|| String::from_utf8_lossy(&body).into_owned());
+        let body_len = text.as_ref().map_or(0, String::len);
+        let header_sizes = |obj: &serde_json::Map<String, Value>, per_line: usize| {
+            obj.get("headers")
                 .and_then(Value::as_object)
                 .map_or(0, |headers| {
                     headers
                         .iter()
-                        .map(|(k, v)| k.len() + v.as_str().map_or(0, str::len) + 4)
-                        .sum()
-                });
-        let text = String::from_utf8_lossy(&body).into_owned();
+                        .map(|(k, v)| k.len() + v.as_str().map_or(0, str::len) + per_line)
+                        .sum::<usize>()
+                })
+        };
+        if http1 {
+            // The parser read `content_length` from a Content-Length header,
+            // which a reply that ended on its last chunk or at its close did
+            // not have. It also took that header out of a streamed reply's
+            // headers: one framed by it gets it back, as a whole message kept
+            // it there.
+            let framed_by_length = reason.is_none() && last_piece > 0;
+            if framed_by_length && dropped == 0 {
+                if let Some(headers) = obj.get_mut("headers").and_then(Value::as_object_mut) {
+                    headers.insert("content-length".into(), json!(body.len().to_string()));
+                }
+            }
+            obj.insert(
+                "content_length".into(),
+                if framed_by_length && !body.is_empty() {
+                    json!(body.len())
+                } else {
+                    Value::Null
+                },
+            );
+            // As the parser counts an HTTP/1 message: start line, headers,
+            // body, the blank line.
+            let first_line = obj
+                .get("first_line")
+                .and_then(Value::as_str)
+                .map_or(0, str::len);
+            let size = first_line + header_sizes(obj, 4) + body_len + 4;
+            obj.insert("total_size".into(), json!(size));
+            obj.insert("body".into(), json!(text.unwrap_or_default()));
+            obj.insert("body_hex".into(), json!(hex_encode(&body)));
+        } else {
+            // As the parser builds an HTTP/2 response: headers and body only,
+            // and no body at all when it is empty.
+            obj.insert(
+                "content_length".into(),
+                json!(text.as_ref().map(String::len)),
+            );
+            let size = header_sizes(obj, 0) + body.len();
+            obj.insert("total_size".into(), json!(size));
+            obj.insert(
+                "body_hex".into(),
+                json!((!body.is_empty()).then(|| hex_encode(&body))),
+            );
+            obj.insert("body".into(), json!(text));
+        }
         obj.insert("message_type".into(), json!("response"));
         obj.insert("has_body".into(), json!(!body.is_empty()));
-        // As the parser counts a message: start line, headers, body, the
-        // blank line.
-        obj.insert("total_size".into(), json!(head + text.len() + 4));
-        obj.insert("body_hex".into(), json!(hex_encode(&body)));
-        obj.insert("body".into(), json!(text));
         obj.insert("end_stream".into(), json!(true));
         obj.remove("capture_metadata_scope");
         if dropped > 0 {
@@ -257,10 +379,8 @@ fn joined(reply: Reply, reason: Option<&str>) -> Event {
             obj.insert("body_truncation_reason".into(), json!(BODY_LIMIT));
             obj.insert("body_captured_bytes".into(), json!(body.len()));
             obj.insert("completion_reason".into(), json!("truncated"));
-        } else if let Some(reason) = reason {
-            obj.insert("completion_reason".into(), json!(reason));
         } else {
-            obj.insert("completion_reason".into(), json!("done"));
+            obj.insert("completion_reason".into(), json!(reason.unwrap_or("done")));
         }
     }
     last
@@ -294,6 +414,9 @@ mod tests {
                 "http_exchange_id": exchange,
                 "connection_id": "conn-1",
                 "correlation_method": "h1_connection_fifo",
+                "transport_handle": "0xa",
+                "process_start_ns": 12345,
+                "tls_library": "openssl",
                 "first_line": "HTTP/1.1 200 OK",
                 "status_code": 200,
                 "headers": {"content-type": "text/event-stream"},
@@ -328,8 +451,31 @@ mod tests {
     }
 
     fn run(events: Vec<Event>) -> Vec<Event> {
-        let mut joiner = SseChunkJoiner::new();
+        run_noting(&[], events)
+    }
+
+    /// The reply heads `heads` read on the pieces' connection go through
+    /// the note first.
+    fn run_noting(heads: &[&[u8]], events: Vec<Event>) -> Vec<Event> {
+        let set = CloseDelimited::default();
+        let mut note = ReplyFramingNote::new(set.clone());
+        for head in heads {
+            note.observe(&read(head));
+        }
+        let mut joiner = SseChunkJoiner::new(set);
         events.into_iter().flat_map(|e| joiner.observe(e)).collect()
+    }
+
+    fn read(bytes: &[u8]) -> Event {
+        let text: String = bytes.iter().map(|&b| b as char).collect();
+        Event::new_with_timestamp(
+            1,
+            "ssl".into(),
+            7,
+            "node".into(),
+            json!({"function": "READ/RECV", "data": text, "transport_handle": "0xa",
+                   "process_start_ns": 12345, "tls_library": "openssl"}),
+        )
     }
 
     #[test]
@@ -411,12 +557,16 @@ mod tests {
     }
 
     #[test]
-    fn a_close_after_a_whole_reply_records_it_and_a_cut_one_drops_it() {
-        let out = run(vec![
-            piece(1, "ex-1", b"", false),
-            piece(2, "ex-1", b"data: a\n\n", false),
-            terminal(9, Some("ex-1"), "closed"),
-        ]);
+    fn a_close_ends_a_close_delimited_reply_and_cuts_any_other() {
+        let pieces = || {
+            vec![
+                piece(1, "ex-1", b"", false),
+                piece(2, "ex-1", b"data: a\n\n", false),
+                terminal(9, Some("ex-1"), "closed"),
+            ]
+        };
+        let close_delimited: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+        let out = run_noting(&[close_delimited], pieces());
         assert_eq!(out.len(), 2, "{out:?}");
         assert_eq!(out[0].data["message_type"], "response");
         assert_eq!(out[0].data["completion_reason"], "closed");
@@ -424,16 +574,23 @@ mod tests {
         assert_eq!(out[0].timestamp, 9);
         assert_eq!(out[1].source, "http_correlation");
 
-        let out = run(vec![
-            piece(1, "ex-1", b"", false),
-            piece(2, "ex-1", b"data: a\n\n", false),
-            terminal(9, None, "partial"),
-            terminal(9, Some("ex-1"), "closed"),
-        ]);
-        assert!(
-            out.iter().all(|e| e.data.get("message_type").is_none()),
-            "{out:?}"
-        );
+        let length: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+            Content-Length: 900\r\n\r\ndata: a";
+        let chunked: &[u8] = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let split: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n";
+        for heads in [
+            &[][..],
+            &[length][..],
+            &[chunked][..],
+            &[split][..],
+            &[close_delimited, length][..],
+        ] {
+            let out = run_noting(heads, pieces());
+            assert!(
+                out.iter().all(|e| e.data.get("message_type").is_none()),
+                "{heads:?}: {out:?}"
+            );
+        }
     }
 
     #[test]
@@ -453,6 +610,16 @@ mod tests {
             h2(piece(2, "ex-1", b"", true)),
         ]);
         assert_eq!(out[0].data["content_length"], 9);
+        // Sized as the parser sizes an HTTP/2 message: headers and body.
+        assert_eq!(
+            out[0].data["total_size"],
+            "content-type".len() + "text/event-stream".len() + 9
+        );
+        assert!(out[0].data["headers"].get("content-length").is_none());
+        let out = run(vec![h2(piece(1, "ex-1", b"", true))]);
+        assert_eq!(out[0].data["body"], Value::Null);
+        assert_eq!(out[0].data["content_length"], Value::Null);
+        assert_eq!(out[0].data["has_body"], false);
     }
 
     #[test]
@@ -475,15 +642,22 @@ mod tests {
     }
 
     #[test]
-    fn past_the_bound_on_replies_the_oldest_is_dropped() {
-        let mut joiner = SseChunkJoiner::new();
-        for i in 0..=MAX_STREAMS {
+    fn past_the_bound_on_replies_the_stalest_is_dropped_with_its_later_pieces() {
+        let mut joiner = SseChunkJoiner::new(CloseDelimited::default());
+        for i in 0..MAX_STREAMS {
             assert!(joiner
                 .observe(piece(i as u64, &format!("ex-{i}"), b"", false))
                 .is_empty());
         }
+        // ex-0 moves again, so ex-1 is now the stalest.
+        assert!(joiner.observe(piece(0, "ex-0", b"a", false)).is_empty());
+        assert!(joiner.observe(piece(0, "ex-new", b"", false)).is_empty());
         assert_eq!(joiner.replies.len(), MAX_STREAMS);
-        assert!(!joiner.replies.contains_key("ex-0"));
-        assert!(joiner.observe(piece(0, "ex-0", b"late", true))[0].data["body"] == "late");
+        assert!(joiner.replies.contains_key("ex-0"));
+        assert!(!joiner.replies.contains_key("ex-1"));
+        // Its later pieces are dropped, not joined into a reply without its start.
+        assert!(joiner.observe(piece(0, "ex-1", b"tail", false)).is_empty());
+        assert!(joiner.observe(piece(0, "ex-1", b"", true)).is_empty());
+        assert!(!joiner.retired.contains("ex-1"));
     }
 }
