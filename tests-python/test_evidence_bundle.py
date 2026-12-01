@@ -1489,8 +1489,9 @@ class ObservedFileAccessBundleTest(unittest.TestCase):
         # what RailDash reads before ": files may be missing" stays as it was.
         clone = {"path": "/home/node/.codex/.tmp/plugins-clone-*/**", "read": True, "write": True,
                  "exec": False, "layer": False}
-        answered = self.attribute(self.files([self.WROTE, clone], collapsed=500, sync_folded=True))
+        answered = self.attribute(self.files([self.WROTE, clone], sync_folded=True))
         self.assertEqual(answered["status"], "ANSWERED")
+        self.assertNotIn("randomly named temp files", answered["note"])
         self.assertTrue(answered["note"].endswith(
             "; files below Codex CLI's plugin sync folders are listed once per folder kind, "
             "as <folder>-*/**, with the union of their access"), answered["note"])

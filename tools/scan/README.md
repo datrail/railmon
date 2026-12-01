@@ -833,8 +833,9 @@ renames that folder to `~/.codex/.tmp/plugins/`; every start also fetches into
 alone passed the 512-entry cap (PARTIAL, `SIZE_CAP_EXCEEDED`) and both were new
 written paths each start. So every file below such a folder is listed once
 per folder kind, as `~/.codex/.tmp/plugins-clone-*/**` or
-`~/.codex/.tmp/.staging/marketplace-<os>-*/**`, with the flags unioned and
-counted in `collapsed`, and the note says so. Only in a home's `.codex`
+`~/.codex/.tmp/.staging/marketplace-<os>-*/**`, with the flags unioned, and
+the note says so in words of its own ("files below Codex CLI's plugin sync
+folders are listed once per folder kind"); it is not counted in `collapsed`. Only in a home's `.codex`
 (`/root/.codex` or `/home/<user>/.codex`, Codex's default `$CODEX_HOME`; a
 `$CODEX_HOME` elsewhere keeps its paths), and only for a random part of 6 to
 12 letters and digits. Files read later from `~/.codex/.tmp/plugins/` keep

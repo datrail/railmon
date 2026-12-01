@@ -2252,7 +2252,8 @@ class CodexSyncFileAccessTest(unittest.TestCase):
         self.assertEqual((first["unlisted"], first["unlisted_write_exec"]), (0, 0))
         self.assertTrue(first["sync_folded"])
         self.assertFalse(first["dir_folded"])
-        self.assertEqual(first["collapsed"], 560 + 3 + 2)
+        # Not a temp name: the note's temp-name words stay unsaid (DR-336 review).
+        self.assertEqual(first["collapsed"], 0)
 
     def test_the_agents_own_write_beside_it_stays_by_name(self):
         result = self.summary(*self.start(self.CLONE, self.STAGING),
@@ -2272,6 +2273,11 @@ class CodexSyncFileAccessTest(unittest.TestCase):
 
     def test_no_codex_folder_means_no_flag(self):
         self.assertFalse(self.summary(self.write("/tmp/tmpk3j_9xq2"))["sync_folded"])
+
+    def test_beside_a_temp_name_each_is_counted_as_its_own(self):
+        result = self.summary(self.write(f"{self.CLONE}/a"), self.write(f"{self.CLONE}/b"),
+                              self.write("/tmp/tmpk3j_9xq2"), self.write("/tmp/tmp0a1b2c3d"))
+        self.assertEqual((result["collapsed"], result["sync_folded"]), (2, True))
 
 
 class BytecodeCacheFileAccessTest(unittest.TestCase):

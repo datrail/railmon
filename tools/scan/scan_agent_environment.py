@@ -3506,8 +3506,10 @@ def summarize_file_access(
       one; what still does not fit is dropped and counted as above;
     - a file below one of Codex CLI's plugin sync folders in a home's
       .codex/.tmp (`codex_sync_template`, DR-336) folds into one
-      <folder>-*/** entry per folder kind, after the other folds, counts in
-      `collapsed`, and `sync_folded` says whether a listed entry is one;
+      <folder>-*/** entry per folder kind, tried after the /proc,
+      bytecode-cache and temp-name folds and before the crowded-directory
+      one (which never takes it: `**` has no extension). It is not counted
+      in `collapsed`; `sync_folded` says whether a listed entry is one;
     - `lost` and the start/alive records mean what they do for listensnoop;
     - with `content` (RAIL_FILE_CONTENT on, DR-337), each written entry
       also carries `served_fields` and `content_read` from the results of
@@ -3588,11 +3590,15 @@ def summarize_file_access(
         template = bytecode_cache_template(path)
         if template is None:
             template = ephemeral_file_template(path, temp_dirs)
+        sync = None
         if template is None:
-            template = codex_sync_template(path)
-            if template is not None:
-                sync_folded.add((template, layer))
-        key = (template if template is not None else path, layer)
+            # DR-336: its own entry kind, kept out of `templated` and
+            # `collapsed` (as DR-262's are), so the temp-name words are said
+            # only when a temp name or a bytecode cache was folded.
+            sync = codex_sync_template(path)
+            if sync is not None:
+                sync_folded.add((sync, layer))
+        key = (template if template is not None else sync if sync is not None else path, layer)
         seen = files.get(key)
         if seen is None:
             if (tracked_write_exec if changes else tracked_reads) >= FILE_ACCESS_TRACKED:
