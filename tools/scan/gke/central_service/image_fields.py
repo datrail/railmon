@@ -114,6 +114,47 @@ def agent_image_ref(pod: dict[str, Any]) -> Any:
     return None
 
 
+ARCH_LABEL = "kubernetes.io/arch"
+OS_LABEL = "kubernetes.io/os"
+DEFAULT_PLATFORM = ("linux", "amd64")
+
+
+def _required_value(spec: dict[str, Any], label: str) -> str | None:
+    """The one value the pod's nodeSelector, or else every term of its
+    required node affinity, pins `label` to, or None when nothing pins it
+    to one value."""
+    selected = _dict(spec.get("nodeSelector")).get(label)
+    if isinstance(selected, str) and selected:
+        return selected
+    required = _dict(_dict(_dict(spec.get("affinity")).get("nodeAffinity"))
+                     .get("requiredDuringSchedulingIgnoredDuringExecution"))
+    terms = [t for t in _list(required.get("nodeSelectorTerms")) if isinstance(t, dict)]
+    values: set[str] = set()
+    for term in terms:
+        allowed = [e for e in _list(term.get("matchExpressions"))
+                   if isinstance(e, dict) and e.get("key") == label and e.get("operator") == "In"]
+        if not allowed:
+            return None    # this term lets the pod onto any value
+        term_values = set.intersection(*({v for v in _list(e.get("values")) if isinstance(v, str)}
+                                         for e in allowed))
+        values |= term_values
+    return next(iter(values)) if len(values) == 1 else None
+
+
+def pod_platform(pod: dict[str, Any]) -> tuple[str, str]:
+    """The (os, arch) of the image the kubelet ran for `pod`, as far as the
+    pod spec pins it: its nodeSelector, else its required node affinity, on
+    kubernetes.io/os and kubernetes.io/arch. Unpinned is linux/amd64. On
+    GKE an arm64 pod pins kubernetes.io/arch, because arm64 nodes are tainted
+    for it and Autopilot requires it, so a multi-arch image is read for the
+    architecture the pod runs. gke-scan doesn't read Nodes, so a pod that
+    tolerates the taint without selecting arm64 is still read as amd64."""
+    spec = _dict(pod.get("spec"))
+    os = _required_value(spec, OS_LABEL) or DEFAULT_PLATFORM[0]
+    arch = _required_value(spec, ARCH_LABEL) or DEFAULT_PLATFORM[1]
+    return os, arch
+
+
 def image_env(config: dict[str, Any] | None) -> dict[str, str]:
     """The image config's Env as a dict (a later entry wins, as at run time)."""
     env: dict[str, str] = {}
@@ -323,11 +364,15 @@ def image_field_attributes(pod: dict[str, Any], report: Any, registry_access: bo
     }
 
 
-def read_agent_image(reader: Any, pod: dict[str, Any], registry_access: bool, os: str = "linux",
-                     arch: str = "amd64") -> Any:
+def read_agent_image(reader: Any, pod: dict[str, Any], registry_access: bool, os: str | None = None,
+                     arch: str | None = None) -> Any:
     """The report of the pod's agent image, or None when it isn't read
-    (`--no-registry-access`, or no digest yet)."""
+    (`--no-registry-access`, or no digest yet). The platform is the pod's
+    (`pod_platform`) unless one is given."""
     if not registry_access:
         return None
     ref = agent_image_ref(pod)
-    return reader.read_image(ref, os, arch) if ref is not None else None
+    if ref is None:
+        return None
+    pod_os, pod_arch = pod_platform(pod)
+    return reader.read_image(ref, os or pod_os, arch or pod_arch)

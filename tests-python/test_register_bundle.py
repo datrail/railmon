@@ -920,6 +920,69 @@ class PodModePostTest(unittest.TestCase):
         self.assertEqual(state["agent_id"], "a-retried")
         self.assertNotIn(TOKEN, json.dumps(state))
 
+    # RC-555: gke-scan keeps the bundle as the pod's latest report and answers
+    # 202 with no agent, which is the whole of the sidecar's part.
+    @staticmethod
+    def _gke_scan_accepted() -> dict[str, Any]:
+        """intake.py's own 202 body. Its dataclasses need it in sys.modules while it loads."""
+        name = "gke_scan_intake_answer"
+        spec = importlib.util.spec_from_file_location(name, SCANNER_DIR / "gke" / "central_service" / "intake.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.modules.pop(name, None)
+        return json.loads(module.ACCEPTED)
+
+    GKE_SCAN_ACCEPTED = _gke_scan_accepted.__func__()
+
+    def test_gke_scans_202_is_a_successful_report(self):
+        server = FakeServer([(202, self.GKE_SCAN_ACCEPTED)])
+        self.addCleanup(server.close)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertTrue(scanner.register_bundle(
+                self.args("pod", server.url), b'{"bundle":"x"}', {"host_id": "h-1", "sandbox_name": "ns/agent"}))
+        self.assertEqual(len(server.requests), 1)
+        state = json.loads(Path(self.tmp, "registration.json").read_text())
+        self.assertEqual(state["status"], 202)
+        self.assertEqual(state["outcome"], "accepted")
+        self.assertEqual(state["gke_scan_url"], server.url)
+        self.assertEqual(state["request_summary"]["sandbox_name"], "ns/agent")
+        self.assertNotIn("agent_id", state)
+        self.assertIn("reported to gke-scan: HTTP 202 accepted", stderr.getvalue())
+
+    def test_an_interval_sidecars_retry_stores_gke_scans_202(self):
+        server = FakeServer([(503, {}), (202, self.GKE_SCAN_ACCEPTED)])
+        self.addCleanup(server.close)
+        args = self.args("pod", server.url, "--interval", "3600")
+        clock = FakeClock()
+        reporter = reporter_mod.Reporter(scanner.ScannerError, clock=clock, rand=lambda: 0.5, log=lambda m: None)
+        self.addCleanup(reporter.close)
+        reporter_mod._REPORTER = reporter
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertFalse(scanner.register_bundle(args, b'{"bundle":"x"}', {}))
+            clock.now += 5
+            reporter.wake()
+            self.assertTrue(wait_for(lambda: Path(self.tmp, "registration.json").exists()))
+        state = json.loads(Path(self.tmp, "registration.json").read_text())
+        self.assertEqual((state["status"], state["outcome"]), (202, "accepted"))
+
+    def test_only_pod_mode_takes_an_answer_with_no_agent(self):
+        with mock.patch.object(scanner, "post_registration",
+                               return_value={"status": 202, "body": self.GKE_SCAN_ACCEPTED}), \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.assertFalse(scanner.register_bundle(self.args("self", "http://rc"), b"{}", {}))
+        self.assertIn("did not contain agent object", stderr.getvalue())
+        self.assertFalse(Path(self.tmp, "registration.json").exists())
+
+    def test_pod_mode_refuses_an_answer_that_is_not_an_object(self):
+        with mock.patch.object(scanner, "post_registration", return_value={"status": 202, "body": ["accepted"]}), \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.assertFalse(scanner.register_bundle(self.args("pod", "http://gke-scan"), b"{}", {}))
+        self.assertIn("gke-scan's answer did not contain an object body", stderr.getvalue())
+
 
 class CenterCaTest(unittest.TestCase):
     """--center-ca-file: a self-signed CA is trusted for --center-url only."""

@@ -5,7 +5,7 @@ RailMon's scanner on a GKE cluster (RC-518): one release per cluster, in
 
 | Part | What it does |
 |---|---|
-| gke-scan | Takes each sidecar's bundle, checks the pod that sent it, and relays it to Rail Center ([`central_service/`](../../../tools/scan/gke/central_service/README.md)) |
+| gke-scan | Takes each sidecar's bundle, checks the pod that sent it, and merges it with the cluster's view into one bundle per workload for Rail Center ([`central_service/`](../../../tools/scan/gke/central_service/README.md)) |
 | The admission webhook | Adds the scan sidecar to pods labeled `rail.datrail.io/scan=true` in enrolled namespaces ([`webhook/`](../../../tools/scan/gke/webhook/README.md)) |
 | The sidecar spec | The one definition of the sidecar, in the `rail-scan-sidecar-spec` ConfigMap, which the webhook reads |
 | A CA | Signs gke-scan's and the webhook's certificates; each enrolled namespace gets its certificate in the `rail-scan-ca` ConfigMap, which the sidecar trusts gke-scan with |
@@ -218,8 +218,11 @@ Access's `199.36.153.8/30` (`private.googleapis.com`, with `*.pkg.dev`
 resolving there) keeps the list short; without it, Google's published ranges
 (`goog.json`). Another registry (ghcr.io, Docker Hub) needs its addresses and
 those of the CDN it redirects blobs to. With `registryCidrs` empty, gke-scan
-reaches no registry unless another policy allows it, and each image read
-fails.
+reaches no registry unless another policy allows it, so
+`gkeScan.registryAccess: auto` (the default) turns the registry reads off:
+the image fields and `tool_capability_envelope` are BLIND with
+NO_SOURCE_ACCESS rather than each build waiting out a deadline. Set
+`gkeScan.registryAccess: true` when another policy allows them.
 
 ## GKE notes
 

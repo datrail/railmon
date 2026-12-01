@@ -645,6 +645,34 @@ class ClusterReader:
         return any(state.synced for spec, state in self.states.items()
                    if spec.plural == "pods" and spec.namespace in (namespace, None))
 
+    def workloads(self) -> set[str]:
+        """Every workload with an agent pod in the copy whose workload has
+        been read (RC-555)."""
+        with self._lock:
+            return self._workloads_where(lambda pod: True)
+
+    def workload_pods(self, workload: str) -> list[dict[str, Any]]:
+        """The agent pods in the copy keyed to `workload` (namespace/workload),
+        from the workload cache alone (RC-555)."""
+        with self._lock:
+            return [pod for pod in self._stores[AGENT_PODS].values() if self._known_workload(pod) == workload]
+
+    def copy_age(self, namespace: str) -> float | None:
+        """Seconds since the oldest list among the streams that read
+        `namespace`, or None when one of them hasn't listed yet. A stream
+        lists again every interval, so past two intervals the copy is stale
+        (RC-555 stops delivering then)."""
+        now = self.clock()
+        ages = []
+        for spec, state in self.states.items():
+            covers = (spec.namespace in (namespace, None) if spec.plural != "namespaces"
+                      else spec.field_selector in (None, f"metadata.name={namespace}"))
+            if covers:
+                if state.listed_at is None:
+                    return None
+                ages.append(now - state.listed_at)
+        return max(ages) if ages else None
+
     def cached_pod(self, namespace: str, name: str, uid: str) -> dict[str, Any] | None:
         """The agent pod from the copy when the copy has it with this UID and
         its namespace's pods have been listed; else None, and the caller reads

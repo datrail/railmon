@@ -1,6 +1,6 @@
 """The workload a pod belongs to, checked against the Kubernetes API: the
 second half of the agent key, namespace/workload, as the sidecar must have
-written it for gke-scan to relay its bundle.
+written it for gke-scan to keep its bundle.
 
 A pod's name, labels and ownerReferences are all written by whoever creates
 it, and the API server doesn't check that an owner exists. So nothing the pod
@@ -236,7 +236,7 @@ def _only_key(objects: Objects, namespace: str, key: str, owner: dict[str, Any] 
     CronJob or Rollout of that name, or a StatefulSet that would name a pod
     that way, other than `owner`, the one the key was worked out from. A key
     two workloads share would file one's bundle as the other's, so it isn't
-    relayed for either. A Rollout and the Deployment its workloadRef names are
+    kept for either. A Rollout and the Deployment its workloadRef names are
     one workload, from either side."""
     owner_uid = _metadata(owner).get("uid") if owner is not None else None
     found_by_kind: dict[str, dict[str, Any]] = {}

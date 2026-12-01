@@ -22,7 +22,7 @@ name is not in the downward API. A restarted pod keeps its `sandbox_name` and
 The name and labels are the pod's creator's choice, not the cluster's: only
 the namespace and UID are. So someone allowed to create pods in a namespace
 could name a pod to claim another workload's `sandbox_name` there. The agent
-process can't, and gke-scan, which relays the sidecar's bundle, is where the
+process can't, and gke-scan, which takes the sidecar's bundle, is where the
 claim gets checked: against the token's namespace and pod UID and the pod's
 owners as the Kubernetes API bears them out
 ([gke-scan's intake](../central_service/README.md#the-workload), RC-515).
@@ -58,12 +58,13 @@ python3 tools/scan/scan_agent_environment.py --mode pod \
 ## Reporting to gke-scan (RC-513)
 
 With `--register`, pod mode posts each bundle to gke-scan through
-`gke/sidecar/reporter.py`, with a 30-second timeout (gke-scan's own post to Rail
-Center takes up to 15).
+`gke/sidecar/reporter.py`, with a 30-second timeout. gke-scan keeps it as the
+pod's latest report and answers 202; the workload's merged bundle goes to
+Rail Center from gke-scan ([RC-555](../central_service/README.md#the-bundle-rc-555)).
 
 | gke-scan answers | The sidecar |
 | --- | --- |
-| 2xx, accepted or `duplicate` | Done |
+| 2xx | Done: stores that gke-scan has the report (`reported_at`, `status`, `outcome`), since gke-scan's 202 names no agent |
 | 429, 503 or another 5xx, or no answer (refused, timed out, TLS failure) | Retries 5 s later, doubling with ±20% jitter up to 5 minutes, never sooner than `Retry-After` (read up to an hour) |
 | 401, 403, 409, 413, 422, or anything else | Logs it and drops the bundle; the next scan sends its own |
 | Nothing, because the token file can't be read | Sends nothing, never anonymously, and drops the bundle |
@@ -72,8 +73,8 @@ The first attempt is the scan's own, so its log line says what gke-scan
 answered. Retries run on one background thread, only with `--interval`; a
 single scan makes its one attempt. At most one bundle waits: a scan that
 finishes during the backoff replaces it and goes at its scheduled time, so
-Rail Center gets the newest view and gke-scan's backoff still holds. A retry
-that gets through stores the registration state as the scan would have.
+gke-scan gets the newest view and its backoff still holds. A retry
+that gets through stores the same state as the scan would have.
 
 gke-scan serves a certificate from the chart's own CA. `--center-ca-file`
 (or `RAIL_CENTER_CA_FILE`) names that CA as a PEM file, and the post to

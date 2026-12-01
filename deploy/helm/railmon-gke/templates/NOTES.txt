@@ -13,8 +13,9 @@ networkPolicy.agentEgress.enabled=false (they must then allow gke-scan and DNS).
 {{- if and .Values.networkPolicy.railSystem.enabled (not .Values.networkPolicy.registryCidrs) }}
 
 NOTE: networkPolicy.registryCidrs is empty, so gke-scan's NetworkPolicy lets it
-reach no image registry, and it can't read the agents' images (their user,
-framework and deleted secrets) unless another policy allows it. For Artifact
+reach no image registry, and gkeScan.registryAccess auto turns its image reads
+off: the agents' user, framework and deleted secrets are BLIND (set
+gkeScan.registryAccess=true if another policy allows them). For Artifact
 Registry through Private Google Access: networkPolicy.registryCidrs={199.36.153.8/30}.
 {{- end }}
 {{- if and .Values.networkPolicy.railSystem.enabled (not .Values.networkPolicy.specTargets) }}

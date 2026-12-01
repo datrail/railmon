@@ -34,6 +34,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCAN = ROOT / "tools" / "scan"
@@ -265,6 +266,148 @@ class McpTestCase(unittest.TestCase):
                 attribute.setdefault("authored_by", "external")
         self.assertEqual(evidence.contract_problems(registry_tests.bundle(attributes)), [])
         return attributes
+
+
+class PlatformTest(McpTestCase):
+    def test_a_servers_image_is_read_for_its_pods_architecture(self):
+        asked: list[tuple[str, str]] = []
+        real = self.reader
+
+        class Recording:
+            def read_sources(self, ref, summarize, os, arch):
+                asked.append((os, arch))
+                return real.read_sources(ref, summarize, os, arch)
+
+        self.reader = Recording()
+        server = mcp_pod("finretail-mcp-server-7d9-abc", self.image())
+        server["spec"]["nodeSelector"] = {"kubernetes.io/arch": "arm64"}
+        self.attributes(recorded_agent(), [server])
+        self.assertEqual(asked, [("linux", "arm64")])
+
+
+class ConcurrentReadTest(McpTestCase):
+    """Builds run 4 at a time, and workloads share MCP server images: one
+    thread reads an image's sources, the others wait for its answer."""
+
+    def blocking_summarize(self):
+        started, release, calls = threading.Event(), threading.Event(), []
+
+        def summarize(files, workdir):
+            calls.append(workdir)
+            started.set()
+            release.wait(30)
+            return mcp._summarize(files, workdir)
+        return summarize, started, release, calls
+
+    def test_concurrent_reads_of_one_server_image_read_it_once(self):
+        ref = registry.parse_image_id(self.image())
+        summarize, started, release, calls = self.blocking_summarize()
+        reports: list[Any] = []
+        first = threading.Thread(target=lambda: reports.append(self.reader.read_sources(ref, summarize)))
+        first.start()
+        self.assertTrue(started.wait(30))
+        others = [threading.Thread(target=lambda: reports.append(self.reader.read_sources(ref, summarize)))
+                  for _ in range(3)]
+        for thread in others:
+            thread.start()
+        time.sleep(0.2)  # the others reach the first read's Event and wait on it
+        release.set()
+        for thread in [first, *others]:
+            thread.join(30)
+        self.assertEqual(len(reports), 4)
+        self.assertTrue(all(report is reports[0] for report in reports), "one read, one answer")
+        self.assertEqual(len(calls), 1, "the sources were read and summarized once")
+        self.assertEqual(self.reader.misses, 1)
+        self.assertEqual(self.reader._reading, {})
+
+    def test_a_thread_waits_for_anothers_read_only_so_long(self):
+        ref = registry.parse_image_id(self.image())
+        summarize, started, release, _ = self.blocking_summarize()
+        first: list[Any] = []
+        with mock.patch.object(registry, "WAIT_SECONDS", 0.3):
+            reader = threading.Thread(target=lambda: first.append(self.reader.read_sources(ref, summarize)))
+            reader.start()
+            self.assertTrue(started.wait(30))
+            began = time.monotonic()
+            waited = self.reader.read_sources(ref, summarize)
+            self.assertLess(time.monotonic() - began, 1.5)
+            release.set()
+            reader.join(30)
+        self.assertEqual(waited.error.reason, "NO_SOURCE_ACCESS")
+        self.assertIn("still running", waited.error.detail)
+        self.assertIs(self.reader.read_sources(ref, summarize), first[0], "the first read's answer is what is cached")
+
+    def test_a_sources_read_doesnt_wait_on_an_image_read_of_the_same_digest(self):
+        ref = registry.parse_image_id(self.image())
+        with self.reader._lock:
+            self.reader._reading[(ref.api_host, ref.repository, ref.digest, "linux/amd64")] = threading.Event()
+        with mock.patch.object(registry, "WAIT_SECONDS", 0.3):
+            report = self.reader.read_sources(ref, mcp._summarize)
+        self.assertIsNone(report.error)
+        self.assertIsNotNone(report.summary)
+
+
+class SourceRetryTest(McpTestCase):
+    def test_a_source_read_past_a_layers_deadline_is_tried_again_after_retry_seconds(self):
+        ref = registry.parse_image_id(self.image())
+        now = [1_000.0]
+        self.reader.clock = lambda: now[0]
+        layer = self._layer_digest(ref)
+        self.registry.drip.add(layer)
+        with mock.patch.object(registry, "LAYER_TIMEOUT_SECONDS", 0.3):
+            first = self.reader.read_sources(ref, mcp._summarize)
+        self.assertEqual(first.error.reason, "SIZE_CAP_EXCEEDED")
+        self.assertTrue(first.timed_out)
+        self.registry.drip.discard(layer)
+        self.assertIs(self.reader.read_sources(ref, mcp._summarize), first, "kept until it is due again")
+        now[0] += registry.RETRY_SECONDS
+        again = self.reader.read_sources(ref, mcp._summarize)
+        self.assertIsNone(again.error)
+        self.assertIsNotNone(again.summary)
+
+    def test_a_source_read_past_its_size_caps_is_kept_until_it_leaves_the_cache(self):
+        ref = registry.parse_image_id(self.image())
+        now = [1_000.0]
+        self.reader.clock = lambda: now[0]
+        with mock.patch.object(registry, "LAYER_TIMEOUT_SECONDS", 120.0), \
+                mock.patch.object(self.reader, "layer_budget", 1):
+            first = self.reader.read_sources(ref, mcp._summarize)
+        self.assertEqual(first.error.reason, "SIZE_CAP_EXCEEDED")
+        self.assertFalse(first.timed_out)
+        now[0] += registry.RETRY_SECONDS * 10
+        self.assertIs(self.reader.read_sources(ref, mcp._summarize), first, "what the image is isn't read again")
+
+    def _layer_digest(self, ref: Any) -> str:
+        manifest, _ = self.reader.read_manifest(ref)
+        return manifest["layers"][0]["digest"]
+
+
+class EnvelopeBudgetTest(McpTestCase):
+    def test_entries_past_the_envelope_budget_are_listed_by_name_only(self):
+        big = {"server": "a/big", "configured_by": "AGENT_MCP_URL", "url": "http://big", "status": "ANSWERED",
+               "tools": ["t" * 600]}
+        small = {"server": "a/small", "configured_by": "AGENT_MCP_URL", "url": "http://small", "status": "ANSWERED",
+                 "tools": ["t"]}
+        kept = mcp._within_envelope_budget([small, big, small], limit=400)
+        self.assertEqual(kept[0], small)
+        self.assertEqual((kept[1]["status"], kept[1]["reason"]), ("BLIND", "SIZE_CAP_EXCEEDED"))
+        self.assertNotIn("tools", kept[1])
+        self.assertEqual(kept[1]["server"], "a/big")
+        self.assertEqual(kept[2], small, "a later server that fits is still listed")
+
+    def test_the_envelope_never_passes_its_budget_however_many_servers(self):
+        entry = {"server": "x", "configured_by": "AGENT_MCP_URL", "url": "http://x", "status": "ANSWERED",
+                 "tools": ["t" * 1000]}
+        kept = mcp._within_envelope_budget([dict(entry, server=f"s{i}") for i in range(32)], limit=5000)
+        self.assertLessEqual(sum(mcp._entry_bytes(e) for e in kept), 5000 + 32 * 300)
+        self.assertLessEqual(sum(mcp._entry_bytes(e) for e in kept if e["status"] == "ANSWERED"), 5000)
+
+    def test_a_server_past_the_budget_makes_the_envelope_blind_with_size_cap_exceeded(self):
+        with mock.patch.object(mcp, "MAX_ENVELOPE_BYTES", 200):
+            attribute = self.attributes(recorded_agent(), [mcp_pod("finretail-mcp-server-7d9-abc", self.image())])[
+                "tool_capability_envelope"]
+        self.assertEqual((attribute["status"], attribute["reason"]), ("BLIND", "SIZE_CAP_EXCEEDED"))
+        self.assertIn("finretail-mcp-server: its envelope", attribute["note"])
 
 
 class TestBedTest(McpTestCase):

@@ -71,8 +71,9 @@ status `imageID`), never by tag, so what is read is what runs.
   holding more than a quarter of the cache gives up its oldest images first.
 * A failure for want of the registry (NO_SOURCE_ACCESS), or one nothing
   anticipated, is kept for 5 minutes, and a refusal (PRIVATE_STORE) for 30,
-  before the image is read again. One image is read by one thread at a time;
-  another asking for it waits up to 60 seconds for that answer.
+  before the image is read again. One image is read by one thread at a time,
+  and so are its source files (`read_sources`); another asking for either
+  waits up to 60 seconds for that answer.
 
 Apart from an MCP server's source files, nothing here reads file content:
 the layers give only names, sizes and layer indexes. Like the other central_service modules, it uses only the
@@ -619,6 +620,10 @@ class SourceReport:
     skipped: int = 0
     summary: Any = None
     error: RegistryError | None = None
+    # A layer (or all of them) ran past its deadline. The reason is still
+    # SIZE_CAP_EXCEEDED, as for read_image, but a slow link isn't what the
+    # image is, so the read is tried again after RETRY_SECONDS.
+    timed_out: bool = False
 
 
 class _Redirects(HTTPRedirectHandler):
@@ -1147,39 +1152,65 @@ class RegistryReader:
         what it returns is kept, the files aren't. From the source cache when
         this digest and platform were read before."""
         key = (ref.api_host, ref.repository, ref.digest, f"{os}/{arch}")
-        with self._lock:
-            cached = self._sources.get(key)
-            if cached is not None and self.clock() < self._sources_retry.get(key, float("inf")):
-                self._sources.move_to_end(key)
-                self.hits += 1
-                return cached
-            self._sources.pop(key, None)
-            self._sources_retry.pop(key, None)
-            self.misses += 1
-        report = SourceReport(ref, f"{os}/{arch}")
-        files: dict[str, bytes] = {}
+        # In flight under its own name, so it never waits on a read_image of
+        # the same digest (whose key without layers is the same tuple).
+        reading_key = (ref.api_host, ref.repository, ref.digest + "+sources", f"{os}/{arch}")
+        while True:
+            with self._lock:
+                cached = self._sources.get(key)
+                if cached is not None and self.clock() < self._sources_retry.get(key, float("inf")):
+                    self._sources.move_to_end(key)
+                    self.hits += 1
+                    return cached
+                pending = self._reading.get(reading_key)
+                if pending is None:
+                    self._sources.pop(key, None)
+                    self._sources_retry.pop(key, None)
+                    self._reading[reading_key] = threading.Event()
+                    self.misses += 1
+                    break
+            # As with read_image: one thread reads an image's sources at a
+            # time (gke-scan runs 4 builds at once, and workloads share MCP
+            # server images), and another waits for its answer at most
+            # WAIT_SECONDS.
+            if not pending.wait(WAIT_SECONDS):
+                report = SourceReport(ref, f"{os}/{arch}")
+                report.error = RegistryError(
+                    "NO_SOURCE_ACCESS", f"another read of this image was still running after {WAIT_SECONDS:g} seconds")
+                return report
         try:
-            files = self._read_sources(report, os, arch)
-            text = {path: data.decode("utf-8", "replace") for path, data in files.items()}
-            report.files_read = len(text)
-            report.summary = summarize(text, report.workdir or SOURCE_DEFAULT_WORKDIR) if text else None
-        except RegistryError as exc:
-            report.error = exc
-        except Exception as exc:  # noqa: BLE001 - nothing an image holds may raise out of the reader
-            report.error = RegistryError("PARSE_FAILED", f"the image's sources couldn't be read ({exc.__class__.__name__})")
+            report = SourceReport(ref, f"{os}/{arch}")
+            files: dict[str, bytes] = {}
+            try:
+                files = self._read_sources(report, os, arch)
+                text = {path: data.decode("utf-8", "replace") for path, data in files.items()}
+                report.files_read = len(text)
+                report.summary = summarize(text, report.workdir or SOURCE_DEFAULT_WORKDIR) if text else None
+            except RegistryError as exc:
+                report.error = exc
+            except Exception as exc:  # noqa: BLE001 - nothing an image holds may raise out of the reader
+                report.error = RegistryError("PARSE_FAILED",
+                                             f"the image's sources couldn't be read ({exc.__class__.__name__})")
+            finally:
+                files.clear()
+            # A read cut short by a deadline is tried again like a network
+            # failure. Otherwise one slow registry response would leave the
+            # server's envelope BLIND until the entry left the cache.
+            retry = (RETRY_SECONDS if report.error is not None and (report.timed_out or report.error.reason in (
+                         "NO_SOURCE_ACCESS", "PARSE_FAILED"))
+                     else PRIVATE_RETRY_SECONDS if report.error is not None and report.error.reason == "PRIVATE_STORE"
+                     else None)
+            with self._lock:
+                self._sources[key] = report
+                if retry is not None:
+                    self._sources_retry[key] = self.clock() + retry
+                while len(self._sources) > SOURCE_CACHE_IMAGES:
+                    old, _ = self._sources.popitem(last=False)
+                    self._sources_retry.pop(old, None)
+            return report
         finally:
-            files.clear()
-        retry = (RETRY_SECONDS if report.error is not None and report.error.reason in ("NO_SOURCE_ACCESS", "PARSE_FAILED")
-                 else PRIVATE_RETRY_SECONDS if report.error is not None and report.error.reason == "PRIVATE_STORE"
-                 else None)
-        with self._lock:
-            self._sources[key] = report
-            if retry is not None:
-                self._sources_retry[key] = self.clock() + retry
-            while len(self._sources) > SOURCE_CACHE_IMAGES:
-                old, _ = self._sources.popitem(last=False)
-                self._sources_retry.pop(old, None)
-        return report
+            with self._lock:
+                self._reading.pop(reading_key).set()
 
     def _read_sources(self, report: "SourceReport", os: str, arch: str) -> dict[str, bytes]:
         layers_module = _image_layers()
@@ -1212,6 +1243,7 @@ class RegistryReader:
                     raise RegistryError("NO_SOURCE_ACCESS", f"layer {index} is zstd, which this Python can't read")
                 left = layers_end - time.monotonic()
                 if left <= 0:
+                    report.timed_out = True
                     raise RegistryError("SIZE_CAP_EXCEEDED", f"the layers took over {LAYERS_TIMEOUT_SECONDS:g} "
                                                              f"seconds; {not_read}")
 
@@ -1224,6 +1256,7 @@ class RegistryReader:
                     with _Deadline(min(LAYER_TIMEOUT_SECONDS, left)) as deadline:
                         found = self._read_layer(ref, index, digest, size, media_type, deadline, report, 0, parse)
                 except ReadTimedOut as exc:
+                    report.timed_out = True
                     raise RegistryError("SIZE_CAP_EXCEEDED", f"layer {index}: {exc.detail}; {not_read}") from None
                 except (layers_module.LayerCapExceeded, ZstdWindowTooLarge) as exc:
                     raise RegistryError("SIZE_CAP_EXCEEDED", f"layer {index}: {exc}; {not_read}") from None

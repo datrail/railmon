@@ -1,11 +1,12 @@
 """Pod mode's reporter (RC-513): the sidecar's post to gke-scan, retried safely.
 
-The sidecar posts each scan's bundle to gke-scan, which relays it to Rail
-Center and passes Rail Center's answer back (502/503 when Rail Center is
-unreachable or refuses gke-scan's own credential, since that is not the
-sidecar's to fix). What this module decides is what to do with each answer:
+The sidecar posts each scan's bundle to gke-scan, which checks it and keeps it
+as the pod's latest report for the workload's merged bundle (202), or answers
+503 when the Kubernetes API can't answer its checks, since that is not the
+sidecar's to fix. What this module decides is what to do with each answer:
 
-- 2xx: accepted, or a duplicate of bytes already sent. Done.
+- 2xx: kept (202, with no agent: pod mode stores that gke-scan has the
+  report, not a registration). Done.
 - 429, 5xx, or no answer at all (a refused connection, a timeout, a TLS
   failure): retried, 5 seconds after the first failure, then doubling each
   time with +/-20% jitter, up to 5 minutes. A `Retry-After` gke-scan passes
@@ -18,7 +19,7 @@ sidecar's to fix). What this module decides is what to do with each answer:
 
 Nothing is queued without bound: one bundle at most waits for a retry. A
 scan that finishes while one is waiting replaces it, and goes at the waiting
-one's scheduled time, so the newest view is what reaches Rail Center and
+one's scheduled time, so the newest view is what gke-scan keeps and
 gke-scan's backoff is still honored. The first attempt for each bundle is
 made by the scan itself, so the scan reports what gke-scan answered; retries
 run on one background thread, only in a scanner that keeps running

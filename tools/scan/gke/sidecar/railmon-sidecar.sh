@@ -28,7 +28,7 @@ Usage: railmon COMMAND [ARGS...]
 
 The scan-sidecar image. Commands:
   scan          the scanner; in a pod, `scan --mode pod` (the scan sidecar)
-  gke-scan      the central GKE service: relays scan sidecars' bundles
+  gke-scan      the central GKE service: one merged bundle per GKE workload
   scan-webhook  the admission webhook that adds the scan sidecar to labeled pods
 
 The collector, listen, files, forward, skills and openshell are in the main

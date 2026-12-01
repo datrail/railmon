@@ -352,6 +352,19 @@ jobs:
           helm lint deploy/helm/railmon-gke -f deploy/helm/railmon-gke/ci/test-values.yaml
           helm template railmon-gke deploy/helm/railmon-gke -n rail-system \
             -f deploy/helm/railmon-gke/ci/test-values.yaml > "$RUNNER_TEMP/railmon-gke.yaml"
+          # gke-scan's NetworkPolicy drops registry reads unless it has
+          # registryCidrs, so registryAccess auto turns them off without any
+          # (RC-555). ci/test-values.yaml gives some.
+          registry_access() {
+            awk '/name: RAIL_REGISTRY_ACCESS/ {getline; print $2; exit}'
+          }
+          on=$(registry_access < "$RUNNER_TEMP/railmon-gke.yaml")
+          off=$(helm template railmon-gke deploy/helm/railmon-gke -n rail-system \
+            -f deploy/helm/railmon-gke/ci/test-values.yaml --set 'networkPolicy.registryCidrs=null' | registry_access)
+          if [[ "$off" != '"false"' || "$on" != '"true"' ]]; then
+            echo "::error::RAIL_REGISTRY_ACCESS should be false without registryCidrs and true with them (got $off, $on)"
+            exit 1
+          fi
           # Without its required values the chart refuses to render.
           if helm template railmon-gke deploy/helm/railmon-gke -n rail-system > /dev/null 2>&1; then
             echo "::error::the chart rendered without clusterName, gkeScan.centerUrl and enrolledNamespaces"
