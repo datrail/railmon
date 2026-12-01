@@ -776,7 +776,8 @@ def docker_harness_subject(container_id: str | None, root: str | None) -> dict[s
     none when the container's root can't be read (container_root says why),
     or no profile has matched any of its processes yet. The process is the
     one harness_sources.harness_subject picks now, else the one it picked at
-    an earlier scan of the same container. Its files are always read through
+    an earlier scan of the same container; a command-line match, now or
+    earlier, outranks an environment-only match now. Its files are always read through
     `root`, the container's main process's root that container_root checked
     this scan, never through the chosen process's own pid, which may have
     exited and been reused since. A failure to read leaves the bundle as a
@@ -789,10 +790,15 @@ def docker_harness_subject(container_id: str | None, root: str | None) -> dict[s
     except Exception as exc:  # the scan goes on without the harness's fields
         print(f"agent-environment-scanner: the agent's harness was not read: {exc}", file=sys.stderr)
         chosen = None
-    if chosen is not None:
+    seen = _HARNESS_SEEN.get(container_id)
+    # A process whose command line names the harness, now or at an earlier
+    # scan, outranks one matched now by its environment alone (a script that
+    # inherits the image's CLAUDE_CONFIG_DIR between two tasks).
+    if chosen is not None and (chosen.get("by_command_line") or not (seen and seen.get("by_command_line"))):
         if container_id not in _HARNESS_SEEN and len(_HARNESS_SEEN) >= _HARNESS_SEEN_MAX:
             _HARNESS_SEEN.pop(next(iter(_HARNESS_SEEN)))
-        _HARNESS_SEEN[container_id] = {key: chosen.get(key) for key in ("pid", "cmdline", "env", "cwd")}
+        _HARNESS_SEEN[container_id] = {key: chosen.get(key)
+                                       for key in ("pid", "cmdline", "env", "cwd", "by_command_line")}
     seen = _HARNESS_SEEN.get(container_id)
     return {**seen, "root": root} if seen else None
 

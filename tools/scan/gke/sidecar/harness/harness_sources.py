@@ -175,7 +175,8 @@ def harness_subject(processes: list[dict[str, Any]],
     a container's entrypoint script often inherits a harness's variables
     without running it (harness_reader_for weighs one process the same way).
     A container's entrypoint is often a shell script that starts the agent,
-    so its main process alone would match no profile."""
+    so its main process alone would match no profile. The process comes back
+    with `by_command_line` saying which way it matched."""
     harness_reader = reader()
     known = profiles() if known_profiles is None else known_profiles
     by_env = None
@@ -183,9 +184,9 @@ def harness_subject(processes: list[dict[str, Any]],
         agent = agent_view(process)
         if any(harness_reader._command_line_evidence(agent.cmdline, profile.get("markers", {})) is not None
                for profile in known):
-            return process
+            return {**process, "by_command_line": True}
         if by_env is None and harness_reader.harness_reader_for(known, agent) is not None:
-            by_env = process
+            by_env = {**process, "by_command_line": False}
     return by_env
 
 

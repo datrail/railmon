@@ -187,6 +187,20 @@ class DockerScanReadsTheHarness(unittest.TestCase):
         for field in ("mcp_servers_declared", "inference_endpoint", "declared_destinations"):
             self.assertEqual(json.dumps(first[field], sort_keys=True), json.dumps(second[field], sort_keys=True))
 
+    def test_a_remembered_command_line_outranks_an_environment_marker_now(self):
+        self.fake.process(base.PID, "/bin/sh /opt/agent/agent.sh",
+                          {"CLAUDE_CONFIG_DIR": "/home/node/.claude", "HOME": "/home/node"}, cwd="/")
+        self.fake.process(base.PID + 7, "claude -p task", AGENT_ENV)
+        first = self.bundle()["attributes"]
+        self.assertEqual(first["inference_endpoint"]["value"], "https://model.railbench.test")
+        import shutil
+        shutil.rmtree(self.fake.proc / str(base.PID + 7))  # the task ended
+        subject = scanner.collect_docker_context("my-agent")["harness_subject"]
+        self.assertEqual(subject["cmdline"], "claude -p task")
+        second = self.bundle()["attributes"]
+        for field in ("mcp_servers_declared", "inference_endpoint", "declared_destinations"):
+            self.assertEqual(json.dumps(first[field], sort_keys=True), json.dumps(second[field], sort_keys=True))
+
     def test_another_container_starts_afresh(self):
         self.fake.process(base.PID + 7, "claude -p", AGENT_ENV)
         self.assertIsNotNone(scanner.collect_docker_context("my-agent")["harness_subject"])
