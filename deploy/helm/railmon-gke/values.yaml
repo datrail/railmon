@@ -86,6 +86,8 @@ gkeScan:
   # The audience sidecar tokens carry.
   audience: gke-scan
   port: 8443
+  # /metrics, /healthz and /readyz (RC-556), plain HTTP inside the cluster.
+  metricsPort: 9090
   # Whether gke-scan reads images from their registry (RAIL_REGISTRY_ACCESS),
   # for image_digest, user, credential_provenance, in_layer_deleted_secrets
   # and the MCP servers' tool_capability_envelope. auto: yes unless
@@ -196,6 +198,14 @@ networkPolicy:
   # and outside hosts with gkeScan.probeExternal. Empty: no spec probe gets
   # out, so no server's spec can be read.
   specTargets: []
+  # Who may scrape gke-scan's /metrics (RC-556), as NetworkPolicyPeer items.
+  # By default Google Cloud Managed Service for Prometheus' collectors, in
+  # gmp-system. Empty: no one; the kubelet's probes of /healthz and /readyz
+  # need no rule.
+  metricsFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: gmp-system
 
 tls:
   # Days the chart's CA and the certificates it signs are valid. The CA is

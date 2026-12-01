@@ -351,7 +351,8 @@ class ClusterReader:
                  interval: float = DEFAULT_INTERVAL_SECONDS,
                  on_change: Callable[[ChangeEvent], None] | None = None,
                  workload_of: Callable[[str, dict[str, Any]], str | None] | None = None,
-                 clock: Callable[[], float] = time.monotonic, log: Callable[[str], None] = log):
+                 clock: Callable[[], float] = time.monotonic, log: Callable[[str], None] = log,
+                 on_event: Callable[..., None] | None = None):
         self.kube = kube
         self.namespaces = tuple(namespaces)
         self.selector = parse_selector(label_selector)
@@ -360,6 +361,9 @@ class ClusterReader:
         self._resolve = workload_of or self._api_workload
         self.clock = clock
         self.log = log
+        # RC-556: list, watch and stream_error as structured events (telemetry.py)
+        # in place of their text lines, when given.
+        self.on_event = on_event
         self._lock = threading.RLock()
         self._stores: dict[str, dict[tuple[str, str], dict[str, Any]]] = {kind: {} for kind in STORES}
         self._workloads: dict[str, tuple[str, str | None]] = {}  # pod UID -> (owners, workload)
@@ -395,24 +399,30 @@ class ClusterReader:
                 state.synced = False
                 if getattr(exc, "status", None) == 403:
                     if not state.forbidden:
-                        self.log(f"{spec.label}: {exc}; trying again in {int(self.interval)}s, "
-                                 "the other reads carry on")
+                        self._report("stream_error", spec, f"{spec.label}: {exc}; trying again in "
+                                     f"{int(self.interval)}s, the other reads carry on",
+                                     detail=str(exc), retry_in=int(self.interval), forbidden=True)
                     state.forbidden = True
                     self._stop.wait(self.interval)
                 else:
                     state.failures += 1
                     delay = min(ERROR_BACKOFF_START_SECONDS * 2 ** (state.failures - 1), ERROR_BACKOFF_MAX_SECONDS)
-                    self.log(f"{spec.label}: {exc}; trying again in {delay:g}s")
+                    self._report("stream_error", spec, f"{spec.label}: {exc}; trying again in {delay:g}s",
+                                 detail=str(exc), retry_in=delay)
                     self._stop.wait(delay)
 
     def watch_until_relist(self, spec: StreamSpec, version: str) -> str:
         """Watch from `version`, and again each time the API server ends a
         watch, until the interval is up or a 410 says to list again."""
         state = self.states[spec]
+        started = 0
         while not self._stop.is_set():
             if state.listed_at is not None and self.clock() - state.listed_at >= self.interval:
                 return version
             state.watches += 1
+            if self.on_event is not None:
+                self._report("watch", spec, "", restarts=started)
+            started += 1
             try:
                 for event in self.kube.watch(spec.api_version, spec.plural, spec.namespace, version,
                                              field_selector=spec.field_selector):
@@ -468,9 +478,26 @@ class ClusterReader:
             state.synced, state.last_error = True, None
             state.listed_at = self.clock()
             state.relists += 1
-        self.log(f"{spec.label}: listed, {len(current)} kept" + (f", {len(events)} changed" if state.relists > 1 else ""))
+        self._report("list", spec, f"{spec.label}: listed, {len(current)} kept"
+                     + (f", {len(events)} changed" if state.relists > 1 else ""),
+                     kept=len(current), changed=len(events) if state.relists > 1 else None)
         self._emit(events)
         return version
+
+    def _report(self, event: str, spec: StreamSpec, text: str, **fields: Any) -> None:
+        """A structured event when on_event is given, else the text line."""
+        if self.on_event is None:
+            if text:
+                self.log(text)
+            return
+        try:
+            self.on_event(event, stream=spec.label, kind=spec.plural, **fields)
+        except Exception:  # noqa: BLE001 - logging never stops a stream
+            pass
+
+    def listed_once(self) -> bool:
+        """Every stream has listed at least once (RC-556's /readyz)."""
+        return all(state.relists > 0 for state in self.states.values())
 
     def apply(self, spec: StreamSpec, event: dict[str, Any]) -> str | None:
         """One watch event into the copy; the resourceVersion it brings."""

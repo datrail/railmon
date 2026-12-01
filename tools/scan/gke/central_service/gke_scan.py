@@ -12,10 +12,14 @@ It runs, in one process:
   pod's report into one verified v1 bundle (bundle.py), from the pod spec
   fields (pod_fields.py), the image fields (image_fields.py, registry.py) and
   the MCP servers' fields (mcp_servers.py);
-* and the scheduler (RC-555), which builds each workload 10 seconds after
-  its last change and every interval, and posts the bundle to Rail Center
-  under gke-scan's own credential (scheduler.py). gke-scan is the only
-  writer for a workload's key.
+* the scheduler (RC-555), which builds each workload 10 seconds after its
+  last change and every interval (scheduler.py);
+* the delivery (RC-556), which posts each bundle to Rail Center under
+  gke-scan's own credential, resends unchanged content as the same bytes so
+  Rail Center answers duplicate, and retries what can be retried
+  (delivery.py). gke-scan is the only writer for a workload's key;
+* and its telemetry (RC-556): one JSON log line per event, /metrics,
+  /healthz and /readyz on their own port (telemetry.py).
 
 Configuration, each flag also read from its environment variable:
 
@@ -55,13 +59,20 @@ Configuration, each flag also read from its environment variable:
 * `--register-without-sidecar`, `--no-register-without-sidecar` /
   RAIL_REGISTER_WITHOUT_SIDECAR: whether a labeled workload with no sidecar
   gets a cluster-only bundle, default no (RC-555).
+* `--state-dir` / RAIL_STATE_DIR: where each workload's last accepted bundle
+  is kept across restarts, default /var/lib/gke-scan (RC-556). Kept in
+  memory only when it can't be written.
+* `--metrics-listen` / RAIL_METRICS_LISTEN: host:port for /metrics, /healthz
+  and /readyz, default 0.0.0.0:9090 (RC-556).
 
 A flag wins over its variable, and the variable over the default. A missing
 required value, or one that doesn't parse, exits 2 naming it.
 
-SIGTERM stops taking posts and building, gives posts in flight (sidecars'
-to the intake, and gke-scan's builds and posts to Rail Center) up to 10
-seconds in all, abandons the rest, and exits.
+SIGTERM stops taking posts, building and retrying, gives posts in flight
+(sidecars' to the intake, and gke-scan's builds and posts to Rail Center) up
+to 8 seconds in all (STOP_GRACE_SECONDS), abandons the rest, and exits
+within 10 seconds, well within the chart's 30-second grace period. A bundle waiting for a retry is dropped: the next
+gke-scan builds every workload again at start.
 """
 
 from __future__ import annotations
@@ -88,11 +99,17 @@ DEFAULT_LISTEN = "0.0.0.0:8443"
 DEFAULT_AUDIENCE = "gke-scan"
 # gke-scan's post to Rail Center (the gke-scan design's timeouts).
 POST_TIMEOUT_SECONDS = 15.0
+# On SIGTERM, posts in flight (sidecars' and gke-scan's own) get this long in
+# all, so gke-scan exits within 10 seconds, well inside the chart's 30-second
+# grace period (RC-556).
+STOP_GRACE_SECONDS = 8.0
 # The spec probes and image reads of one build share a pool with this deadline.
 BUILD_DEADLINE_SECONDS = 60.0
 DEFAULT_LABEL_SELECTOR = "rail.datrail.io/scan=true"
 DEFAULT_INTERVAL_SECONDS = 3600
 DEFAULT_SIDECAR_INTERVAL_SECONDS = 3600
+DEFAULT_STATE_DIR = "/var/lib/gke-scan"
+DEFAULT_METRICS_LISTEN = "0.0.0.0:9090"
 DEFAULT_LAYER_BUDGET = 2 * 1024 ** 3
 SIZE_UNITS = {"": 1, "K": 1000, "M": 1000 ** 2, "G": 1000 ** 3,
               "Ki": 1024, "Mi": 1024 ** 2, "Gi": 1024 ** 3}
@@ -141,6 +158,14 @@ def reports_module() -> ModuleType:
 
 def bundle_module() -> ModuleType:
     return _load("gke_scan_bundle", HERE / "bundle.py")
+
+
+def delivery_module() -> ModuleType:
+    return _load("gke_scan_delivery", HERE / "delivery.py")
+
+
+def telemetry_module() -> ModuleType:
+    return _load("gke_scan_telemetry", HERE / "telemetry.py")
 
 
 def scheduler_module() -> ModuleType:
@@ -227,6 +252,8 @@ class Config:
     data_guardrail_url: str | None
     sidecar_interval: int
     register_without_sidecar: bool
+    state_dir: str | None = None
+    metrics_listen: tuple[str, int] | None = None
 
 
 def parse_namespaces(value: str) -> tuple[str, ...]:
@@ -322,6 +349,9 @@ def parse_config(argv: list[str] | None, env: Any) -> Config:
                                 DEFAULT_SIDECAR_INTERVAL_SECONDS),
         register_without_sidecar=parsed("--register-without-sidecar", "RAIL_REGISTER_WITHOUT_SIDECAR",
                                         parse_bool, False),
+        state_dir=value("--state-dir", "RAIL_STATE_DIR") or DEFAULT_STATE_DIR,
+        metrics_listen=parsed("--metrics-listen", "RAIL_METRICS_LISTEN", parse_listen,
+                              parse_listen(DEFAULT_METRICS_LISTEN)),
     )
 
 
@@ -363,6 +393,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--register-without-sidecar", action=argparse.BooleanOptionalAction, default=None,
                         help="Send a cluster-only bundle for a labeled workload with no sidecar. Also "
                         "RAIL_REGISTER_WITHOUT_SIDECAR; default no.")
+    parser.add_argument("--state-dir", help="Where each workload's last accepted bundle is kept across restarts. "
+                        f"Also RAIL_STATE_DIR; default {DEFAULT_STATE_DIR}.")
+    parser.add_argument("--metrics-listen", help="host:port for /metrics, /healthz and /readyz. Also "
+                        f"RAIL_METRICS_LISTEN; default {DEFAULT_METRICS_LISTEN}.")
     return parser
 
 
@@ -383,6 +417,10 @@ def main(argv: list[str] | None = None) -> int:
     address, cluster_name, audience = config.listen, config.cluster_name, config.audience
     scan = scanner()
     reports_mod, bundle_mod, scheduler_mod = reports_module(), bundle_module(), scheduler_module()
+    telemetry = telemetry_module().Telemetry(redact=scan.redact_text, redact_url=scan.redact_url)
+    # Every line gke-scan writes is a JSON event (telemetry.py): the intake's
+    # own lines too.
+    intake.log = telemetry.logger("intake")
     scheduler_box: list[Any] = []
 
     def changed(workloads: set[str] | frozenset[str]) -> None:
@@ -391,52 +429,88 @@ def main(argv: list[str] | None = None) -> int:
 
     store = reports_mod.ReportStore(config.sidecar_interval, on_change=changed)
     reader = reader_module().ClusterReader(client, config.namespaces, config.label_selector, config.interval,
-                                           on_change=lambda event: changed(event.workloads))
+                                           on_change=lambda event: changed(event.workloads),
+                                           log=telemetry.logger("reader"), on_event=telemetry.event)
     registry = _load("gke_scan_registry", HERE / "registry.py")
     enforcement = _load("gke_scan_enforcement", HERE / "enforcement.py")
+    image_reader = registry.RegistryReader(config.layer_budget) if config.registry_access else None
     sources = bundle_mod.Sources(
-        image_reader=registry.RegistryReader(config.layer_budget) if config.registry_access else None,
+        image_reader=image_reader,
         enforcement=enforcement.EnforcementCheck(client, config.interval),
         probe_pool=lambda: scan._probe_pool().ProbePool(workers=4, deadline=time.monotonic() + BUILD_DEADLINE_SECONDS))
     builder = bundle_mod.BundleBuilder(cluster_name, reader, store, scan, sources,
                                        registry_access=config.registry_access, probe_external=config.probe_external,
                                        register_without_sidecar=config.register_without_sidecar)
+    delivery = delivery_module().Delivery(make_poster(config.center_url), config.interval, config.state_dir,
+                                          event=telemetry.event)
 
-    def expire() -> None:
+    def tick() -> None:
+        """Each scheduler tick: the liveness /healthz reads, then the report sweep."""
+        telemetry.heartbeat()
         live = {str((pod.get("metadata") or {}).get("uid"))
                 for pod in reader.objects(reader_module().AGENT_PODS)}
         store.expire(live if reader.synced() else None)
 
-    scheduler = scheduler_mod.Scheduler(builder.build, make_poster(config.center_url), reader.copy_age,
-                                        config.interval, expire=expire)
+    scheduler = scheduler_mod.Scheduler(builder.build, delivery.deliver, reader.copy_age, config.interval,
+                                        expire=tick, log=telemetry.logger("scheduler"), events=telemetry.event,
+                                        forget=delivery.forget)
     scheduler_box.append(scheduler)
+    telemetry.ready_check = reader.listed_once
+    telemetry.extra.append(lambda: [("gke_scan_deliveries_waiting", {}, float(delivery.waiting()))])
+    if image_reader is not None:
+        telemetry.extra.append(lambda: [("gke_scan_registry_reads_total", {"kind": kind, "result": result,
+                                                                           "cache": cache}, float(n))
+                                        for (kind, result, cache), n in image_reader.read_counts().items()])
     server = intake.IntakeServer(address, intake.Intake(client, store, cluster_name, audience, pods=reader), context)
+    try:
+        health = telemetry_module().HealthServer(config.metrics_listen, telemetry)
+    except OSError as exc:
+        server.server_close()
+        print(f"gke-scan: --metrics-listen {config.metrics_listen[0]}:{config.metrics_listen[1]}: {exc}",
+              file=sys.stderr)
+        return 2
 
     def stop(signum: int, frame: Any) -> None:
         scheduler.stop()
+        delivery.stop()
         threading.Thread(target=server.shutdown, name="gke-scan-shutdown", daemon=True).start()
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    print(f"gke-scan: intake listening on {address[0]}:{address[1]} for cluster {cluster_name}, "
-          f"audience {audience}", file=sys.stderr, flush=True)
-    print(f"gke-scan: reading {', '.join(config.namespaces)} for pods matching {config.label_selector}, "
-          f"listing again every {config.interval}s", file=sys.stderr, flush=True)
+    telemetry.event("start", message=f"intake listening on {address[0]}:{address[1]} for cluster {cluster_name}, "
+                                     f"audience {audience}", cluster=cluster_name)
+    telemetry.event("start", message=f"reading {', '.join(config.namespaces)} for pods matching "
+                                     f"{config.label_selector}, listing again every {config.interval}s",
+                    namespaces=list(config.namespaces), interval=config.interval)
+    telemetry.event("start", message=f"metrics, /healthz and /readyz on "
+                                     f"{config.metrics_listen[0]}:{config.metrics_listen[1]}",
+                    state_dir=str(delivery.state_dir) if delivery.state_dir else None)
+    health.start()
     reader.start()
     scheduler.start()
+    delivery.start()
     try:
         server.serve_forever()
     finally:
         scheduler.stop()
+        delivery.stop()
         reader.stop()
-        deadline = time.monotonic() + intake.SHUTDOWN_GRACE_SECONDS
-        left = server.drain()
+        deadline = time.monotonic() + STOP_GRACE_SECONDS
+        left = server.drain(STOP_GRACE_SECONDS)
         builds = scheduler.drain(max(0.0, deadline - time.monotonic()))
+        while delivery.in_flight() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        retries = delivery.in_flight()
         server.server_close()
+        health.shutdown()
+        health.server_close()
         abandoned = [f"{left} post(s) from sidecars"] if left else []
         abandoned += [f"{builds} build(s) or post(s) to Rail Center"] if builds else []
-        print(f"gke-scan: stopped" + (f"; {' and '.join(abandoned)} still in flight were abandoned"
-                                      if abandoned else ""), file=sys.stderr, flush=True)
+        abandoned += [f"{retries} retried post(s) to Rail Center"] if retries else []
+        waiting = delivery.waiting()
+        telemetry.event("stop", abandoned=abandoned, dropped_retries=waiting,
+                        message="stopped" + (f"; {' and '.join(abandoned)} still in flight were abandoned"
+                                             if abandoned else ""))
     return 0
 
 

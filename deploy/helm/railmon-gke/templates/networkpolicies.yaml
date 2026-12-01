@@ -74,6 +74,15 @@ spec:
               rail.datrail.io/scan: "true"
       ports:
         - {protocol: TCP, port: {{ .Values.gkeScan.port }}}
+    {{- with $np.metricsFrom }}
+    # /metrics (RC-556), from the monitoring that scrapes it. The kubelet's
+    # probes of /healthz and /readyz come from the node, which GKE's
+    # NetworkPolicy enforcement always allows.
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - {protocol: TCP, port: {{ $.Values.gkeScan.metricsPort }}}
+    {{- end }}
   egress:
     - to:
         {{- range $np.railCenterCidrs }}

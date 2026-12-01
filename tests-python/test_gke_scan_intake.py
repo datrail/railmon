@@ -921,7 +921,7 @@ class EntryPointTest(unittest.TestCase):
             [sys.executable, str(CENTRAL / "gke_scan.py"), "--cluster-name", CLUSTER, "--center-url",
              "http://127.0.0.1:9", "--tls-cert-file", str(cert), "--tls-key-file", str(key), "--listen",
              "127.0.0.1:0", "--kube-api-url", "http://127.0.0.1:9", "--kube-token-file", str(token),
-             "--namespaces", "agents"],
+             "--namespaces", "agents", "--metrics-listen", "127.0.0.1:0", "--state-dir", str(Path(folder.name) / "state")],
             stderr=subprocess.PIPE, text=True)
         try:
             line = proc.stderr.readline()

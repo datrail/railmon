@@ -82,6 +82,26 @@ agents' egress policy are made per namespace, so the chart can't cover a
 namespace it doesn't know. gke-scan's own `--namespaces '*'` still works
 outside the chart.
 
+## gke-scan's health, metrics and state
+
+gke-scan serves `/metrics`, `/healthz` and `/readyz` over plain HTTP on
+`gkeScan.metricsPort` (9090), inside the cluster only
+([`central_service/`](../../../tools/scan/gke/central_service/README.md#delivery-logs-metrics-and-health-rc-556)).
+Its readiness probe is `/readyz`, which passes once every kind in every
+enrolled namespace has been listed, so a namespace gke-scan may not read
+keeps it out of its Service where you'll see it. Its liveness probe is
+`/healthz`, which fails once its main loop hasn't run for 2 minutes. The
+kubelet's probes come from the node, which GKE's NetworkPolicy enforcement
+allows; `networkPolicy.metricsFrom` says who else may reach the port, by
+default Google Cloud Managed Service for Prometheus' collectors in
+`gmp-system`, and nothing when it's empty.
+
+Each workload's last accepted bundle is kept in an emptyDir at
+`/var/lib/gke-scan` (1Gi; gke-scan keeps under 768 MiB there), so a
+restarted gke-scan resends unchanged content as a duplicate rather than as a
+new bundle. `terminationGracePeriodSeconds` is 30: SIGTERM gives posts in
+flight 8 seconds and gke-scan exits within 10.
+
 ## gke-scan's reads in the enrolled namespaces
 
 In each enrolled namespace, `rail-gke-scan-workload-reader` lets gke-scan

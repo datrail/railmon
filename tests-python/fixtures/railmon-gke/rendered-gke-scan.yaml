@@ -170,6 +170,7 @@ spec:
         checksum/settings: 3b5d5c3712955042212316173ccf37be800f1e86b5e7b6e7f2f1d3c0a1b2c3d4
     spec:
       serviceAccountName: gke-scan
+      terminationGracePeriodSeconds: 30
       containers:
         - name: gke-scan
           image: "us-docker.pkg.dev/datrail/railmon/scan-sidecar:ci"
@@ -182,3 +183,73 @@ spec:
           env:
             - name: RAIL_CLUSTER_NAME
               value: "gke-test"
+            - name: RAIL_STATE_DIR
+              value: /var/lib/gke-scan
+            - name: RAIL_METRICS_LISTEN
+              value: "0.0.0.0:9090"
+          ports:
+            - name: https
+              containerPort: 8443
+            - name: metrics
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            failureThreshold: 3
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: state
+              mountPath: /var/lib/gke-scan
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: state
+          emptyDir:
+            sizeLimit: 1Gi
+---
+# Source: railmon-gke/templates/networkpolicies.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gke-scan
+  namespace: rail-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gke-scan
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values:
+                  - gke-test
+          podSelector:
+            matchLabels:
+              rail.datrail.io/scan: "true"
+      ports:
+        - {protocol: TCP, port: 8443}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gmp-system
+      ports:
+        - {protocol: TCP, port: 9090}
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 203.0.113.10/32
+      ports:
+        - {protocol: TCP, port: 443}
