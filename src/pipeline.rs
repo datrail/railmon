@@ -11,6 +11,7 @@
 use crate::http1_close::{ClosedReplyEnder, MarkEndedAtClose};
 use crate::http1_decode::CompressedReplyDecoder;
 use crate::http1_guard::{Http1FramingGuard, RestoreDiverted};
+use crate::sse_join::{ReplyFramingNote, SseChunkJoiner};
 use agentsight_capture::analyzers::{
     Analyzer, AuthHeaderRemover, HTTPDecompressor, HTTPParser, TimestampNormalizer,
 };
@@ -460,6 +461,7 @@ pub async fn event_stream(
     // AuthHeaderRemover scrubs only the parsed header map — so credentials
     // would survive into the record written to disk and posted onward.
     let ended = crate::http1_close::Ended::default();
+    let close_delimited = crate::sse_join::CloseDelimited::default();
     let mut analyzers: Vec<Box<dyn Analyzer>> = vec![
         // First, and required, not optional: sslsniff timestamps are
         // `bpf_ktime_get_ns()`, nanoseconds since *boot*, and this is the
@@ -484,7 +486,14 @@ pub async fn event_stream(
         // HTTPDecompressor can read it (#93). HTTPDecompressor stays for
         // HTTP/2 replies.
         Box::new(CompressedReplyDecoder::new()),
+        // Reads each named connection's reply head for SseChunkJoiner, since
+        // the parser takes the framing headers out of a streamed reply.
+        Box::new(ReplyFramingNote::new(close_delimited.clone())),
         Box::new(HTTPParser::new().disable_raw_data()),
+        // Joins a streamed SSE reply, which the parser emits in pieces since
+        // agentsight-capture 1.0.36, back into one response by its
+        // `http_exchange_id` (DR-332). Before anything that reads responses.
+        Box::new(SseChunkJoiner::new(close_delimited)),
         Box::new(MarkEndedAtClose::new(ended)),
         Box::new(RestoreDiverted),
         Box::new(HTTPDecompressor::new()),
@@ -496,12 +505,16 @@ pub async fn event_stream(
         // means capturing almost nothing. The Python chain did not use it
         // either; it treated an SSE response as a response.
         //
-        // What leaving it out costs, on agentsight 1.0.35. A chunked HTTP/1.1
-        // reply is held until its last chunk and emitted whole (the parser
-        // test in http1_guard.rs relies on it), and HTTP/2 DATA frames are
-        // reassembled per stream. But the response keeps the timestamp of its
-        // first read, so `latency_ms` is time-to-first-byte rather than stream
-        // duration; a chunked reply past 1 MiB is emitted cut, as
+        // What leaving it out costs, as of agentsight 1.0.36. A chunked
+        // HTTP/1.1 reply is held until its last chunk and emitted whole (the
+        // parser test in http1_guard.rs relies on it), and HTTP/2 DATA frames
+        // are reassembled per stream; an uncompressed SSE reply on a
+        // connection AgentSight names comes in pieces, which SseChunkJoiner
+        // above makes whole again. The response is dated by the read that
+        // completed it, so `latency_ms` is the stream's duration rather than
+        // time-to-first-byte (a compressed HTTP/1 reply, which
+        // CompressedReplyDecoder hands over as one read dated by its first,
+        // is the exception); a chunked reply past 1 MiB is emitted cut, as
         // `body_truncated`, and stops matching its connection; and a
         // close-delimited reply (neither Content-Length nor chunked) is
         // recorded at its connection's close, or from its first read when

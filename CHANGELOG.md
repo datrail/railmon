@@ -13,6 +13,10 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+### Changed
+
+- RailMon runs AgentSight v1.0.36: the image's `agentsight` (both SHA-256s pinned) and the `agentsight-capture` crates (DR-332). From 1.0.36 the parser streams an uncompressed SSE reply on a connection it names as pieces bound to its request's `http_exchange_id`; `railmon collect` joins each exchange's pieces back into one response by that id, so a streamed reply pairs with its own request as before, with the same body, sizes and headers. A close-delimited reply is still recorded at its connection's close, and a reply cut short still leaves its request incomplete. Interaction timestamps keep their milliseconds (agentsight#269; they were up to a second early). No rule-pack bump: on the same workloads, 1.0.35 and 1.0.36 give the same bundle attributes.
+
 ## [v0.1.0-m21] - 2026-12-01
 
 **Rule pack 19** (was 18 since v0.1.0-m20). A baseline locked on pack 18 reads `CONTRACT_MISMATCH` until it is re-locked.

@@ -18,6 +18,7 @@ mod observed;
 mod pipeline;
 mod process_tree;
 mod sink;
+mod sse_join;
 
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};

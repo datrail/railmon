@@ -73,9 +73,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # daemon and containerd for a client we invoke read-only against a mounted
 # socket. Pinned, because "latest" in an image build is a version nobody chose.
 # Callers still have to mount /var/run/docker.sock — necessary, not sufficient.
-ARG AGENTSIGHT_VERSION=v1.0.35
-ARG AGENTSIGHT_SHA256=6b7c7760bf1fddd1308587e873025b4b001de62216010499938effa946cc2d9e
-ARG AGENTSIGHT_SHA256_ARM64=0d32e5f53301b9102836646c02df1fbc4f59e87a940aa417b67938db382b008f
+ARG AGENTSIGHT_VERSION=v1.0.36
+ARG AGENTSIGHT_SHA256=d501f5626ac3c132e7071533cc8991e0d07af78554a2b46d0e6d907fed5c831e
+ARG AGENTSIGHT_SHA256_ARM64=95e0c853494d9cbfb6a276ecd398f1b864e5784fe60e1f22be500e2009a2bede
 ARG DOCKER_CLI_VERSION=27.3.1
 ARG TARGETARCH
 RUN case "${TARGETARCH:-$(uname -m)}" in \
