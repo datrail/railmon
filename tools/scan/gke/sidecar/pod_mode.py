@@ -25,7 +25,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Collection
 
 POD_ENV_KEYS = {"name": "POD_NAME", "namespace": "POD_NAMESPACE", "uid": "POD_UID", "node": "NODE_NAME"}
 POD_INFO_DIR_ENV = "RAIL_POD_INFO_DIR"
@@ -206,10 +206,20 @@ def _harness_sources() -> Any:
 def harness_attributes(context: dict[str, Any], builders: dict[str, Builder],
                        known_profiles: list[dict[str, Any]] | None = None,
                        existing: dict[str, Any] | None = None,
-                       shapers: dict[str, Callable[..., Any]] | None = None) -> dict[str, Any]:
+                       shapers: dict[str, Callable[..., Any]] | None = None,
+                       only: Collection[str] | None = None,
+                       keep_answered: Collection[str] = ()) -> dict[str, Any]:
     """The harness fields the shared reader fills from the profile matching
     the agent (harness/harness_sources.py), in place of the bundle's: only
     values the profile found, and only when a profile matches.
+
+    `only`, when given, keeps the profile's values for those fields alone
+    (and declared_destinations, recomputed from them), and nothing comes
+    from the generic reader: a docker-mode scan (DR-324) reads the MCP
+    servers and the model endpoint its agent's harness declares, and the
+    bundle's own accounts stand for the rest. A field in `keep_answered`
+    keeps a value the bundle already has (a docker scan's model endpoint
+    from the container's environment).
 
     `existing` is the bundle's attributes so far. A value the scanner
     observed itself (authored_by none: AgentSight's wire-observed tool_names,
@@ -229,17 +239,20 @@ def harness_attributes(context: dict[str, Any], builders: dict[str, Builder],
     harness, results = sources.read_agent_harness(
         context, [Path(p) for p in context.get("config_paths") or []], known_profiles,
         redact_url=(shapers or {}).get("redact_url"))
-    if harness is None:
+    if harness is None or (only is not None and harness == sources.reader().GENERIC_HARNESS):
         return {}
     existing = existing or {}
     # Only a value the profile found; for any other field the bundle's own
     # account stands (BLIND with GATEWAY_MANAGED for an undeclared policy, say),
     # so a matching profile never turns "unknown" into "none".
     found = sources.reader().to_attributes(results, builders, values_only=True)
+    if only is not None:
+        found = {field: attribute for field, attribute in found.items() if field in only}
     attributes: dict[str, Any] = {}
     for field, attribute in found.items():
         current = existing.get(field) or {}
-        if current.get("status") in ("ANSWERED", "PARTIAL") and current.get("authored_by") == "none":
+        if current.get("status") in ("ANSWERED", "PARTIAL") and (
+                current.get("authored_by") == "none" or field in keep_answered):
             continue  # observed by the scanner itself: the agent's files don't override it
         prior = current.get("value") if current.get("status") in ("ANSWERED", "PARTIAL") else None
         if shapers and field == "mcp_servers_declared":
@@ -276,7 +289,7 @@ def harness_attributes(context: dict[str, Any], builders: dict[str, Builder],
     # so where the profile read no value its own account (no transcript could
     # be read, say) says more, and replaces it.
     observed = results.get("mcp_servers_observed") or {}
-    if observed.get("status") not in (None, "ANSWERED", "PARTIAL") \
+    if only is None and observed.get("status") not in (None, "ANSWERED", "PARTIAL") \
             and _weak(existing.get("mcp_servers_observed"), "mcp_servers_observed"):
         attributes["mcp_servers_observed"] = sources.reader().to_attributes(
             {"mcp_servers_observed": observed}, builders)["mcp_servers_observed"]

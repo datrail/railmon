@@ -562,6 +562,34 @@ def find_agent_process(config_paths: list[Path], proc: Path | None = None,
     return None, "no other container's process is visible (the pod doesn't share its process namespace)"
 
 
+def container_processes(container_id: str, proc: Path | None = None) -> list[dict[str, Any]]:
+    """Every process of one container whose environment can be read, lowest
+    pid first, for a docker-mode scan's harness reader (DR-324): `pid`,
+    `root`, `cmdline`, `env` and `cwd`, each read as read_subject reads the
+    pod's agent. A process belongs to the container when its cgroup names
+    the container's id, as container_root checks the main process; the scan
+    shares the host's process namespace and has CAP_SYS_PTRACE for it."""
+    proc = proc or PROC_DIR
+    if not container_id:
+        return []
+    try:
+        entries = sorted((entry for entry in proc.iterdir() if entry.name.isdigit()), key=lambda e: int(e.name))
+    except OSError:
+        return []
+    found: list[dict[str, Any]] = []
+    for entry in entries:
+        cgroup = _read(entry / "cgroup")
+        if not cgroup or container_id not in cgroup:
+            continue
+        cmdline = (_read(entry / "cmdline") or "").replace("\x00", " ").strip()
+        environ = _read(entry / "environ", ENVIRON_MAX_BYTES)
+        if not cmdline or environ is None:
+            continue  # a zombie, or gone since the listing
+        found.append({"pid": int(entry.name), "root": str(entry / "root"), "cmdline": cmdline,
+                      "env": _parse_environ(environ), "cwd": _working_dir(entry)})
+    return found
+
+
 CWD_MAX_CHARS = 4096
 
 

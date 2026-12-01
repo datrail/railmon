@@ -1401,6 +1401,23 @@ Rule pack 20 (DR-337) lets a written entry of `observed_file_access` carry
 source, with `RAIL_FILE_CONTENT=on`. Off, the default, every entry is as pack
 19 wrote it; a pack-19 baseline is still `CONTRACT_MISMATCH` until a pack-20
 ASP is locked, as for every bump.
+Rule pack 21 (DR-324): a docker-mode scan reads `mcp_servers_declared` and
+`inference_endpoint` with the agent's harness profile through the container's
+root, as pod mode reads them (Claude Code's `~/.claude.json` user and local
+scopes and the project's `.mcp.json`, OpenClaw's `openclaw.json`), so a
+pack-20 baseline of an agent a profile matches is `CONTRACT_MISMATCH` until
+a pack-21 ASP is locked. The process read is the container's lowest-numbered
+one whose command line names a harness, else the lowest whose environment
+carries a profile's marker: a container's main process is often a shell
+script that starts the agent. Its servers are merged into the ones the scan
+already found (the harness's own config wins on a name); the model endpoint
+is the profile's only where the container's environment names none; and
+`declared_destinations` is recomputed from them. The other harness fields stay
+as a docker scan reads them. Claude Code names an MCP tool after its config's
+server (`mcp__crm__get_customer`), so without these RailDash could not line the
+model's tool names up with the calls it saw at each server's endpoint and read
+each as a call of its own. Like the files DR-300 reads, it needs `pid: host`
+and `CAP_SYS_PTRACE`; without them the two fields stay as before.
 
 A self or docker scan reports `http_operations` as `BLIND`,
 `NOT_COLLECTED_BY_PACK`, and probes its MCP servers one after another, with no

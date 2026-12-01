@@ -748,6 +748,33 @@ def subject_path_checker(context: dict[str, Any]) -> Callable[[str], bool] | Non
     return None
 
 
+# DR-324: what a docker-mode scan reads with the agent's harness profile,
+# through the container's root, as pod mode reads every harness field
+# (RC-510). An agent whose harness names its MCP tools after its config's
+# server names (Claude Code's mcp__<server>__<tool>) needs those servers in
+# the bundle, or RailDash can't line the model's tool names up with the
+# calls it observes at each server's endpoint. The model endpoint comes from
+# the profile only where the container's environment names none (an agent
+# started by a script that exports it); the other harness fields stay as a
+# docker scan has read them.
+DOCKER_HARNESS_FIELDS = ("mcp_servers_declared", "inference_endpoint")
+
+
+def docker_harness_subject(container_id: str | None, root: str | None) -> dict[str, Any] | None:
+    """The container's process whose harness the scan reads (DR-324), or
+    None: none when the container's root can't be read (container_root says
+    why), or no profile matches any of its processes. A failure to read
+    leaves the bundle as a docker scan had it, never fails the scan."""
+    if not root or not container_id:
+        return None
+    try:
+        processes = _agent_process().container_processes(container_id)
+        return _pod_mode()._harness_sources().harness_subject(processes)
+    except Exception as exc:  # the scan goes on without the harness's fields
+        print(f"agent-environment-scanner: the agent's harness was not read: {exc}", file=sys.stderr)
+        return None
+
+
 def mode_attributes(
     context: dict[str, Any],
     payload: dict[str, Any],
@@ -758,14 +785,25 @@ def mode_attributes(
 ) -> dict[str, Any]:
     """The bundle attributes a scan mode fills its own way, replacing the
     generic ones: pod mode's deployment, owner and agent_instance, and the
-    harness fields its profile fills. `existing` is the bundle's attributes so
-    far: a harness profile's value fills a field only where the scanner
-    observed nothing itself, and is merged into what it declared. Empty for
-    self and docker scans."""
-    if not is_pod_mode(context):
-        return {}
+    harness fields its profile fills; a docker scan's DOCKER_HARNESS_FIELDS.
+    `existing` is the bundle's attributes so far: a harness profile's value
+    fills a field only where the scanner observed nothing itself, and is
+    merged into what it declared. Empty for self scans."""
     shapers = {"mcp_inventory_entries": mcp_inventory_entries, "normalize_skill": normalize_skill,
                "merge_skill_lists": merge_skill_lists, "url_host": url_host, "redact_url": redact_url}
+    if context.get("mode") == "docker":
+        # DR-324: the MCP servers and model endpoint the agent's harness
+        # declares, read with its profile through the container's root.
+        subject = context.get("harness_subject")
+        if not subject:
+            return {}
+        return _pod_mode().harness_attributes(
+            {**context, "subject": subject, "config_paths": []},
+            {"answered": answered, "blind": blind, **builders},
+            existing=existing or {}, shapers=shapers, only=DOCKER_HARNESS_FIELDS,
+            keep_answered=("inference_endpoint",))
+    if not is_pod_mode(context):
+        return {}
     return _pod_mode().bundle_attributes(context, payload, answered, blind, existing=existing or {},
                                          shapers=shapers, **builders)
 
@@ -929,6 +967,7 @@ def collect_docker_context(container: str) -> dict[str, Any]:
         "container_root_problem": root_problem,
         "exec_user": user,
         "egress_inputs": collect_egress_containment(inspect),
+        "harness_subject": docker_harness_subject(inspect.get("Id"), root),
     }
 
 

@@ -165,6 +165,30 @@ def agent_view(subject: dict[str, Any]) -> Any:
                           cwd=subject.get("cwd"))
 
 
+def harness_subject(processes: list[dict[str, Any]],
+                    known_profiles: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    """Of one container's processes (agent_process.container_processes,
+    lowest pid first), the one a docker-mode scan reads the harness of
+    (DR-324), or None when no profile matches any. A process whose command
+    line names a harness comes first, the lowest pid among them; only when
+    none does, the lowest whose environment carries a profile's marker, since
+    a container's entrypoint script often inherits a harness's variables
+    without running it (harness_reader_for weighs one process the same way).
+    A container's entrypoint is often a shell script that starts the agent,
+    so its main process alone would match no profile."""
+    harness_reader = reader()
+    known = profiles() if known_profiles is None else known_profiles
+    by_env = None
+    for process in processes:
+        agent = agent_view(process)
+        if any(harness_reader._command_line_evidence(agent.cmdline, profile.get("markers", {})) is not None
+               for profile in known):
+            return process
+        if by_env is None and harness_reader.harness_reader_for(known, agent) is not None:
+            by_env = process
+    return by_env
+
+
 def read_agent_harness(context: dict[str, Any], config_paths: list[Path],
                        known_profiles: list[dict[str, Any]] | None = None,
                        redact_url: Any = None) -> tuple[str | None, dict[str, Any]]:

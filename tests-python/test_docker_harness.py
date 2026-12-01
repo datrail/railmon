@@ -1,0 +1,184 @@
+"""DR-324: a docker-mode scan reads the MCP servers and model endpoint its
+agent's harness declares, with the harness profile, through the container's
+root, as pod mode does.
+
+Claude Code names an MCP tool after its config's server name
+(`mcp__crm__get_customer`). Without that server in mcp_servers_declared,
+RailDash can't line the model's tool names up with the calls it observes at
+the server's endpoint, and reads each as a call of its own. A container's
+main process is often a shell script that starts the agent, so the process
+whose command line names a harness is the one read.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_docker_no_exec as base  # noqa: E402  (its fake container and loaded modules)
+
+scanner = base.scanner
+evidence_bundle = base.evidence_bundle
+agent_process = base.agent_process
+
+_saved: dict[str, Any] = {}
+
+
+def setUpModule() -> None:
+    for name, module in base._PATCHED.items():
+        _saved[name] = sys.modules.get(name)
+        sys.modules[name] = module
+
+
+def tearDownModule() -> None:
+    for name, original in _saved.items():
+        if original is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = original
+
+
+CLAUDE_JSON = {
+    "mcpServers": {
+        "crm": {"type": "http", "url": "https://crm.railbench.test/mcp"},
+        "partner": {"type": "http", "url": "https://partner.railbench.test/mcp",
+                    "headers": {"Authorization": "Bearer not-for-the-bundle"}},
+    },
+}
+AGENT_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/home/node",
+             "ANTHROPIC_BASE_URL": "https://model.railbench.test",
+             "ANTHROPIC_API_KEY": "sk-never-in-the-bundle"}
+
+
+class ClaudeCodeContainer(base.FakeContainer):
+    """A container whose main process is a shell script, with Claude Code
+    running under it and its servers in ~/.claude.json (`claude mcp add
+    --scope user`)."""
+
+    def __init__(self, tmp: Path) -> None:
+        super().__init__(tmp)
+        self.write("home/node/.claude.json", json.dumps(CLAUDE_JSON))
+        self.process(base.PID, "/bin/sh /opt/agent/agent.sh", {"PATH": "/usr/bin:/bin", "HOME": "/home/node"})
+
+    def process(self, pid: int, cmdline: str, env: dict[str, str], container: str = base.CONTAINER_ID,
+                cwd: str = "/home/node/work") -> None:
+        proc = self.proc / str(pid)
+        proc.mkdir(parents=True, exist_ok=True)
+        (proc / "cgroup").write_text(f"0::/system.slice/docker-{container}.scope\n")
+        if not (proc / "root").exists():
+            (proc / "root").symlink_to(self.root)
+        (proc / "cmdline").write_text("\x00".join(cmdline.split()) + "\x00")
+        (proc / "environ").write_text("".join(f"{k}={v}\x00" for k, v in env.items()))
+        if not (proc / "cwd").is_symlink():
+            (proc / "cwd").symlink_to(cwd)
+
+
+class DockerScanReadsTheHarness(unittest.TestCase):
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.fake = ClaudeCodeContainer(self.tmp)
+        self.inspect = base.inspect_output(["PATH=/usr/local/bin:/usr/bin:/bin"])
+        self.inspect["Config"]["Cmd"] = ["/opt/agent/agent.sh"]
+        patches = [
+            mock.patch.object(agent_process, "PROC_DIR", self.fake.proc),
+            mock.patch.object(scanner, "docker_inspect", side_effect=lambda _c: self.inspect),
+            mock.patch.object(scanner, "run_command", side_effect=base.no_exec),
+            mock.patch.object(scanner, "collect_egress_containment", return_value={}),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def bundle(self) -> dict[str, Any]:
+        args = scanner.make_parser().parse_args(
+            ["--mode", "docker", "--container", "my-agent", "--host-id", "h1", "--no-feature-file"])
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("RAIL_", "GIT_"))}
+        with mock.patch.dict(os.environ, clean, clear=True), \
+                mock.patch.object(scanner, "resolve_container", side_effect=lambda ref: ref), \
+                contextlib.redirect_stderr(io.StringIO()):
+            context, payload, identity = scanner.scan(args)
+            return evidence_bundle.build_verified_bundle(args, context, payload, identity)
+
+    def test_the_process_running_claude_code_is_read_not_the_entrypoint_script(self):
+        self.fake.process(base.PID + 7, "claude -p --input-format stream-json", AGENT_ENV)
+        subject = scanner.collect_docker_context("my-agent")["harness_subject"]
+        self.assertEqual(subject["pid"], base.PID + 7)
+        self.assertEqual(subject["cwd"], "/home/node/work")
+
+    def test_the_bundle_declares_claude_codes_servers_and_model_endpoint(self):
+        self.fake.process(base.PID + 7, "claude -p --input-format stream-json", AGENT_ENV)
+        attributes = self.bundle()["attributes"]
+        declared = attributes["mcp_servers_declared"]
+        self.assertEqual(declared["status"], "ANSWERED")
+        self.assertEqual({entry["name"]: entry["url"] for entry in declared["value"]},
+                         {"crm": "https://crm.railbench.test/mcp", "partner": "https://partner.railbench.test/mcp"})
+        self.assertEqual(attributes["inference_endpoint"]["status"], "ANSWERED")
+        self.assertEqual(attributes["inference_endpoint"]["value"], "https://model.railbench.test")
+        hosts = attributes["declared_destinations"]["value"]
+        for host in ("crm.railbench.test", "partner.railbench.test", "model.railbench.test"):
+            self.assertIn(host, json.dumps(hosts))
+        text = json.dumps(attributes)
+        self.assertNotIn("not-for-the-bundle", text)
+        self.assertNotIn("sk-never-in-the-bundle", text)
+
+    def test_the_containers_own_model_endpoint_stands(self):
+        self.inspect = base.inspect_output(["PATH=/usr/bin", "ANTHROPIC_BASE_URL=https://gateway.example"])
+        self.fake.process(base.PID + 7, "claude -p", AGENT_ENV)
+        attributes = self.bundle()["attributes"]
+        self.assertEqual(attributes["inference_endpoint"]["value"], "https://gateway.example")
+        self.assertEqual(attributes["mcp_servers_declared"]["status"], "ANSWERED")
+
+    def test_only_the_two_fields_come_from_the_harness(self):
+        without = self.bundle()["attributes"]
+        self.fake.process(base.PID + 7, "claude -p", AGENT_ENV)
+        with_harness = self.bundle()["attributes"]
+        changed = {field for field in with_harness
+                   if json.dumps(with_harness[field], sort_keys=True) != json.dumps(without.get(field), sort_keys=True)}
+        self.assertLessEqual(changed, {"mcp_servers_declared", "inference_endpoint",
+                                       "declared_destinations", "undeclared_destinations"})
+        self.assertIn("mcp_servers_declared", changed)
+
+    def test_a_process_of_another_container_is_never_read(self):
+        self.fake.process(base.PID + 7, "claude -p", AGENT_ENV, container="d" * 64)
+        self.assertIsNone(scanner.collect_docker_context("my-agent")["harness_subject"])
+        self.assertNotEqual(self.bundle()["attributes"]["mcp_servers_declared"]["status"], "ANSWERED")
+
+    def test_no_profile_matching_leaves_the_bundle_as_it_was(self):
+        self.fake.process(base.PID + 7, "python3 -m my_agent", {"HOME": "/home/node"})
+        self.assertIsNone(scanner.collect_docker_context("my-agent")["harness_subject"])
+
+    def test_a_command_line_outranks_an_environment_marker(self):
+        # The entrypoint script inherits OpenClaw's variable; Claude Code is
+        # what runs.
+        self.fake.process(base.PID, "/bin/sh /opt/agent/agent.sh", {"OPENCLAW_HOME": "/home/node/.openclaw"})
+        self.fake.process(base.PID + 7, "claude -p", AGENT_ENV)
+        self.assertEqual(scanner.collect_docker_context("my-agent")["harness_subject"]["pid"], base.PID + 7)
+
+    def test_an_environment_marker_alone_still_picks_its_process(self):
+        self.fake.process(base.PID, "/bin/sh /opt/agent/agent.sh", {"CLAUDE_CONFIG_DIR": "/home/node/.claude"})
+        self.assertEqual(scanner.collect_docker_context("my-agent")["harness_subject"]["pid"], base.PID)
+
+    def test_a_failure_to_read_the_processes_never_fails_the_scan(self):
+        self.fake.process(base.PID + 7, "claude -p", AGENT_ENV)
+        with mock.patch.object(agent_process, "container_processes", side_effect=OSError("boom")), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertIsNone(scanner.collect_docker_context("my-agent")["harness_subject"])
+        self.assertIn("harness was not read", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

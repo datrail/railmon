@@ -176,7 +176,13 @@ BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # observed_file_access carries served_fields and content_read, the method
 # says so, and inputs_attempted lists a file_content source. Off (the
 # default) every entry is as pack 19 wrote it.
-RULE_PACK_VERSION = 20
+# Pack 21 (DR-324): a docker-mode scan reads mcp_servers_declared and
+# inference_endpoint with the agent's harness profile through the container's
+# root (scan_agent_environment.DOCKER_HARNESS_FIELDS), as pod mode does, from
+# the container's process whose command line names a harness. Claude Code's
+# ~/.claude.json servers are declared, so RailDash lines its mcp__<server>__
+# tool names up with the calls observed at each server's endpoint.
+RULE_PACK_VERSION = 21
 
 # The value shape of observed_file_access (DR-154), published in the v1
 # schema as `$defs.file_access_value`, which the v1 walk applies to an
