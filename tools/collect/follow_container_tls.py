@@ -548,7 +548,8 @@ def main() -> int:
                 return code or 1
         else:
             fast_exits = 0
-            libssl_failures = 0
+            if extras:  # it ran with the libssl, so the library is fine
+                libssl_failures = 0
         log(f"{reason}; re-attaching (collector exit {code})")
         time.sleep(POLL_SECONDS * (1 + fast_exits))
     return 0
