@@ -34,8 +34,9 @@ collector directly. It sits in the host PID namespace and, each round:
    container's loader looks (`libssl_dirs`), with `openat2` resolving every
    link inside the container's root, so a link the agent planted can't name
    a file outside it. A library the probe can't attach (the agent can put
-   any file there) costs only itself: after the collector fails fast with it,
-   the supervisor attaches without it until that library changes;
+   any file there) costs only itself: after the collector fails fast with it
+   twice running, the supervisor attaches without it until that library
+   changes;
 5. stops the collector (which flushes what it holds) and starts again when
    the container is recreated or restarted, when the agent's process is
    replaced by one using a different TLS library file, or when the
@@ -83,6 +84,8 @@ STOP_WAIT = 8.0
 # is failing, not being restarted with the agent.
 FAST_EXIT_SECONDS = 15.0
 FAST_EXITS = 3
+# Fast exits running with the same container libssl before it is left out.
+LIBSSL_TRIES = 2
 # The libssl sonames a container's tools load (OpenSSL 3, then 1.1), and the
 # directories its loader searches, relative to the container's root: the
 # multiarch ones (Debian, Ubuntu), lib64 (Fedora, RHEL), plain (Alpine,
@@ -440,8 +443,11 @@ def main() -> int:
     waiting = preflight.Waiting(log)
     fast_exits = 0
     # The container libssl identities a fast-failing collector was given
-    # last; attached without them until the container's libssl changes.
+    # last, and how many times running; after LIBSSL_TRIES, attached without
+    # them until the container's libssl changes. Twice, so one transient
+    # probe failure doesn't drop a good library for the container's life.
     failed_libssl: set = set()
+    libssl_failures = 0
     while not stopping:
         init = container_pid(docker, args.container, log)
         if not init:
@@ -474,7 +480,7 @@ def main() -> int:
             else:
                 extras.append((fd, name))
         extra_ids = {i for fd, _ in extras if (i := _fd_identity(fd))}
-        if extra_ids and extra_ids == failed_libssl:
+        if extra_ids and extra_ids == failed_libssl and libssl_failures >= LIBSSL_TRIES:
             log(f"leaving out container {args.container}'s libssl, which the collector "
                 "failed with; only the agent's own TLS is captured until it changes")
             for fd, _ in extras:
@@ -533,6 +539,7 @@ def main() -> int:
         if (reason.startswith("collector exited") and not agent_gone
                 and time.monotonic() - started < FAST_EXIT_SECONDS):
             if extras:
+                libssl_failures = libssl_failures + 1 if extra_ids == failed_libssl else 1
                 failed_libssl = extra_ids
             fast_exits += 1
             if fast_exits >= FAST_EXITS:

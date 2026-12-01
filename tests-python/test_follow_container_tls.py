@@ -299,8 +299,8 @@ class FollowTest(unittest.TestCase):
         self.pid_file.write_text(f"{agent.pid}\n")
         return agent.pid
 
-    def wait_for_calls(self, n: int) -> list[str]:
-        for _ in range(200):
+    def wait_for_calls(self, n: int, seconds: float = 10) -> list[str]:
+        for _ in range(int(seconds / 0.05)):
             if self.calls.exists():
                 lines = self.calls.read_text().splitlines()
                 if len(lines) >= n:
@@ -416,12 +416,14 @@ class FollowTest(unittest.TestCase):
         sup = subprocess.Popen([sys.executable, str(SCRIPT), "--collector", str(picky), "agent"],
                                env=env, stderr=subprocess.PIPE, text=True)
         try:
-            calls = self.wait_for_calls(2)
+            # Each fast exit backs off (POLL_SECONDS * (1 + fast_exits)).
+            calls = self.wait_for_calls(3, seconds=30)
             self.assertIn("--extra-binary-path", calls[0])
-            self.assertNotIn("--extra-binary-path", calls[1])
+            self.assertIn("--extra-binary-path", calls[1])  # once more: may be transient
+            self.assertNotIn("--extra-binary-path", calls[2])
             time.sleep(tls.POLL_SECONDS * 2)
             self.assertIsNone(sup.poll())
-            self.assertEqual(len(self.calls.read_text().splitlines()), 2)
+            self.assertEqual(len(self.calls.read_text().splitlines()), 3)
         finally:
             sup.send_signal(signal.SIGTERM)
             _, err = sup.communicate(timeout=30)
