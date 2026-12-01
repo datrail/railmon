@@ -32,10 +32,78 @@ get the sidecar; running pods get it when they restart.
 
 gke-scan's Kubernetes service account must be bound to its Google service
 account through Workload Identity (`roles/iam.workloadIdentityUser`), and that
-account must be one Rail Center accepts.
+account must be one Rail Center accepts. [`deploy/gke/setup-gcp.sh`](../../gke/setup-gcp.sh)
+does the Google side ([below](#gke-scans-google-identity)).
 
 [`ci/test-values.yaml`](ci/test-values.yaml) is a complete example; CI lints
 and renders the chart with it.
+
+## gke-scan's Google identity
+
+```sh
+deploy/gke/setup-gcp.sh --project PROJECT --cluster-name gke-test --cluster-location us-central1 \
+  --repository us-docker.pkg.dev/PROJECT/agents \
+  --repository us-central1-docker.pkg.dev/OTHER_PROJECT/mcp-servers
+```
+
+It checks that the cluster has Workload Identity, creates the Google service
+account (`railmon-gke-scan` unless `--service-account` names another), lets
+the chart's `rail-system/gke-scan` Kubernetes service account act as it, and
+gives it `roles/artifactregistry.reader` on each repository the agents' and
+MCP servers' images are in, so gke-scan can read them by digest. It then
+prints the chart's `gkeScan.gcpServiceAccount`, and what Rail Center needs:
+to accept that account's bundles for this cluster's `host_id` only (RC-519).
+Each step is skipped when it's already done, and `--dry-run` prints what it
+would change. Images in other registries are read with an anonymous token,
+and need nothing here.
+
+## gke-scan's settings
+
+The chart puts gke-scan's settings in the `gke-scan-settings` ConfigMap, which
+the Deployment takes with `envFrom`; a change restarts gke-scan. Each is
+checked when the chart renders, so a value gke-scan would refuse at start is
+refused at install.
+
+| Value | Variable | Default |
+|---|---|---|
+| `gkeScan.intervalSeconds` | `RAIL_INTERVAL_SECONDS` | `3600`: seconds between full lists of the cluster, and between each workload's builds |
+| `gkeScan.layerBudget` | `RAIL_LAYER_BUDGET` | `2Gi`: bytes of image layers read per image, plain or with `K`, `M`, `G`, `Ki`, `Mi`, `Gi` |
+| `gkeScan.probeExternal` | `RAIL_PROBE_EXTERNAL` | `false`: also fetch API specs from hosts outside the cluster. In-cluster MCP servers' Services and upstreams are asked either way, and every spec target needs its egress in `networkPolicy.specTargets` |
+| `gkeScan.registerWithoutSidecar` | `RAIL_REGISTER_WITHOUT_SIDECAR` | `false`: send a cluster-only bundle for a labeled workload with no sidecar. Leave it off until Rail Center keeps an agent's skills for such a bundle (RC-519) |
+| `gkeScan.dataGuardrailUrl` | `RAIL_DATA_GUARDRAIL_URL` | empty: nothing is sent to `/data-guardrail`. Otherwise an http or https URL with a host |
+
+`gkeScan.resources` asks for 256Mi and limits gke-scan to 512Mi: it holds the
+cluster reader's copy, each pod's latest sidecar report and the image cache
+in memory. The load run (RC-558) sets these from what it measures.
+
+`enrolledNamespaces` names each namespace; `*` is refused. The webhook's
+namespace selector, the CA ConfigMap the sidecar trusts gke-scan with and the
+agents' egress policy are made per namespace, so the chart can't cover a
+namespace it doesn't know. gke-scan's own `--namespaces '*'` still works
+outside the chart.
+
+## gke-scan's reads in the enrolled namespaces
+
+In each enrolled namespace, `rail-gke-scan-workload-reader` lets gke-scan
+`get`, `list` and `watch` pods, Services, PersistentVolumeClaims and
+NetworkPolicies (its cluster reader, RC-550), and `get` the controllers a
+pod's owner is checked against. `rail-gke-scan-namespace-reader` lets it
+`get`, `list` and `watch` the enrolled namespaces themselves, by name.
+
+## gke-scan's access in kube-system
+
+gke-scan's one Role outside `rail-system` and the enrolled namespaces,
+`rail-gke-scan-enforcement-reader` in `kube-system`, allows exactly `get` on
+the `anetd` and `calico-node` DaemonSets, by name: whether the cluster
+enforces NetworkPolicies, for `egress_containment` (RC-552). It doesn't list
+pods there: a Role can't narrow a list by label, so that would read every
+kube-system pod's spec, and nothing in gke-scan reads them. Without this Role,
+`egress_containment` is PARTIAL with enforcement unknown, never "enforced".
+CI checks the rendered chart (`tests/chart_rbac_check.py`): gke-scan reads
+only, never Secrets, ConfigMaps' contents or a subresource such as
+`pods/exec` or `services/proxy`, nothing cluster-wide but objects it names,
+and in `kube-system` only this rule. It also checks gke-scan can list
+and watch each kind its cluster reader reads, in each enrolled namespace.
 
 ## Telling the webhook about the agent
 
@@ -133,13 +201,25 @@ policies, which must then allow gke-scan and DNS.
   reaches only Rail Center (`railCenterCidrs`, on 443; through Cloud NAT on
   private nodes), the Kubernetes API (`kubeApiCidrs`), DNS, the metadata
   server for its Google ID token (`169.254.169.254:80`, and
-  `169.254.169.252:988` on Dataplane V2), and `specTargets`.
+  `169.254.169.252:988` on Dataplane V2), the image registries it reads
+  agents' and MCP servers' images from (`registryCidrs`, on 443), and
+  `specTargets`: where it asks for API specs, the in-cluster MCP servers'
+  Services and upstreams (asked by default) and, with
+  `gkeScan.probeExternal`, outside hosts. A namespace selector and port per
+  MCP server is enough in the cluster; with `specTargets` empty, no spec
+  probe gets out.
 - The webhook is the one other ingress: the API server calls it from
   addresses no selector can name, so its port is open to any source. It has
   no egress.
 
-A NetworkPolicy can't match a hostname, so Rail Center and the API server are
-given as addresses.
+A NetworkPolicy can't match a hostname, so Rail Center, the API server and the
+registries are given as addresses. For Artifact Registry, Private Google
+Access's `199.36.153.8/30` (`private.googleapis.com`, with `*.pkg.dev`
+resolving there) keeps the list short; without it, Google's published ranges
+(`goog.json`). Another registry (ghcr.io, Docker Hub) needs its addresses and
+those of the CDN it redirects blobs to. With `registryCidrs` empty, gke-scan
+reaches no registry unless another policy allows it, and each image read
+fails.
 
 ## GKE notes
 

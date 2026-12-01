@@ -1,0 +1,35 @@
+{{- $ns := .Release.Namespace -}}
+# gke-scan's one read in kube-system (RC-557), and nothing else there: get on
+# the anetd and calico-node DaemonSets, by name, for whether the cluster
+# enforces NetworkPolicies, for egress_containment (enforcement.py, RC-552).
+# No list on pods: a Role can't narrow a list by label, so it would read every
+# kube-system pod's spec, and nothing reads them yet. RC-572's per-node check
+# adds it with the code that needs it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rail-gke-scan-enforcement-reader
+  namespace: kube-system
+  labels:
+    {{- include "railmon-gke.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["daemonsets"]
+    resourceNames: ["anetd", "calico-node"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rail-gke-scan-enforcement-reader
+  namespace: kube-system
+  labels:
+    {{- include "railmon-gke.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rail-gke-scan-enforcement-reader
+subjects:
+  - kind: ServiceAccount
+    name: gke-scan
+    namespace: {{ $ns }}

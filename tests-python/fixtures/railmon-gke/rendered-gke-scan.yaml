@@ -1,0 +1,184 @@
+---
+# Source: railmon-gke/templates/gke-scan-settings.yaml
+# gke-scan's settings beyond the intake's (RC-557), as the variables
+# gke_scan.py reads (tools/scan/gke/central_service/README.md, Running it).
+# The Deployment takes them with envFrom, and its pod template carries their
+# checksum, so changing one restarts gke-scan.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gke-scan-settings
+  namespace: rail-system
+  labels:
+    app.kubernetes.io/part-of: railmon
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: railmon-gke-0.1.0
+data:
+  RAIL_INTERVAL_SECONDS: "3600"
+  RAIL_LAYER_BUDGET: "2Gi"
+  RAIL_PROBE_EXTERNAL: "false"
+  RAIL_REGISTER_WITHOUT_SIDECAR: "false"
+---
+# Source: railmon-gke/templates/gke-scan.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gke-scan
+  namespace: rail-system
+  labels:
+    app.kubernetes.io/part-of: railmon
+  annotations:
+    iam.gke.io/gcp-service-account: "gke-scan@example-project.iam.gserviceaccount.com"
+---
+# Source: railmon-gke/templates/gke-scan.yaml
+# Read access to a pod and the owners it names, bound in enrolled namespaces
+# only. rollouts.argoproj.io even without Argo: without it every read is 403,
+# not 404, and every post is answered 503.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rail-gke-scan-workload-reader
+  labels:
+    app.kubernetes.io/part-of: railmon
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "persistentvolumeclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets", "deployments", "statefulsets", "daemonsets"]
+    verbs: ["get"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["rollouts"]
+    verbs: ["get"]
+---
+# Source: railmon-gke/templates/gke-scan.yaml
+# TokenReview, to check each sidecar's token.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rail-gke-scan-auth-delegator
+  labels:
+    app.kubernetes.io/part-of: railmon
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: gke-scan
+    namespace: rail-system
+---
+# Source: railmon-gke/templates/gke-scan-kube-system.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rail-gke-scan-enforcement-reader
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/part-of: railmon
+rules:
+  - apiGroups: ["apps"]
+    resources: ["daemonsets"]
+    resourceNames: ["anetd", "calico-node"]
+    verbs: ["get"]
+---
+# Source: railmon-gke/templates/gke-scan-kube-system.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rail-gke-scan-enforcement-reader
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/part-of: railmon
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rail-gke-scan-enforcement-reader
+subjects:
+  - kind: ServiceAccount
+    name: gke-scan
+    namespace: rail-system
+---
+# Source: railmon-gke/templates/gke-scan.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rail-gke-scan-workload-reader
+  namespace: gke-test
+  labels:
+    app.kubernetes.io/part-of: railmon
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rail-gke-scan-workload-reader
+subjects:
+  - kind: ServiceAccount
+    name: gke-scan
+    namespace: rail-system
+---
+# Source: railmon-gke/templates/gke-scan.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rail-gke-scan-namespace-reader
+  labels:
+    app.kubernetes.io/part-of: railmon
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["gke-test"]
+    verbs: ["get", "list", "watch"]
+---
+# Source: railmon-gke/templates/gke-scan.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rail-gke-scan-namespace-reader
+  labels:
+    app.kubernetes.io/part-of: railmon
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rail-gke-scan-namespace-reader
+subjects:
+  - kind: ServiceAccount
+    name: gke-scan
+    namespace: rail-system
+---
+# Source: railmon-gke/templates/gke-scan.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gke-scan
+  namespace: rail-system
+  labels:
+    app.kubernetes.io/name: gke-scan
+spec:
+  replicas: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gke-scan
+      annotations:
+        # A change to gke-scan's settings restarts it.
+        checksum/settings: 3b5d5c3712955042212316173ccf37be800f1e86b5e7b6e7f2f1d3c0a1b2c3d4
+    spec:
+      serviceAccountName: gke-scan
+      containers:
+        - name: gke-scan
+          image: "us-docker.pkg.dev/datrail/railmon/scan-sidecar:ci"
+          args: ["gke-scan"]
+          # Its settings (gke-scan-settings.yaml); a variable under env wins
+          # over one of the same name here.
+          envFrom:
+            - configMapRef:
+                name: gke-scan-settings
+          env:
+            - name: RAIL_CLUSTER_NAME
+              value: "gke-test"

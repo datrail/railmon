@@ -420,8 +420,11 @@ The cluster reader also needs `list` and `watch`, in each enrolled namespace,
 on `pods`, `services`, `persistentvolumeclaims` and
 `networkpolicies.networking.k8s.io`, and on the enrolled `namespaces` (cluster
 scope, by name); for `*`, on all of them cluster-wide. The chart grants these
-with RC-557. Until then the reader logs each refused read once, keeps trying
-each interval, and the intake's pod check reads the API as before.
+(RC-557): the same `rail-gke-scan-workload-reader` ClusterRole, bound in each
+enrolled namespace, and `rail-gke-scan-namespace-reader`, bound cluster-wide
+to the enrolled namespaces by name. The chart doesn't take `*`. Without them,
+the reader logs each refused read once, keeps trying each interval, and the
+intake's pod check reads the API as before.
 
 ## Tests
 
