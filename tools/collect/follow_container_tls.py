@@ -26,9 +26,19 @@ collector directly. It sits in the host PID namespace and, each round:
    turn, datrail/railmon#70); others, the host's and `docker exec`
    processes (the scanner's) included, are not, unless one exits before
    the collector reads its first record (see src/process_tree.rs);
-4. stops the collector (which flushes what it holds) and starts again when
-   the container is recreated or restarted, or when the agent's process is
-   replaced by one using a different TLS library file.
+4. when that TLS is built into the agent's executable, also holds the
+   container's own libssl and passes it as `--extra-binary-path` (DR-339):
+   the tools such an agent runs (curl, git, python through Claude Code's Bash
+   tool) use the system libssl, not the agent's built-in TLS, and AgentSight
+   attaches one file per probe. The library is looked up where the
+   container's loader looks (`LIBSSL_DIRS`), with `openat2` resolving every
+   link inside the container's root, so a link the agent planted can't name
+   a file outside it;
+5. stops the collector (which flushes what it holds) and starts again when
+   the container is recreated or restarted, when the agent's process is
+   replaced by one using a different TLS library file, or when the
+   container's libssl appears or is replaced (a tool installed or upgraded
+   while the agent runs).
 
 The paths are never re-walked from text the agent controls. A path read out
 of `maps` or `readlink(exe)` is resolved again by whoever opens it, and a
@@ -46,6 +56,8 @@ the Docker socket.
 from __future__ import annotations
 
 import argparse
+import ctypes
+import errno
 import os
 import signal
 import stat
@@ -69,6 +81,17 @@ STOP_WAIT = 8.0
 # is failing, not being restarted with the agent.
 FAST_EXIT_SECONDS = 15.0
 FAST_EXITS = 3
+# The libssl sonames a container's tools load (OpenSSL 3, then 1.1), and the
+# directories its loader searches, relative to the container's root: the
+# multiarch ones (Debian, Ubuntu), lib64 (Fedora, RHEL), plain (Alpine,
+# Arch), and /usr/local/lib for one built from source. A library elsewhere
+# (a Conda or venv-bundled one) is not found.
+LIBSSL_NAMES = ("libssl.so.3", "libssl.so.1.1")
+MULTIARCH = {"x86_64": "x86_64-linux-gnu", "aarch64": "aarch64-linux-gnu"}
+# openat2(2): the same number on x86-64 and arm64.
+SYS_OPENAT2 = 437
+RESOLVE_NO_MAGICLINKS = 0x02
+RESOLVE_IN_ROOT = 0x10
 
 
 def log(message: str) -> None:
@@ -156,6 +179,97 @@ def held_path(fd: int) -> str:
     file, which stays valid while the supervisor holds it, whatever becomes
     of the process the file was found in."""
     return f"{PROC}/{os.getpid()}/fd/{fd}"
+
+
+def libssl_dirs(machine: str | None = None) -> list[str]:
+    triplet = MULTIARCH.get(machine or os.uname().machine)
+    multiarch = [f"usr/lib/{triplet}", f"lib/{triplet}"] if triplet else []
+    return [*multiarch, "usr/lib64", "lib64", "usr/lib", "lib", "usr/local/lib"]
+
+
+class _OpenHow(ctypes.Structure):
+    _fields_ = [("flags", ctypes.c_uint64), ("mode", ctypes.c_uint64), ("resolve", ctypes.c_uint64)]
+
+
+_libc = None
+_openat2_problem: str | None = None
+
+
+def open_in_root(root_fd: int, path: str) -> int | None:
+    """A descriptor on the regular file `path` names inside the directory
+    `root_fd`, every link resolved as if that directory were `/` (an absolute
+    link or `..` can't leave it, and no /proc magic link is followed), or
+    None. Opened without blocking and close-on-exec, like `hold`. Raises
+    OSError when openat2 itself is unavailable (before Linux 5.6, or refused
+    by a seccomp profile), so the caller can say so once."""
+    global _libc
+    if _libc is None:
+        _libc = ctypes.CDLL(None, use_errno=True)
+    how = _OpenHow(os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC, 0,
+                   RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS)
+    fd = _libc.syscall(SYS_OPENAT2, ctypes.c_int(root_fd), path.encode(),
+                       ctypes.byref(how), ctypes.c_size_t(ctypes.sizeof(how)))
+    if fd < 0:
+        err = ctypes.get_errno()
+        if err in (errno.ENOSYS, errno.EPERM):
+            raise OSError(err, os.strerror(err))
+        return None
+    try:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            return fd
+    except OSError:
+        pass
+    os.close(fd)
+    return None
+
+
+def container_libssl(init_pid: int, proc: str = PROC,
+                     machine: str | None = None) -> list[tuple[int, str]]:
+    """(held descriptor, path inside the container) for each distinct libssl
+    file in the container's library directories, found through its init's
+    root. Empty when there is none, or openat2 is unavailable (said once)."""
+    global _openat2_problem
+    try:
+        root = os.open(f"{proc}/{init_pid}/root", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        return []
+    found: list[tuple[int, str]] = []
+    seen: set[tuple[int, int]] = set()
+    try:
+        for directory in libssl_dirs(machine):
+            for name in LIBSSL_NAMES:
+                try:
+                    fd = open_in_root(root, f"{directory}/{name}")
+                except OSError as exc:
+                    if _openat2_problem is None:
+                        _openat2_problem = str(exc)
+                        log(f"cannot look up the container's libssl safely (openat2: {exc}); "
+                            "tools that an agent with built-in TLS runs are not captured")
+                    for held, _ in found:
+                        os.close(held)
+                    return []
+                if fd is None:
+                    continue
+                identity = _fd_identity(fd)
+                if identity is None or identity in seen:
+                    os.close(fd)
+                    continue
+                seen.add(identity)
+                found.append((fd, f"/{directory}/{name}"))
+    finally:
+        os.close(root)
+    return found
+
+
+def libssl_identities(init_pid: int, proc: str = PROC) -> set[tuple[int, int]]:
+    """The (device, inode) of each libssl `container_libssl` would hold now."""
+    ids = set()
+    for fd, _ in container_libssl(init_pid, proc):
+        identity = _fd_identity(fd)
+        os.close(fd)
+        if identity:
+            ids.add(identity)
+    return ids
 
 
 def children(pid: int, proc: str = PROC) -> list[int]:
@@ -267,8 +381,8 @@ def main() -> int:
                         help="arguments passed to the collector, e.g. --mode http --webhook URL")
     args = parser.parse_args()
     passthrough = [a for a in args.collector_args if a != "--"]
-    for flag in ("--pid", "--uid", "--comm", "--binary-path", "--session", "--process-tree",
-                 "--target-manifest"):
+    for flag in ("--pid", "--uid", "--comm", "--binary-path", "--extra-binary-path", "--session",
+                 "--process-tree", "--target-manifest"):
         if any(a == flag or a.startswith(flag + "=") for a in passthrough):
             log(f"{flag} chooses the processes itself; unset RAIL_COLLECT_CONTAINER to use it")
             return 2
@@ -341,12 +455,28 @@ def main() -> int:
             continue
         identity = _fd_identity(held)
         path = held_path(held)
+        # DR-339: an agent whose TLS is built into its executable runs its
+        # tools over the container's libssl, a file of its own to attach.
+        builtin = found_path == f"{PROC}/{pid}/exe"
+        extras = []
+        for fd, name in container_libssl(init) if builtin else []:
+            if _fd_identity(fd) == identity:
+                os.close(fd)
+            else:
+                extras.append((fd, name))
+        extra_ids = {i for fd, _ in extras if (i := _fd_identity(fd))}
+        extra_args = [a for fd, _ in extras for a in ("--extra-binary-path", held_path(fd))]
         log(f"attaching to {args.container}: pid {pid} ({comm_of(pid)}) {how}; "
-            f"--binary-path {path} (held from {found_path}) --process-tree {init}")
+            f"--binary-path {path} (held from {found_path}) --process-tree {init}"
+            + "".join(f"; its tools' {name} as --extra-binary-path {held_path(fd)}"
+                      for fd, name in extras))
+        if builtin and not extras:
+            log(f"container {args.container} has no libssl in its library directories; "
+                "only the agent's own TLS is captured until one appears")
         started = time.monotonic()
         agent_gone = False
         child = subprocess.Popen([args.collector, *passthrough, "--binary-path", path,
-                                  "--process-tree", str(init)])
+                                  *extra_args, "--process-tree", str(init)])
         reason = None
         while not stopping and reason is None:
             time.sleep(POLL_SECONDS)
@@ -375,9 +505,13 @@ def main() -> int:
                     reason = f"pid {pid} was replaced by one using another TLS library"
                 else:
                     pid = replaced[0]
+            if reason is None and builtin and libssl_identities(init) != extra_ids:
+                reason = f"container {args.container}'s libssl appeared or was replaced"
         code = stop(child)
         child = None
         os.close(held)
+        for fd, _ in extras:
+            os.close(fd)
         if stopping:
             return code
         if (reason.startswith("collector exited") and not agent_gone

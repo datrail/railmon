@@ -94,6 +94,16 @@ struct Args {
     #[arg(long)]
     binary_path: Option<String>,
 
+    /// Another file to attach beside `--binary-path`, each in a probe of its
+    /// own with the same filters, their records read as one stream (DR-339).
+    /// AgentSight takes one `--binary-path` per probe, and an agent with TLS
+    /// built in (Claude Code, Codex, Node) runs its tools (curl, git,
+    /// python) over the system libssl, which that probe never attaches.
+    /// Repeatable. The capture stops, as it does with one probe, when any of
+    /// them stops.
+    #[arg(long, value_name = "PATH", conflicts_with = "target_manifest")]
+    extra_binary_path: Vec<String>,
+
     #[arg(long)]
     pid: Option<i32>,
     #[arg(long)]
@@ -489,7 +499,9 @@ async fn main() -> Result<()> {
     };
 
     log::info!("session {session_id}, agentsight at {}", agentsight);
-    let (mut stream, stream_status) = pipeline::event_stream(&agentsight, &filters).await?;
+    let (mut stream, mut probe_statuses) =
+        start_probes(&agentsight, &filters, &args.extra_binary_path).await?;
+    let mut ended_probe: Option<usize> = None;
 
     let mut pairer = Pairer::new();
     let pending_timeout = pending_timeout(&args);
@@ -516,10 +528,20 @@ async fn main() -> Result<()> {
             // keeping the flush a lower priority than not losing data.
             biased;
 
-            maybe_event = stream.next() => {
-                let Some(event) = maybe_event else {
-                    stream_ended = true;
-                    break;
+            maybe_item = stream.next() => {
+                let event = match maybe_item {
+                    Some(ProbeItem::Event(event)) => event,
+                    // One probe's output ended: the capture ends with it, as
+                    // it did with one probe, and its status says why.
+                    Some(ProbeItem::Ended(index)) => {
+                        ended_probe = Some(index);
+                        stream_ended = true;
+                        break;
+                    }
+                    None => {
+                        stream_ended = true;
+                        break;
+                    }
                 };
 
                 let emitted = match args.mode {
@@ -599,6 +621,15 @@ async fn main() -> Result<()> {
     // CAP_BPF and a matching kernel. Exiting 0 after it fails makes Docker,
     // systemd and k8s all read the collector as healthy, so nothing restarts
     // and nothing alerts. Report the probe's own status instead.
+    // Only the probe whose output ended has a status to report; the others'
+    // were stopped by the drop above.
+    let stream_status = match ended_probe {
+        Some(index) => probe_statuses.swap_remove(index),
+        None => {
+            let (_tx, rx) = tokio::sync::oneshot::channel();
+            rx
+        }
+    };
     match stream_status.await {
         Ok(Some(status)) if !status.success() => {
             anyhow::bail!("probe exited with {status}")
@@ -613,6 +644,50 @@ async fn main() -> Result<()> {
         // output ended, which is what a shutdown signal does. Not a failure.
         _ => Ok(()),
     }
+}
+
+/// One record from the single-target capture's probes, or the end of one
+/// probe's output (its index in the probe list).
+enum ProbeItem {
+    Event(agentsight_capture::Event),
+    Ended(usize),
+}
+
+/// Starts one probe for `--binary-path` (or none: the probe's own default
+/// libraries) and one more for each `--extra-binary-path`, all with the same
+/// filters, and reads their records as one stream (DR-339). Each probe's
+/// records are paired on their own (pid, tid), and two probes attach to
+/// different files, so a record is never seen twice. Every probe's exit
+/// status is returned in probe order.
+async fn start_probes(
+    agentsight: &str,
+    filters: &CaptureFilters,
+    extra_binary_paths: &[String],
+) -> Result<(
+    Pin<Box<dyn Stream<Item = ProbeItem> + Send>>,
+    Vec<pipeline::ProbeStatus>,
+)> {
+    let mut probe_filters = vec![filters.clone()];
+    probe_filters.extend(extra_binary_paths.iter().map(|path| CaptureFilters {
+        binary_path: Some(path.clone()),
+        ..filters.clone()
+    }));
+    let mut streams = Vec::with_capacity(probe_filters.len());
+    let mut statuses = Vec::with_capacity(probe_filters.len());
+    for (index, probe) in probe_filters.iter().enumerate() {
+        // An error here drops the probes already started, which stops them.
+        let (stream, status) = pipeline::event_stream(agentsight, probe).await?;
+        streams.push(
+            stream
+                .map(ProbeItem::Event)
+                .chain(futures::stream::once(
+                    async move { ProbeItem::Ended(index) },
+                ))
+                .boxed(),
+        );
+        statuses.push(status);
+    }
+    Ok((Box::pin(futures::stream::select_all(streams)), statuses))
 }
 
 struct TargetRuntime {
