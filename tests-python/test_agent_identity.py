@@ -2180,6 +2180,100 @@ class EphemeralFileAccessTest(unittest.TestCase):
         self.assertIsNone(self.template("/scratch/agent/tmpk3j_9xq2"))
 
 
+class CodexSyncFileAccessTest(unittest.TestCase):
+    """Codex CLI's plugin sync folders fold into one <folder>-*/** each (DR-336)."""
+
+    event = staticmethod(FileAccessTest.event)
+    entry = FileAccessTest.entry
+    CLONE = "/home/node/.codex/.tmp/plugins-clone-QqsUfy"
+    STAGING = "/home/node/.codex/.tmp/.staging/marketplace-linux-Ag33ng"
+
+    def summary(self, *lines):
+        return scanner.summarize_file_access([FileAccessTest.START, *lines])
+
+    def write(self, path, **fields):
+        return self.event(path=path, read=False, write=True, **fields)
+
+    def start(self, clone, staging, plugins=560):
+        # What Codex 0.172 wrote on a first start in railbench#13 (run
+        # 46729941177) and locally: the clone's checkout and git files, the
+        # staging fetch, and its own state beside them.
+        return [
+            *(self.write(f"{clone}/plugins/p{i % 40}/skills/s{i}/SKILL.md") for i in range(plugins)),
+            self.write(f"{clone}/.git/config"), self.write(f"{clone}/.git/config.lock"),
+            self.write(f"{clone}/.git/objects/pack/tmp_pack_Xy12Ab"),
+            self.write(f"{staging}/checkout/HEAD"), self.write(f"{staging}/checkout/packed-refs"),
+            self.write("/home/node/.codex/installation_id"),
+            self.event(path="/home/node/.codex/.tmp/plugins/.agents/plugins/marketplace.json"),
+        ]
+
+    def test_the_real_folders_fold_and_near_misses_do_not(self):
+        for path, expected in (
+            (f"{self.CLONE}/plugins/canva/README.md", "/home/node/.codex/.tmp/plugins-clone-*/**"),
+            (f"{self.CLONE}/.git/taTcxh8", "/home/node/.codex/.tmp/plugins-clone-*/**"),
+            ("/root/.codex/.tmp/plugins-clone-a1b2c3d4e5f6/x", "/root/.codex/.tmp/plugins-clone-*/**"),
+            (f"{self.STAGING}/checkout/HEAD", "/home/node/.codex/.tmp/.staging/marketplace-linux-*/**"),
+            ("/root/.codex/.tmp/.staging/marketplace-macos-1fYwyh/.lock",
+             "/root/.codex/.tmp/.staging/marketplace-macos-*/**"),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(scanner.codex_sync_template(path), expected)
+        for path in (
+            # The folder the clone is renamed to, and Codex's other state.
+            "/home/node/.codex/.tmp/plugins/README.md", "/home/node/.codex/.tmp/plugins.sha",
+            "/home/node/.codex/.tmp/.staging.lock", "/home/node/.codex/installation_id",
+            # A file named like the folder, not below it.
+            self.CLONE, f"{self.CLONE}/",
+            # Only in a home's .codex: not another folder, depth or user's tree.
+            "/work/.codex/.tmp/plugins-clone-QqsUfy/x", "/home/a/b/.codex/.tmp/plugins-clone-QqsUfy/x",
+            "/home/node/codex/.tmp/plugins-clone-QqsUfy/x", "/home/node/.codex/tmp/plugins-clone-QqsUfy/x",
+            # A random part of 6 to 12 letters and digits, nothing else.
+            "/home/node/.codex/.tmp/plugins-clone-Qq5/x", "/home/node/.codex/.tmp/plugins-clone-Qq_sUf/x",
+            "/home/node/.codex/.tmp/plugins-clone-QqsUfyQqsUfy1/x",
+            "/home/node/.codex/.tmp/.staging/marketplace-QqsUfy/x",
+            # No empty, `.` or `..` part.
+            f"{self.CLONE}/../../../../etc/cron.d/x", f"{self.CLONE}//x", f"{self.CLONE}/./x",
+        ):
+            with self.subTest(path=path):
+                self.assertIsNone(scanner.codex_sync_template(path))
+
+    def test_a_first_start_fits_and_two_starts_agree(self):
+        first = self.summary(*self.start(self.CLONE, self.STAGING))
+        second = self.summary(*self.start("/home/node/.codex/.tmp/plugins-clone-Zz9Yy8",
+                                          "/home/node/.codex/.tmp/.staging/marketplace-linux-1fYwyh"))
+        expected = [
+            self.entry("/home/node/.codex/.tmp/.staging/marketplace-linux-*/**", read=False, write=True),
+            self.entry("/home/node/.codex/.tmp/plugins-clone-*/**", read=False, write=True),
+            self.entry("/home/node/.codex/.tmp/plugins/.agents/plugins/marketplace.json"),
+            self.entry("/home/node/.codex/installation_id", read=False, write=True),
+        ]
+        self.assertEqual(first["files"], expected)
+        self.assertEqual(second["files"], expected)
+        self.assertEqual((first["unlisted"], first["unlisted_write_exec"]), (0, 0))
+        self.assertTrue(first["sync_folded"])
+        self.assertFalse(first["dir_folded"])
+        self.assertEqual(first["collapsed"], 560 + 3 + 2)
+
+    def test_the_agents_own_write_beside_it_stays_by_name(self):
+        result = self.summary(*self.start(self.CLONE, self.STAGING),
+                              self.write("/home/node/.codex/.tmp/exfil.tar"),
+                              self.write("/home/node/work/out.json"))
+        paths = [entry["path"] for entry in result["files"]]
+        self.assertIn("/home/node/.codex/.tmp/exfil.tar", paths)
+        self.assertIn("/home/node/work/out.json", paths)
+
+    def test_flags_are_unioned_and_layer_stays_apart(self):
+        result = self.summary(self.write(f"{self.CLONE}/a"), self.event(path=f"{self.CLONE}/b", exec=True),
+                              self.write(f"{self.CLONE}/a", layer=True))
+        self.assertEqual(result["files"], [
+            self.entry("/home/node/.codex/.tmp/plugins-clone-*/**", read=True, write=True, exec=True),
+            self.entry("/home/node/.codex/.tmp/plugins-clone-*/**", read=False, write=True, layer=True),
+        ])
+
+    def test_no_codex_folder_means_no_flag(self):
+        self.assertFalse(self.summary(self.write("/tmp/tmpk3j_9xq2"))["sync_folded"])
+
+
 class BytecodeCacheFileAccessTest(unittest.TestCase):
     """Python's bytecode-cache temp writes fold into <dir>/__pycache__/*.pyc (DR-201)."""
 

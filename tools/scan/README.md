@@ -825,6 +825,26 @@ prefix with no `__pycache__` directory; those are not folded and still drift. Th
 baseline locked under pack 9 as `CONTRACT_MISMATCH` until a pack-10 ASP is
 locked.
 
+Codex CLI's plugin sync folders fold as a whole. With its `plugins` feature
+on (its default), Codex's first start git-clones its curated plugin
+marketplace, about 500 files, into `~/.codex/.tmp/plugins-clone-<random>/` and
+renames that folder to `~/.codex/.tmp/plugins/`; every start also fetches into
+`~/.codex/.tmp/.staging/marketplace-<os>-<random>/`. Listed by path, the clone
+alone passed the 512-entry cap (PARTIAL, `SIZE_CAP_EXCEEDED`) and both were new
+written paths each start. So every file below such a folder is listed once
+per folder kind, as `~/.codex/.tmp/plugins-clone-*/**` or
+`~/.codex/.tmp/.staging/marketplace-<os>-*/**`, with the flags unioned and
+counted in `collapsed`, and the note says so. Only in a home's `.codex`
+(`/root/.codex` or `/home/<user>/.codex`, Codex's default `$CODEX_HOME`; a
+`$CODEX_HOME` elsewhere keeps its paths), and only for a random part of 6 to
+12 letters and digits. Files read later from `~/.codex/.tmp/plugins/` keep
+their paths, which don't change between starts. The price: whatever is
+written below one of these folders, under any name, is one entry with the
+sync's own files, so once its `<folder>-*/**` is in the baseline, a file the
+agent hides there is aligned. A first exec there is still drift. This fold is
+new in rule pack 20 (DR-336): RailDash shows a baseline locked under pack 19
+as `CONTRACT_MISMATCH` until a pack-20 ASP is locked.
+
 A `docker exec` into the agent (yours, not the scan's: since rule pack 16 a
 docker-mode scan runs nothing there) puts the files it opens in the list
 too, since it runs in the agent's PID namespace.
