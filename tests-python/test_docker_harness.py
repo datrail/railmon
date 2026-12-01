@@ -85,6 +85,8 @@ class ClaudeCodeContainer(base.FakeContainer):
 class DockerScanReadsTheHarness(unittest.TestCase):
 
     def setUp(self) -> None:
+        scanner._HARNESS_SEEN.clear()
+        self.addCleanup(scanner._HARNESS_SEEN.clear)
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
         self.fake = ClaudeCodeContainer(self.tmp)
@@ -171,6 +173,26 @@ class DockerScanReadsTheHarness(unittest.TestCase):
     def test_an_environment_marker_alone_still_picks_its_process(self):
         self.fake.process(base.PID, "/bin/sh /opt/agent/agent.sh", {"CLAUDE_CONFIG_DIR": "/home/node/.claude"})
         self.assertEqual(scanner.collect_docker_context("my-agent")["harness_subject"]["pid"], base.PID)
+
+    def test_a_short_lived_harness_is_read_as_last_seen(self):
+        self.fake.process(base.PID + 7, "claude -p task", AGENT_ENV)
+        first = self.bundle()["attributes"]
+        # The task's process has exited, and its pid now names another
+        # container's process: the next scan still reads the harness, through
+        # the container's own root.
+        self.fake.process(base.PID + 7, "claude -p task", AGENT_ENV, container="d" * 64)
+        subject = scanner.collect_docker_context("my-agent")["harness_subject"]
+        self.assertEqual(subject["root"], str(self.fake.proc / str(base.PID) / "root"))
+        second = self.bundle()["attributes"]
+        for field in ("mcp_servers_declared", "inference_endpoint", "declared_destinations"):
+            self.assertEqual(json.dumps(first[field], sort_keys=True), json.dumps(second[field], sort_keys=True))
+
+    def test_another_container_starts_afresh(self):
+        self.fake.process(base.PID + 7, "claude -p", AGENT_ENV)
+        self.assertIsNotNone(scanner.collect_docker_context("my-agent")["harness_subject"])
+        self.inspect["Id"] = "e" * 64
+        (self.fake.proc / str(base.PID) / "cgroup").write_text(f"0::/system.slice/docker-{'e' * 64}.scope\n")
+        self.assertIsNone(scanner.collect_docker_context("my-agent")["harness_subject"])
 
     def test_a_failure_to_read_the_processes_never_fails_the_scan(self):
         self.fake.process(base.PID + 7, "claude -p", AGENT_ENV)

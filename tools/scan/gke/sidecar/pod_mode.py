@@ -3,8 +3,10 @@
 Everything specific to running in a pod lives here: reading the downward
 API, naming the workload so the agent keeps one key across restarts, and the
 pod-mode values of the deployment, owner and agent_instance attributes.
-scan_agent_environment.py and evidence_bundle.py call into this module only
-when the scan's mode is "pod", so self and docker scans never load it.
+scan_agent_environment.py and evidence_bundle.py call into this module
+when the scan's mode is "pod", and a docker scan uses its harness_attributes
+alone, for the two harness fields it reads (DR-324); self scans never load
+it.
 
 The sidecar learns which pod it is in from the downward API: environment
 variables the manifest maps from the pod's fields, and a volume holding the

@@ -760,19 +760,41 @@ def subject_path_checker(context: dict[str, Any]) -> Callable[[str], bool] | Non
 DOCKER_HARNESS_FIELDS = ("mcp_servers_declared", "inference_endpoint")
 
 
+# The harness process last seen in each container (DR-324): its command line,
+# environment and working directory, by container id. A harness that runs as
+# short-lived processes (Claude Code in print mode, OpenClaw's `agent exec`)
+# is running at some scans and not at others; reading only what runs at the
+# moment would make the declared fields come and go on an unchanged agent,
+# which a locked baseline reads as drift. A recreated container has a new
+# id, so it is looked for afresh.
+_HARNESS_SEEN: dict[str, dict[str, Any]] = {}
+_HARNESS_SEEN_MAX = 64
+
+
 def docker_harness_subject(container_id: str | None, root: str | None) -> dict[str, Any] | None:
-    """The container's process whose harness the scan reads (DR-324), or
-    None: none when the container's root can't be read (container_root says
-    why), or no profile matches any of its processes. A failure to read
-    leaves the bundle as a docker scan had it, never fails the scan."""
+    """What the scan reads the container's harness as (DR-324), or None:
+    none when the container's root can't be read (container_root says why),
+    or no profile has matched any of its processes yet. The process is the
+    one harness_sources.harness_subject picks now, else the one it picked at
+    an earlier scan of the same container. Its files are always read through
+    `root`, the container's main process's root that container_root checked
+    this scan, never through the chosen process's own pid, which may have
+    exited and been reused since. A failure to read leaves the bundle as a
+    docker scan had it, never fails the scan."""
     if not root or not container_id:
         return None
     try:
         processes = _agent_process().container_processes(container_id)
-        return _pod_mode()._harness_sources().harness_subject(processes)
+        chosen = _pod_mode()._harness_sources().harness_subject(processes)
     except Exception as exc:  # the scan goes on without the harness's fields
         print(f"agent-environment-scanner: the agent's harness was not read: {exc}", file=sys.stderr)
-        return None
+        chosen = None
+    if chosen is not None:
+        if container_id not in _HARNESS_SEEN and len(_HARNESS_SEEN) >= _HARNESS_SEEN_MAX:
+            _HARNESS_SEEN.pop(next(iter(_HARNESS_SEEN)))
+        _HARNESS_SEEN[container_id] = {key: chosen.get(key) for key in ("pid", "cmdline", "env", "cwd")}
+    seen = _HARNESS_SEEN.get(container_id)
+    return {**seen, "root": root} if seen else None
 
 
 def mode_attributes(

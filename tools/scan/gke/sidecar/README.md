@@ -2,7 +2,9 @@
 
 `railmon scan --mode pod` runs the scanner as a sidecar in a Kubernetes pod
 (RC-504). The code is [`pod_mode.py`](pod_mode.py); `scan_agent_environment.py`
-and `evidence_bundle.py` call into it only in pod mode. The sidecar
+and `evidence_bundle.py` call into it in pod mode; a docker-mode scan uses
+only its `harness_attributes`, for `mcp_servers_declared` and
+`inference_endpoint` (DR-324, `tools/scan/README.md`). The sidecar
 learns which pod it is in from the downward API, which the kubelet writes; the
 agent process can't write these values. (The labels file follows the pod's
 labels, so something allowed to patch the pod could change them; the pod's

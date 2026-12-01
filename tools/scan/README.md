@@ -1409,7 +1409,10 @@ pack-20 baseline of an agent a profile matches is `CONTRACT_MISMATCH` until
 a pack-21 ASP is locked. The process read is the container's lowest-numbered
 one whose command line names a harness, else the lowest whose environment
 carries a profile's marker: a container's main process is often a shell
-script that starts the agent. Its servers are merged into the ones the scan
+script that starts the agent. A harness that runs only as short-lived
+processes is read as it was last seen in the same container, so the fields
+don't come and go between scans of an unchanged agent; its files are always
+read through the container's main process's root. Its servers are merged into the ones the scan
 already found (the harness's own config wins on a name); the model endpoint
 is the profile's only where the container's environment names none; and
 `declared_destinations` is recomputed from them. The other harness fields stay
