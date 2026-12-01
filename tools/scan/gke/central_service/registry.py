@@ -604,6 +604,12 @@ def _dict_or_empty(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _image_result(report: "ImageReport") -> str:
+    """ok, or the reason the config or the layers weren't read."""
+    error = report.config_error or report.layers_error
+    return error.reason if error is not None else "ok"
+
+
 @dataclass
 class SourceReport:
     """An image's source files, read for `summarize`: what it returned (the
@@ -817,6 +823,9 @@ class RegistryReader:
         self._lock = threading.Lock()
         self.hits = 0
         self.misses = 0
+        # (kind, result, cache) -> reads, for gke-scan's metrics (RC-556):
+        # kind image or sources, result ok or the reason, cache hit or miss.
+        self.reads: dict[tuple[str, str, str], int] = {}
 
     # ── HTTP ──
 
@@ -1093,6 +1102,7 @@ class RegistryReader:
                 if cached is not None:
                     self._cache.move_to_end(key)
                     self.hits += 1
+                    self._count_read("image", _image_result(cached), "hit")
                     return cached
                 pending = self._reading.get(key)
                 if pending is None:
@@ -1138,12 +1148,23 @@ class RegistryReader:
                     share = self.cache_bytes // CACHE_HOST_SHARE
                     victim = next((k for k in self._cache if k != key and self._host_bytes.get(k[0], 0) > share), None)
                     self._evict(victim if victim is not None else next(iter(self._cache)))
+                self._count_read("image", _image_result(report), "miss")
             return report
         finally:
             with self._lock:
                 self._reading.pop(key).set()
 
     # ── an MCP server's source files (RC-554) ──
+
+    def _count_read(self, kind: str, result: str, cache: str) -> None:
+        """Called with the lock held."""
+        key = (kind, result, cache)
+        self.reads[key] = self.reads.get(key, 0) + 1
+
+    def read_counts(self) -> dict[tuple[str, str, str], int]:
+        """The reads so far, by kind, result and cache (RC-556's metrics)."""
+        with self._lock:
+            return dict(self.reads)
 
     def read_sources(self, ref: ImageRef, summarize: Callable[[dict[str, str], str], Any],
                      os: str = "linux", arch: str = "amd64") -> "SourceReport":
@@ -1161,6 +1182,7 @@ class RegistryReader:
                 if cached is not None and self.clock() < self._sources_retry.get(key, float("inf")):
                     self._sources.move_to_end(key)
                     self.hits += 1
+                    self._count_read("sources", cached.error.reason if cached.error else "ok", "hit")
                     return cached
                 pending = self._reading.get(reading_key)
                 if pending is None:
@@ -1207,6 +1229,7 @@ class RegistryReader:
                 while len(self._sources) > SOURCE_CACHE_IMAGES:
                     old, _ = self._sources.popitem(last=False)
                     self._sources_retry.pop(old, None)
+                self._count_read("sources", report.error.reason if report.error else "ok", "miss")
             return report
         finally:
             with self._lock:

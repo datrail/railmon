@@ -13,6 +13,10 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+### Added
+
+- gke-scan's delivery, logs, metrics and health (RC-556). `central_service/delivery.py` resends a workload's unchanged content (by its content hash, without `bundle_id` and `collected_at`) as the bytes Rail Center accepted before, so it answers duplicate, kept in `--state-dir` (the chart's emptyDir at `/var/lib/gke-scan`, at most 768 MiB) across restarts; retries 429, 5xx and no answer with the sidecar reporter's backoff (5 s doubling to 5 minutes, honoring `Retry-After`), one bundle waiting per workload and a newer build replacing it; retries 401 and 403 once an interval; drops the kept bytes after a 409 so the next post has a fresh `bundle_id`; and doesn't post content Rail Center refused (413, 422, a redirect) again for an interval. A workload with no labeled pod left has its waiting retry and kept bytes dropped. `central_service/telemetry.py` writes every stderr line as one JSON event (`list`, `watch`, `build`, `delivery`, ...), with URLs through `redact_url`, other text through `redact_text` and bearer tokens never written, and serves `/metrics` (workloads covered, pods without the sidecar, workloads waiting for a report, builds and deliveries by outcome, last accepted time, watch restarts, registry reads by result and cache hit), `/healthz` (the main loop ran in the last 2 minutes) and `/readyz` (every kind listed) on `--metrics-listen` (0.0.0.0:9090). SIGTERM gives posts in flight 8 seconds and exits within 10. The chart mounts the state emptyDir, probes `/readyz` and `/healthz` in place of the TCP check, opens the metrics port to `networkPolicy.metricsFrom` (`gmp-system` by default) and gives gke-scan 30 seconds to stop; CI checks each. No bundle changes.
+
 ## [v0.1.0-m21] - 2026-12-01
 
 **Rule pack 19** (was 18 since v0.1.0-m20). A baseline locked on pack 18 reads `CONTRACT_MISMATCH` until it is re-locked.

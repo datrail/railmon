@@ -9,7 +9,8 @@
 * **What is sent** is the build's decision (bundle.py): a new workload whose
   pods have the sidecar is held until its first report, and one with sidecar
   pods and no current report is not sent. A workload with no labeled pod
-  left is forgotten, so nothing is sent for it again.
+  left is forgotten, here and by the delivery (`forget`: its waiting retry
+  and kept bytes), so nothing is sent for it again.
 * **Stale copy.** A workload isn't built while the reader's copy of its
   namespace is older than two intervals (or not listed yet): its bundle
   would describe pods that may be gone. It stays due, and is built once the
@@ -52,9 +53,12 @@ class Scheduler:
                  expire: Callable[[], Any] | None = None, debounce: float = DEBOUNCE_SECONDS,
                  max_deliveries: int = MAX_DELIVERIES, clock: Callable[[], float] = time.time,
                  submit: Callable[[Callable[[], None]], Any] | None = None,
-                 log: Callable[[str], None] = log):
+                 log: Callable[[str], None] = log, events: Callable[..., None] | None = None,
+                 forget: Callable[[str], Any] | None = None):
         self.build = build
         self.deliver = deliver
+        # RC-556: a gone workload's waiting retry and kept bytes go too (Delivery.forget).
+        self.forget = forget or (lambda workload: None)
         self.copy_age = copy_age
         self.interval = interval
         self.expire = expire or (lambda: None)
@@ -62,6 +66,9 @@ class Scheduler:
         self.max_deliveries = max_deliveries
         self.clock = clock
         self.log = log
+        # RC-556: each build as a structured `build` event (telemetry.py) in
+        # place of its text line, when given; the delivery logs its own.
+        self.events = events
         # A thread per build: at most max_deliveries run at once (_running).
         self._submit = submit or (lambda job: threading.Thread(target=job, name="gke-scan-build", daemon=True).start())
         self._lock = threading.Lock()
@@ -132,6 +139,16 @@ class Scheduler:
         try:
             outcome = self.build(workload)
             self._count(outcome.action)
+            if outcome.action == "gone":
+                with self._lock:
+                    self._last.pop(workload, None)
+                self.forget(workload)
+            if self.events is not None:
+                self.events("build", workload=workload, action=outcome.action, detail=outcome.detail,
+                            pods=outcome.pods, no_sidecar=outcome.no_sidecar, statuses=dict(outcome.statuses))
+                if outcome.action == "send":
+                    self.deliver(workload, outcome.data)
+                return
             line = (f"{workload}: {outcome.action} ({outcome.detail}); {outcome.pods} pod(s), "
                     f"{outcome.no_sidecar} without the sidecar")
             if outcome.statuses:
@@ -139,13 +156,13 @@ class Scheduler:
             if outcome.action == "send":
                 answer = self.deliver(workload, outcome.data)
                 line += f"; rail center answered {getattr(answer, 'status', answer)}"
-            elif outcome.action == "gone":
-                with self._lock:
-                    self._last.pop(workload, None)
             self.log(line)
         except Exception as exc:  # noqa: BLE001 - one workload's failure never stops the others
             self._count("error")
-            self.log(f"{workload}: the build failed: {exc.__class__.__name__}: {exc}")
+            if self.events is not None:
+                self.events("build", workload=workload, action="error", detail=f"{exc.__class__.__name__}: {exc}")
+            else:
+                self.log(f"{workload}: the build failed: {exc.__class__.__name__}: {exc}")
         finally:
             with self._lock:
                 self._running.discard(workload)

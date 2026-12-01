@@ -8,8 +8,9 @@ workload, which it sends to Rail Center. It is the only writer for a
 workload's key. The sidecar is in [`../sidecar/`](../sidecar/README.md).
 
 One process runs the sidecar intake (RC-515), the cluster reader (RC-550),
-the field collectors (RC-551 to RC-554), and the bundle builder and scheduler
-(RC-555). Delivery's dedupe and retries, logs, metrics and health are RC-556.
+the field collectors (RC-551 to RC-554), the bundle builder and scheduler
+(RC-555), and the delivery to Rail Center with its logs, metrics and health
+(RC-556).
 
 | File | What it does |
 |---|---|
@@ -17,6 +18,8 @@ the field collectors (RC-551 to RC-554), and the bundle builder and scheduler
 | [`reports.py`](reports.py) | Each pod's latest checked sidecar report, current for two sidecar intervals |
 | [`bundle.py`](bundle.py) | `build_cluster_bundle`: which pod's view, what is sent, and the merge into one verified v1 bundle |
 | [`scheduler.py`](scheduler.py) | When each workload is built and sent: 10 seconds after its last change, and every interval |
+| [`delivery.py`](delivery.py) | Each bundle to Rail Center: unchanged content resent byte for byte as a duplicate, retries with backoff, what each answer means |
+| [`telemetry.py`](telemetry.py) | One JSON log line per event; `/metrics`, `/healthz` and `/readyz` |
 | [`registry.py`](registry.py) | An image's manifest, config and layers, read by digest from its registry |
 | [`image_fields.py`](image_fields.py) | `user`, `framework_identity`, `credential_provenance` and `in_layer_deleted_secrets`, from the pod spec and the image |
 | [`intake.py`](intake.py) | The intake's HTTPS server and its checks |
@@ -134,8 +137,9 @@ Kubernetes API otherwise: a pod created since the last watch event, a
 namespace not listed yet, or one whose pods gke-scan may not list. The owners
 up the chain are still read from the API on each post.
 
-Each post is one log line on stderr: the pod, the outcome and the status.
-The token is never logged.
+Each post is one JSON log line on stderr (an `intake` event,
+[below](#delivery-logs-metrics-and-health-rc-556)): the pod, the outcome and
+the status. The token is never logged.
 
 ## Cluster reader (RC-550)
 
@@ -433,13 +437,75 @@ had yet is kept until the pod shows up, or until it is two sidecar
 intervals old. The intake reads such a pod from the API, for example when
 the watch is running behind.
 
-Each build is one log line: the workload, what was decided and why, its pods
-and those without the sidecar, the count of each status, and Rail Center's
-answer. gke-scan posts the bundle to `/v1/agents/register` with its own
-credential (`RAIL_AUTH_MODE=gcp`: its Google identity through Workload
-Identity), no `agent_key`, never following a redirect; Rail Center files it
-under its `host_id` and `sandbox_name`. Dedupe, retries and backoff are
-RC-556's.
+Each build is one `build` event: the workload, what was decided and why, its
+pods and those without the sidecar, and the count of each status. gke-scan
+posts the bundle to `/v1/agents/register` with its own credential
+(`RAIL_AUTH_MODE=gcp`: its Google identity through Workload Identity), no
+`agent_key`, never following a redirect; Rail Center files it under its
+`host_id` and `sandbox_name`. What happens to it then is the delivery's
+([below](#delivery-logs-metrics-and-health-rc-556)).
+
+## Delivery, logs, metrics and health (RC-556)
+
+[`delivery.py`](delivery.py) posts each bundle the scheduler builds, and
+decides what each answer from Rail Center means:
+
+| Rail Center answers | gke-scan |
+|---|---|
+| 2xx | Keeps the bytes and their content hash (without `bundle_id` and `collected_at`) |
+| 429, 5xx, no answer | Retries 5 seconds after the first failure, doubling with ±20% jitter up to 5 minutes, never sooner than a `Retry-After` (read up to an hour): the sidecar reporter's backoff. One bundle per workload waits; a newer build replaces it and goes at its time |
+| 401, 403 | gke-scan's credential was refused: tried again once an interval, not on every build. The latest bundle waits for then |
+| 409 | The `bundle_id` was used before: drops the kept bytes, so the next post is the fresh bundle with its own `bundle_id`; at once, when the kept bytes were what got the 409 |
+| 413, 422, a redirect, another 4xx | Final for that content: the same content isn't posted again for an interval, and a change to it goes at once |
+
+When a build's content hash matches the last one accepted, the bytes
+accepted then are posted again, byte for byte, so Rail Center answers
+duplicate and the agent's last-seen time moves on: that's what the interval's
+resend is for. The bytes and hash are kept in `--state-dir` (the chart's
+emptyDir at `/var/lib/gke-scan`), one pair of files per workload, checked
+against each other when read back, so a restarted gke-scan still sends a
+duplicate. They take at most 768 MiB there, under the chart's 1Gi emptyDir,
+which the kubelet would evict gke-scan for passing. Past that, or without a
+writable state dir, a workload's bundle is kept in memory only. Retries run
+on their own thread, so a backoff never holds up a build. A workload with no
+labeled pod left (`gone`) is forgotten by the delivery too: its waiting
+retry is dropped, its kept files leave the state dir, and a post in flight
+then is neither kept nor retried.
+
+[`telemetry.py`](telemetry.py) writes every line gke-scan logs as one JSON
+object on stderr, `{"time", "component": "gke-scan", "event", ...}`, and
+serves `/metrics`, `/healthz` and `/readyz` on `--metrics-listen`:
+
+| Event | Fields |
+|---|---|
+| `list`, `watch`, `stream_error` | the cluster reader's lists, watch restarts and failures: `stream`, `kept`, `changed`, `restarts`, `detail` |
+| `build` | `workload`, `action` (send, hold, skip, gone, invalid), `detail`, `pods`, `no_sidecar`, `statuses` (how many ANSWERED, PARTIAL, BLIND, ...) |
+| `delivery` | `workload`, `outcome` (accepted, duplicate, retrying, held, dropped, refused, waiting), `status`, `duplicate`, `retry_in` |
+| `intake`, `reader`, `scheduler`, `start`, `stop` | `message` |
+
+A line holds names, keys, counts and statuses. Free text goes through the
+scanner's `redact_url` for each URL in it and `redact_text` for the rest, and
+a bearer token is never written, so the log has no token, env value,
+credential-carrying URL or spec content.
+
+| Metric | What |
+|---|---|
+| `gke_scan_workloads_covered` | workloads whose latest bundle Rail Center accepted, or answered duplicate |
+| `gke_scan_pods_without_sidecar` | agent pods with no scan sidecar |
+| `gke_scan_workloads_waiting_for_report` | workloads with sidecar pods and no current report, so not sent |
+| `gke_scan_builds_total{action}` | builds, by what was decided |
+| `gke_scan_deliveries_total{status,outcome}` | Rail Center's answers (`none`: no answer) |
+| `gke_scan_deliveries_waiting` | bundles waiting for a retry |
+| `gke_scan_last_accepted_timestamp_seconds` | when Rail Center last accepted a bundle |
+| `gke_scan_lists_total{kind}`, `gke_scan_watch_restarts_total{kind}`, `gke_scan_stream_errors_total{kind}` | the cluster reader |
+| `gke_scan_registry_reads_total{kind,result,cache}` | images and MCP server sources read: `ok` or the reason, from the cache (`hit`) or the registry (`miss`) |
+
+`/healthz` answers 200 while the scheduler's loop has run in the last 2
+minutes, and 503 after, so the kubelet restarts a stuck gke-scan. `/readyz`
+answers 200 once every kind in every enrolled namespace has been listed, and
+stays so: a watch that fails later doesn't take the intake out of its
+Service. A namespace gke-scan may not list keeps it unready, which shows a
+missing RoleBinding at once.
 
 ## Running it
 
@@ -470,14 +536,18 @@ With `RAIL_AUTH_MODE=gcp` and `RAIL_AUTH_AUDIENCE` set to Rail Center's URL.
 | `--data-guardrail-url` | `RAIL_DATA_GUARDRAIL_URL` | none: Rail Center's `/data-guardrail` route; nothing is sent there without it |
 | `--sidecar-interval` | `RAIL_SIDECAR_INTERVAL_SECONDS` | `3600`: the sidecars' scan interval; a sidecar's report is current for two (RC-555) |
 | `--register-without-sidecar`, `--no-register-without-sidecar` | `RAIL_REGISTER_WITHOUT_SIDECAR` | no: send a cluster-only bundle for a labeled workload with no sidecar (RC-555) |
+| `--state-dir` | `RAIL_STATE_DIR` | `/var/lib/gke-scan`: where each workload's last accepted bundle is kept across restarts (RC-556) |
+| `--metrics-listen` | `RAIL_METRICS_LISTEN` | `0.0.0.0:9090`: `/metrics`, `/healthz` and `/readyz` (RC-556) |
 
 A flag wins over its variable, and a variable over the default. A true or
 false variable takes `true`, `false`, `yes`, `no`, `on`, `off`, `1` or `0`. A
 missing required value, or one that doesn't parse, exits 2 and names it.
 `--data-guardrail-url` is read now for the task that sends there. SIGTERM
-stops taking posts and building, gives posts in flight (sidecars' to the
-intake, and gke-scan's builds and posts to Rail Center) up to 10 seconds in
-all, abandons the rest, and exits 0.
+stops taking posts, building and retrying, gives posts in flight (sidecars'
+to the intake, and gke-scan's builds and posts to Rail Center) up to 8
+seconds in all, abandons the rest, and exits 0 within 10 seconds, well
+within the chart's 30-second grace period. A bundle waiting for a retry is
+dropped: the next gke-scan builds every workload again at start.
 
 gke-scan needs `create` on `tokenreviews` (the `system:auth-delegator`
 ClusterRole), and `get` in enrolled namespaces on pods, and on the controllers
@@ -510,6 +580,17 @@ the reader logs each refused read once, keeps trying each interval, and the
 intake's pod check reads the API as before.
 
 ## Tests
+
+`tests-python/test_gke_scan_delivery.py` covers the delivery against a fake
+Rail Center for 2xx, duplicate, 401, 403, 409, 413, 422, 429 with
+Retry-After, 503 and 500, through gke-scan's real post: unchanged content
+resent byte for byte, across a restart too; the backoff and `Retry-After`; a
+newer build replacing a waiting one; 401 and 403 once an interval; a redirect
+not followed; the state dir unwritable or full. It checks the JSON lines and
+their redaction, the metrics, `/healthz` and `/readyz`, and runs the real
+`gke_scan.py` against a fake Kubernetes API and a Rail Center that never
+answers: its log holds no token or env value, and SIGTERM exits within 10
+seconds.
 
 `tests-python/test_gke_scan_intake.py` runs the intake on loopback with a
 mocked TokenReview and pod read, keeping what passes in the real report

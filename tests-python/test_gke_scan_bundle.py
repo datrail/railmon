@@ -669,6 +669,17 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(len(self.build.builds), 2, "forgotten: no interval rebuilds")
 
+    def test_a_gone_workload_is_forgotten_by_the_delivery_too(self):
+        forgotten: list[str] = []
+        self.scheduler.forget = forgotten.append
+        self.scheduler.changed({WORKLOAD})
+        self.run_for(10)
+        self.assertEqual(forgotten, [])
+        self.build.actions[WORKLOAD] = "gone"
+        self.scheduler.changed({WORKLOAD})
+        self.run_for(10)
+        self.assertEqual(forgotten, [WORKLOAD], "its waiting retry and kept bytes go too (RC-556)")
+
     def test_a_sidecar_silent_for_two_intervals_stops_delivery(self):
         """The store, the builder and the scheduler together."""
         pod = make_pod(f"agent-{OLD}-aaaaa")

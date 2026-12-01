@@ -14,9 +14,12 @@ Center. Checked:
    PersistentVolumeClaims and the enrolled namespace, with gke-scan's token,
    and asks the API for nothing else: no Secret, no write;
 3. the settings reach it (the reader's interval is the one set);
-4. nothing was written outside /tmp (`docker diff` shows only the certificate's
-   mount point, which Docker makes);
-5. SIGTERM stops it with exit 0 within 10 seconds.
+4. /readyz answers 200 once every kind is listed, /healthz 200, and
+   /metrics counts the lists, on the metrics port (RC-556);
+5. every line on stderr is a JSON event (RC-556), and nothing was written
+   outside /tmp and the state dir (`docker diff` shows only the mount
+   points, which Docker makes);
+6. SIGTERM stops it with exit 0 within 10 seconds.
 
 Needs Docker and openssl, as CI's runner has.
 
@@ -142,7 +145,7 @@ def main() -> int:
     args = parser.parse_args()
 
     api = FakeAPI()
-    center_port, intake_port = free_port(), free_port()
+    center_port, intake_port, metrics_port = free_port(), free_port(), free_port()
     folder = Path(tempfile.mkdtemp())
     make_certificate(folder)
     name = f"gke-scan-ci-{uuid.uuid4().hex[:8]}"
@@ -153,11 +156,14 @@ def main() -> int:
     gke_scan_args = ["--cluster-name", "ci", "--center-url", f"http://127.0.0.1:{center_port}",
                      "--tls-cert-file", f"{certs}/tls.crt", "--tls-key-file", f"{certs}/tls.key",
                      "--listen", f"127.0.0.1:{intake_port}", "--kube-api-url", f"http://127.0.0.1:{api.port}",
-                     "--kube-token-file", f"{certs}/token", "--namespaces", NAMESPACE]
+                     "--kube-token-file", f"{certs}/token", "--namespaces", NAMESPACE,
+                     "--metrics-listen", f"127.0.0.1:{metrics_port}",
+                     "--state-dir", "/var/lib/gke-scan" if args.image else str(folder / "state")]
     if args.image:
         command = ["docker", "run", "--name", name, "--network", "host", "--read-only",
                    "--user", "65532:65532", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                   "--tmpfs", "/tmp:size=16m", "-v", f"{folder}:/etc/rail/intake:ro"]
+                   "--tmpfs", "/tmp:size=16m", "--tmpfs", "/var/lib/gke-scan:size=16m,uid=65532,gid=65532",
+                   "-v", f"{folder}:/etc/rail/intake:ro"]
         for key, value in settings.items():
             command += ["-e", f"{key}={value}"]
         command += [args.image, "gke-scan", *gke_scan_args]
@@ -223,19 +229,41 @@ def main() -> int:
             raise SystemExit(f"FAIL: RAIL_INTERVAL_SECONDS={INTERVAL} didn't reach gke-scan:\n" + "\n".join(log))
         print(f"ok: the settings reached it (interval {INTERVAL}s)")
 
-        # 4. Nothing written outside /tmp.
+        # 4. The health endpoints and metrics.
+        def get(path: str) -> tuple[int, str]:
+            try:
+                with urlopen(f"http://127.0.0.1:{metrics_port}{path}", timeout=5) as resp:
+                    return resp.status, resp.read().decode()
+            except HTTPError as exc:
+                return exc.code, exc.read().decode()
+
+        wait_for(lambda: get("/readyz")[0] == 200, 30, "/readyz to answer 200")
+        if get("/healthz")[0] != 200:
+            raise SystemExit("FAIL: /healthz isn't 200")
+        status, text = get("/metrics")
+        if status != 200 or 'gke_scan_lists_total{kind="pods"}' not in text:
+            raise SystemExit(f"FAIL: /metrics answered {status} without the lists:\n{text}")
+        print("ok: /readyz, /healthz and /metrics answer on the metrics port")
+
+        # 5. JSON lines only; nothing written outside /tmp and the state dir.
+        drain()
+        not_json = [line for line in log if line.strip() and not line.lstrip().startswith("{")]
+        if not_json:
+            raise SystemExit("FAIL: lines that aren't JSON events:\n" + "\n".join(not_json))
+        print("ok: every line on stderr is a JSON event")
         if args.image:
             diff = subprocess.run(["docker", "diff", name], capture_output=True, text=True, check=True).stdout
             # Docker makes the certificate's mount point, and the directories
             # above it, in the container's layer before gke-scan starts:
             # those are Docker's, not a write. Anything else is.
-            made_by_docker = {f"{kind} {path}" for path in ("/etc", "/etc/rail", certs) for kind in "AC"}
+            made_by_docker = {f"{kind} {path}" for path in ("/etc", "/etc/rail", certs, "/var", "/var/lib",
+                                                            "/var/lib/gke-scan") for kind in "AC"}
             written = [line for line in diff.splitlines() if line.strip() and line.strip() not in made_by_docker]
             if written:
                 raise SystemExit("FAIL: gke-scan wrote outside /tmp:\n" + "\n".join(written))
-            print("ok: nothing written outside /tmp")
+            print("ok: nothing written outside /tmp and the state dir")
 
-        # 5. SIGTERM: exit 0 within 10 seconds.
+        # 6. SIGTERM: exit 0 within 10 seconds.
         started = time.monotonic()
         if args.image:
             subprocess.run(["docker", "kill", "--signal", "TERM", name], check=True, capture_output=True)

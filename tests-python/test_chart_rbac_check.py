@@ -101,6 +101,22 @@ subjects:
         self.assert_caught(RENDERED.replace("checksum/settings:", "checksum/other:"), "no checksum/settings")
         self.assert_caught(RENDERED.replace('  RAIL_LAYER_BUDGET: "2Gi"\n', ''), "has no RAIL_LAYER_BUDGET")
 
+    def test_rc_556s_runtime_pieces_are_checked(self):
+        for change, words in (
+                (("        - name: state\n          emptyDir:\n            sizeLimit: 1Gi", ""),
+                 "sized emptyDir"),
+                (("            - name: state\n              mountPath: /var/lib/gke-scan\n", ""), "no state volume"),
+                (("              path: /readyz", "              path: /ready"), "readinessProbe isn't"),
+                (("          livenessProbe:\n            httpGet:", "          livenessProbe:\n            tcpSocket:"),
+                 "livenessProbe isn't"),
+                (("terminationGracePeriodSeconds: 30", "terminationGracePeriodSeconds: 20"), "under 30"),
+                (("        - {protocol: TCP, port: 9090}", "        - {protocol: TCP, port: 9091}"),
+                 "no ingress to the metrics port"),
+                (("            - name: metrics\n              containerPort: 9090\n", ""), "no metrics port")):
+            with self.subTest(words=words):
+                self.assertIn(change[0], RENDERED)
+                self.assert_caught(RENDERED.replace(*change), words)
+
     def test_a_rule_line_it_cant_read_fails_loudly(self):
         with self.assertRaises(ValueError):
             check.parse_rules("rules:\n  - apiGroups: [\"\"]\n      odd: indentation\n")

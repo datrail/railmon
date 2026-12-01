@@ -51,8 +51,9 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      # SIGTERM gives posts in flight (sidecars' and Rail Center's) 10 seconds.
-      terminationGracePeriodSeconds: 20
+      # SIGTERM gives posts in flight (sidecars' and Rail Center's) 8 seconds
+      # and abandons the rest (RC-556): it exits within 10, well within this.
+      terminationGracePeriodSeconds: 30
       containers:
         - name: gke-scan
           image: {{ include "railmon-gke.image" . | quote }}
@@ -90,13 +91,32 @@ spec:
             # (gkeScan.registryAccess auto): every read would be dropped.
             - name: RAIL_REGISTRY_ACCESS
               value: {{ $registryAccess | quote }}
+            # RC-556: each workload's last accepted bundle, kept across
+            # restarts so unchanged content is resent as a duplicate; and
+            # /metrics, /healthz and /readyz.
+            - name: RAIL_STATE_DIR
+              value: /var/lib/gke-scan
+            - name: RAIL_METRICS_LISTEN
+              value: {{ printf "0.0.0.0:%d" (int .Values.gkeScan.metricsPort) | quote }}
           ports:
             - name: https
               containerPort: {{ .Values.gkeScan.port }}
+            - name: metrics
+              containerPort: {{ .Values.gkeScan.metricsPort }}
+          # Ready once every kind in every enrolled namespace has been listed;
+          # restarted when its main loop hasn't run for 2 minutes.
           readinessProbe:
-            tcpSocket:
-              port: https
+            httpGet:
+              path: /readyz
+              port: metrics
             periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            failureThreshold: 3
           securityContext:
             {{- include "railmon-gke.containerSecurity" . | nindent 12 }}
           resources:
@@ -107,6 +127,8 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
+            - name: state
+              mountPath: /var/lib/gke-scan
       volumes:
         - name: tls
           secret:
@@ -114,6 +136,11 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 16Mi
+        # gke-scan keeps at most 768 MiB here (delivery.STATE_MAX_BYTES), so
+        # it never passes this limit and is evicted for it.
+        - name: state
+          emptyDir:
+            sizeLimit: 1Gi
 ---
 apiVersion: v1
 kind: Service
