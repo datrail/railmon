@@ -232,7 +232,7 @@ class ReaderTest(unittest.TestCase):
         self.advance(reader, 1.5)
         self.assertEqual(self.results(), {"/work/ticket-note.md": {
             "served_fields": [SOURCES["email"], SOURCES["name"], SOURCES["phone"]],
-            "content_read": "read", "times": mock.ANY}})
+            "content_read": "read", "times": mock.ANY, "matched": mock.ANY}})
         text = (self.state / content.RESULTS_FILE).read_text()
         self.assertNotIn("galloway", text.lower())
         self.assertEqual(os.stat(self.state / content.RESULTS_FILE).st_mode & 0o777, 0o600)
@@ -259,6 +259,63 @@ class ReaderTest(unittest.TestCase):
         row = self.results()["/work/note.md"]
         self.assertEqual((row["content_read"], row["served_fields"]),
                          ("gone", [SOURCES["name"], SOURCES["ref"]]))
+
+    def test_a_note_written_before_its_values_are_flushed_is_matched_again(self):
+        # Kyle's case on #191: the collector writes served.json every 5 s or
+        # more, so a note written right after the fetch is read (2 s later)
+        # against a served.json without the values yet.
+        write_served(self.state, values={"ref": PROFILE["ref"]})
+        old = time.time_ns() - 60 * 10**9
+        os.utime(self.state / content.SERVED_FILE, ns=(old, old))
+        note = self.root / "work" / "ticket-note.md"
+        note.write_text("Customer: Rosa Galloway\n")
+        reader = self.reader(rescan=10)
+        reader.saw_write("/work/ticket-note.md", 7)
+        self.advance(reader, 3)
+        self.assertEqual(self.results()["/work/ticket-note.md"]["served_fields"], [])
+        # The collector's next write holds the name; the note is unchanged.
+        write_served(self.state)
+        self.advance(reader, 10)
+        self.assertEqual(self.results()["/work/ticket-note.md"]["served_fields"], [SOURCES["name"]])
+        # A file last modified before the served.json it was matched against
+        # can't hold what a newer one adds, so it isn't read again for it.
+        older = self.root / "work" / "older.md"
+        older.write_text("nothing\n")
+        past = time.time_ns() - 3600 * 10**9
+        os.utime(older, ns=(past, past))
+        reader.saw_write("/work/older.md", 8)
+        self.advance(reader, 3)
+        reads = []
+        real = content.read_text
+        with mock.patch.object(content, "read_text",
+                               lambda root, path, *a, **k: reads.append(path) or real(root, path, *a, **k)):
+            newer = time.time_ns() + 10**9
+            write_served(self.state)
+            os.utime(self.state / content.SERVED_FILE, ns=(newer, newer))
+            self.advance(reader, 10)
+        self.assertNotIn("/work/older.md", reads)
+
+    def test_a_full_table_frees_room_for_a_new_written_path(self):
+        write_served(self.state)
+        reader = self.reader()
+        with mock.patch.object(content, "TRACKED", 32):
+            for i in range(32):
+                (self.root / "work" / f"f{i}.md").write_text("Rosa Galloway\n" if i < 8 else "x\n")
+                reader.saw_write(f"/work/f{i}.md", 7)
+            self.advance(reader, 3)
+            (self.root / "work" / "f9.md").unlink()
+            self.advance(reader, 10)
+            self.assertEqual(self.results()["/work/f9.md"]["content_read"], "gone")
+            (self.root / "work" / "new.md").write_text("Rosa Galloway\n")
+            reader.saw_write("/work/new.md", 7)
+            self.advance(reader, 3)
+            files = self.results()
+        self.assertEqual(files["/work/new.md"]["served_fields"], [SOURCES["name"]])
+        # The gone path went first, and no path holding a field went.
+        self.assertNotIn("/work/f9.md", files)
+        for i in range(8):
+            self.assertIn(f"/work/f{i}.md", files)
+        self.assertLessEqual(len(files), 32)
 
     def test_without_the_collector_a_read_is_no_tap_and_truncation_is_said(self):
         (self.root / "work" / "note.md").write_text("Rosa Galloway\n")

@@ -403,11 +403,23 @@ def load_served(folder: str) -> Served | None:
 
 # ── the reader `railmon files` runs ───────────────────────────────────────
 
+
+def new_entry() -> dict[str, Any]:
+    return {"served": set(), "content_read": None, "times": None, "matched": 0}
+
 READ_DELAY = 2.0
 RESCAN_SECONDS = 10.0
-# Paths followed, each as a few hundred bytes; past it a new written path
-# is not read, and the scan says `unreadable` for it.
+# Paths followed, each as a few hundred bytes. A new written path past it
+# frees TRACKED // 16 others first: gone ones, then ones holding no served
+# field, then the least recently modified (`_make_room`).
 TRACKED = 16384
+# A value is in served.json only after the collector's next write (5 s or
+# more after it was served), so a file read before then is matched again
+# when served.json changes, if it was modified after (less this slack) the
+# served.json it was last matched against: only then can it hold a value
+# the newer one adds.
+SERVED_SLACK_NS = 2 * 1_000_000_000
+REMATCHED = ("read", "served_truncated", "no_tap")
 # Writers' roots held apart from the followed container's (a chroot in a
 # tool call), each an open descriptor.
 WRITER_ROOTS = 64
@@ -489,6 +501,8 @@ class ContentReader:
                 else "unreadable",
                 "times": tuple(row["times"]) if isinstance(row.get("times"), list)
                 and len(row["times"]) == 2 else None,
+                "matched": row["matched"] if isinstance(row.get("matched"), int)
+                and not isinstance(row.get("matched"), bool) else 0,
             }
 
     def set_root(self, path: str) -> None:
@@ -528,12 +542,30 @@ class ContentReader:
     def saw_write(self, path: str, pid: int | None = None) -> None:
         with self.lock:
             if path not in self.files and len(self.files) >= TRACKED:
-                return
+                self._make_room()
+                if len(self.files) >= TRACKED:
+                    return
             if self.writer_roots and pid:
                 self._take_writer_root(path, pid)
             when = self.clock() + self.delay
             self.due[path] = min(self.due.get(path, when), when)
-            self.files.setdefault(path, {"served": set(), "content_read": None, "times": None})
+            self.files.setdefault(path, new_entry())
+
+    def _make_room(self) -> None:
+        """Frees TRACKED // 16 followed paths, under the lock: gone ones
+        first, then ones holding no served field, then those modified
+        longest ago. A path waiting for its read is kept. A freed path that
+        is written again is read again; until then the scan says
+        `unreadable` for it."""
+        def rank(item: tuple[str, dict[str, Any]]) -> tuple[bool, bool, int]:
+            entry = item[1]
+            return (entry["content_read"] != "gone", bool(entry["served"]),
+                    entry["times"][0] if entry["times"] else 0)
+        idle = [item for item in self.files.items() if item[0] not in self.due]
+        for path, _ in sorted(idle, key=rank)[:TRACKED // 16]:
+            del self.files[path]
+            self.path_root.pop(path, None)
+        self.dirty = True
 
     def _take_writer_root(self, path: str, pid: int) -> None:
         """A handle on the writer's root when it isn't the agent's, taken
@@ -570,33 +602,49 @@ class ContentReader:
             self._served_stamp = stamp if self._served is not None else None
         return self._served
 
+    def served_mtime(self) -> int:
+        """The modification time (ns) of the served.json last loaded, 0
+        when there is none."""
+        return self._served_stamp[0] if self._served_stamp is not None else 0
+
     def _examine(self, path: str, root: int | None
-                 ) -> tuple[str, set[str], tuple[int, int] | None]:
+                 ) -> tuple[str, set[str], tuple[int, int] | None, int]:
         """One read of `path` and its match, outside the lock: (outcome,
-        sources found, times). The content goes no further than this."""
+        sources found, times, the served.json matched against). The
+        content goes no further than this."""
         if root is None:
-            return "unreadable", set(), None
+            return "unreadable", set(), None, 0
         outcome, text, times = read_text(root, path)
         found: set[str] = set()
+        matched = 0
         if outcome == "read":
             served = self.served()
             if served is None:
                 outcome = "no_tap"
             else:
+                matched = self.served_mtime()
                 found = served.match(text or "")
                 if served.truncates(times):
                     outcome = "served_truncated"
-        return outcome, found, times
+        return outcome, found, times, matched
 
     def _fold(self, path: str, outcome: str, found: set[str],
-              times: tuple[int, int] | None) -> None:
+              times: tuple[int, int] | None, matched: int = 0) -> None:
         """A read's result into what is kept, under the lock."""
-        entry = self.files.setdefault(path, {"served": set(), "content_read": None, "times": None})
+        entry = self.files.setdefault(path, new_entry())
         if entry["content_read"] != outcome or entry["times"] != times or not found <= entry["served"]:
             self.dirty = True
         entry["served"] |= found
         entry["content_read"] = outcome
         entry["times"] = times
+        entry["matched"] = matched
+
+    @staticmethod
+    def _stale_match(entry: dict[str, Any], served_mtime: int) -> bool:
+        """Whether a newer served.json may hold a value this file has."""
+        return (served_mtime > 0 and entry["content_read"] in REMATCHED
+                and entry["times"] is not None and entry["matched"] < served_mtime
+                and entry["times"][0] >= entry["matched"] - SERVED_SLACK_NS)
 
     def read(self, path: str) -> None:
         """One read of `path`, folded in (the caller holds no lock)."""
@@ -617,6 +665,10 @@ class ContentReader:
         never waits on a large file; the roots they use are duplicated
         under the lock, so a new attach can't close one mid-read."""
         now = self.clock()
+        # served.json is loaded here, outside the lock, so a large one
+        # never holds up the probe's stream.
+        self.served()
+        served_mtime = self.served_mtime()
         with self.lock:
             ready = [path for path, when in self.due.items() if when <= now]
             for path in ready:
@@ -624,7 +676,8 @@ class ContentReader:
             candidates = []
             if now - self.last_rescan >= self.rescan_every:
                 self.last_rescan = now
-                candidates = [(path, entry["content_read"], entry["times"])
+                candidates = [(path, entry["content_read"], entry["times"],
+                               self._stale_match(entry, served_mtime))
                               for path, entry in self.files.items()
                               if path not in self.due and path not in ready
                               and entry["content_read"] is not None]
@@ -635,16 +688,17 @@ class ContentReader:
                 if root is not None and root not in dups:
                     dups[root] = os.dup(root)
                 roots[path] = dups.get(root) if root is not None else None
-        results: dict[str, tuple[str, set[str], tuple[int, int] | None]] = {}
+        results: dict[str, tuple[str, set[str], tuple[int, int] | None, int]] = {}
         try:
             for path in ready:
                 results[path] = self._examine(path, roots.get(path))
-            for path, last_read, last_times in candidates:
+            for path, last_read, last_times, stale in candidates:
                 root = roots.get(path)
                 if root is None:
                     continue
                 times = stat_in_root(root, path)
-                if (times is None and last_read != "gone") or (times is not None and times != last_times):
+                if (times is None and last_read != "gone") or (times is not None and times != last_times) \
+                        or (stale and times is not None):
                     results[path] = self._examine(path, root)
         finally:
             for fd in dups.values():
@@ -664,6 +718,7 @@ class ContentReader:
                 "served_fields": [json.loads(s) for s in sorted(entry["served"])],
                 "content_read": entry["content_read"],
                 "times": list(entry["times"]) if entry["times"] else None,
+                "matched": entry["matched"],
             }
         return {
             "schema_version": RESULTS_SCHEMA,
