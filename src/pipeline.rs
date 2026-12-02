@@ -11,6 +11,7 @@
 use crate::http1_close::{ClosedReplyEnder, MarkEndedAtClose};
 use crate::http1_decode::CompressedReplyDecoder;
 use crate::http1_guard::{Http1FramingGuard, RestoreDiverted};
+use crate::sanitize::{removed, Class};
 use agentsight_capture::analyzers::{
     Analyzer, AuthHeaderRemover, HTTPDecompressor, HTTPParser, TimestampNormalizer,
 };
@@ -262,7 +263,7 @@ impl Analyzer for ExtraCredentialRedactor {
                         .iter()
                         .any(|e| key.eq_ignore_ascii_case(e))
                     {
-                        *value = Value::String("[REDACTED]".into());
+                        *value = Value::String(removed(Class::Credential));
                     }
                 }
             }
@@ -331,7 +332,7 @@ fn redact_header_lines(text: &str) -> Option<String> {
             if redacting_continuation {
                 let indentation_len = trimmed.len() - trimmed.trim_start_matches([' ', '\t']).len();
                 out.push_str(&trimmed[..indentation_len]);
-                out.push_str("[REDACTED]");
+                out.push_str(&removed(Class::Credential));
                 out.push_str(&line[trimmed.len()..]);
                 changed = true;
                 continue;
@@ -347,7 +348,8 @@ fn redact_header_lines(text: &str) -> Option<String> {
                     .any(|h| name.trim().eq_ignore_ascii_case(h))
                 {
                     out.push_str(name);
-                    out.push_str(": [REDACTED]");
+                    out.push_str(": ");
+                    out.push_str(&removed(Class::Credential));
                     out.push_str(&line[trimmed.len()..]);
                     changed = true;
                     redacting_continuation = true;
@@ -1242,7 +1244,9 @@ mod tests {
         // Structure is kept, so the request is still readable.
         assert!(out.contains("CONNECT api.anthropic.com:443"));
         assert!(out.contains("Host: api.anthropic.com"));
-        assert_eq!(out.matches("[REDACTED]").count(), 3);
+        assert_eq!(out.matches("[redacted:credential]").count(), 3);
+        assert!(out.contains("Proxy-Authorization: [redacted:credential]\r\n"));
+        assert!(!out.contains("[REDACTED]"), "{out}");
     }
 
     #[test]
@@ -1278,7 +1282,10 @@ mod tests {
             !out.contains("THIRD-SECRET"),
             "third message survived: {out}"
         );
-        assert_eq!(out.matches("[REDACTED]").count(), 4);
+        assert_eq!(out.matches("[redacted:credential]").count(), 4);
+        // The folded line keeps its indentation and loses its value.
+        assert!(out.contains("Authorization: [redacted:credential]\r\n [redacted:credential]\r\n"));
+        assert!(!out.contains("[REDACTED]"), "{out}");
     }
 
     #[test]
@@ -1333,6 +1340,12 @@ mod tests {
         for secret in ["AZURE-SECRET", "GEMINI-SECRET", "PROXY-SECRET"] {
             assert!(!text.contains(secret), "{secret} survived: {text}");
         }
+        // Each is the marker a reader knows a removed credential by, in the
+        // one spelling the scanner writes too (src/sanitize.rs).
+        for name in ["api-key", "X-Goog-Api-Key", "Proxy-Authorization"] {
+            assert_eq!(out[0].data["headers"][name], "[redacted:credential]");
+        }
+        assert!(!text.contains("[REDACTED]"), "{text}");
         assert_eq!(out[0].data["headers"]["host"], "api.anthropic.com");
     }
 
