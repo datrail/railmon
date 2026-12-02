@@ -23,6 +23,10 @@ serde_yaml = "0.9"
 libc = "0.2"
 clap = { version = "4", features = ["derive"] }
 sha2 = "0.11"
+# The keyed hash behind a sanitization pseudonym (src/sanitize.rs): HMAC over
+# the sha2 already here, and the same construction Python's `hmac` gives the
+# scanner, so one key and one value give one tag on both sides.
+hmac = "0.13"
 base64 = "0.23"
 uuid = "1"
 chrono = "0.4"

@@ -17,6 +17,7 @@ mod interaction;
 mod observed;
 mod pipeline;
 mod process_tree;
+mod sanitize;
 mod sink;
 
 use anyhow::{Context, Result};
