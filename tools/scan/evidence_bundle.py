@@ -187,7 +187,11 @@ BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # .staging/marketplace-<os>-<random>/) into one <folder>-*/** entry each
 # (scan_agent_environment.codex_sync_template), so a Codex start's ~500-file
 # clone no longer passes the cap and isn't a new path every start.
-RULE_PACK_VERSION = 21
+# Pack 22 (RC-588): http_operations' operations keep their parameters,
+# request body and responses (each status code), with their schemas by
+# shape only, `$ref`s into the same spec resolved; past the field's 128 KiB
+# the schemas go first, then the rest, before any operation is left out.
+RULE_PACK_VERSION = 22
 
 # The value shape of observed_file_access (DR-154), published in the v1
 # schema as `$defs.file_access_value`, which the v1 walk applies to an

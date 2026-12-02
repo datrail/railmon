@@ -23,6 +23,8 @@ import http.client
 import json
 import re
 import time
+from contextvars import ContextVar
+from itertools import islice
 from typing import Any, Callable, Iterable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
@@ -56,6 +58,27 @@ OPENAPI_METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "
 # characters, and at most this many content types each way.
 HTTP_OPERATION_TEXT_MAX = 512
 HTTP_OPERATION_MEDIA_TYPES_MAX = 16
+# And its inputs and outputs (RC-588): at most this many parameters and
+# response codes, and each schema (a parameter's, the request body's, a
+# response's) resolved from the spec's own `$ref`s to this depth, with at
+# most this many properties, enum values and allOf/anyOf/oneOf members a
+# level, and this many nodes in all; past a limit a node is
+# `{"truncated": true}`. A schema keeps only its shape (SCHEMA_KEYS):
+# never a description, title, example or default.
+HTTP_OPERATION_PARAMETERS_MAX = 32
+HTTP_OPERATION_RESPONSES_MAX = 32
+SCHEMA_DEPTH_MAX = 8
+SCHEMA_PROPERTIES_MAX = 64
+SCHEMA_ENUM_MAX = 16
+SCHEMA_MEMBERS_MAX = 8
+SCHEMA_NODES_MAX = 256
+# A `$ref` into the same spec longer than this isn't followed or named: it
+# stands as `{"truncated": true}`, so a spec can't make each use of one walk
+# and redact a pointer of megabytes.
+SCHEMA_REF_MAX = 1024
+SCHEMA_KEYS = ("type", "format", "enum", "required", "nullable", "properties", "items",
+               "additionalProperties", "allOf", "anyOf", "oneOf")
+PARAMETER_LOCATIONS = ("path", "query", "header", "cookie", "formData")
 # Operations kept a destination, and all of them as the bundle renders them
 # (pretty-printed, a destination entry at HTTP_OPERATIONS_DESTINATION_INDENT
 # and an operation at HTTP_OPERATIONS_OPERATION_INDENT, as tool_schemas'
@@ -65,6 +88,19 @@ HTTP_OPERATIONS_MAX = 1000
 HTTP_OPERATIONS_BYTES = 128 * 1024
 HTTP_OPERATIONS_DESTINATION_INDENT = 12
 HTTP_OPERATIONS_OPERATION_INDENT = 16
+# A spec's schemas are walked, in order, only while its operations could
+# still fit the budget. As the bundle renders an operation (`_rendered_size`)
+# each dict in it begins a line of its own, every line is at least
+# HTTP_OPERATIONS_OPERATION_INDENT bytes, and every string is written out
+# whole, so 16 bytes a dict plus each string's length, and an integer's
+# digits (`_rendered_floor`), is never more than what it renders to. Once that floor, kept as the schemas
+# are walked, is past this many bytes, the spec's operations alone are over
+# HTTP_OPERATIONS_BYTES and cap_http_operations drops every schema anyway:
+# the rest are only checked for whether they'd keep anything
+# (`_schema_present`). A spec that points every parameter and response at
+# one wide schema, or at schemas full of long strings, can't make the probe
+# resolve or keep them again for each (RC-588).
+HTTP_OPERATIONS_WALK_BYTES = HTTP_OPERATIONS_BYTES
 
 _JSON_STRUCTURE_RE = re.compile(rb"[{\[,]")
 _SPEC_DECODER: json.JSONDecoder | None = None
@@ -287,31 +323,360 @@ def parse_openapi_document(body: bytes, over_cap: bool) -> dict[str, Any] | None
     return document
 
 
+# While openapi_operations reads a spec: each string longer than
+# HTTP_OPERATION_TEXT_MAX it has put through _spec_text, and what it gave.
+# redact_text reads a string whole before it is cut, so a long one in a
+# schema the spec's `$ref`s share would otherwise be read again for each use.
+_SPEC_TEXTS: ContextVar[dict[str, str | None] | None] = ContextVar("spec_texts", default=None)
+# And each `$ref` pointer it has looked up, and what it names: a chain of
+# long pointers that every parameter and response goes through is walked
+# once, not again for each use.
+_SPEC_POINTERS: ContextVar[dict[str, Any] | None] = ContextVar("spec_pointers", default=None)
+
+
+class _RenderedFloor:
+    """While openapi_operations reads a spec: `_rendered_floor` of the
+    operations it has kept, and of what the current one's schemas have kept
+    so far (HTTP_OPERATIONS_WALK_BYTES)."""
+
+    def __init__(self) -> None:
+        self.bytes = 0
+
+
+_SPEC_FLOOR: ContextVar[_RenderedFloor | None] = ContextVar("spec_floor", default=None)
+
+
 def _spec_text(value: Any) -> str | None:
-    text = _s.first_nonempty(_s.redact_text(value)) if isinstance(value, str) else None
-    return text[:HTTP_OPERATION_TEXT_MAX] if text else None
+    if not isinstance(value, str):
+        return None
+    texts = _SPEC_TEXTS.get() if len(value) > HTTP_OPERATION_TEXT_MAX else None
+    if texts is not None and value in texts:
+        return texts[value]
+    text = _s.first_nonempty(_s.redact_text(value))
+    text = text[:HTTP_OPERATION_TEXT_MAX] if text else None
+    if texts is not None:
+        texts[value] = text
+    return text
 
 
-def _media_types(value: Any) -> list[str]:
+def _media_types(value: Any, memo: dict[Any, Any] | None = None) -> list[str]:
     """Content types from an OpenAPI 3 `content` map's keys or a Swagger 2
-    `consumes` or `produces` list."""
+    `consumes` or `produces` list. With `memo` (one per spec, while the
+    spec is held), a map or list the spec's `$ref`s share, or the document's
+    own `consumes` and `produces`, is read once, not once for each use."""
+    if memo is not None and isinstance(value, (dict, list)):
+        key = ("media_types", id(value))
+        if key not in memo:
+            memo[key] = _media_types(value)
+        return list(memo[key])
     names = value.keys() if isinstance(value, dict) else value if isinstance(value, list) else []
     return _s.dedupe([text for text in map(_spec_text, names) if text])[:HTTP_OPERATION_MEDIA_TYPES_MAX]
 
 
+def _resolve(document: dict[str, Any], value: Any, seen: tuple[str, ...]) -> tuple[Any, str | None]:
+    """`value` with a `$ref` into the same document followed (a JSON
+    pointer, `#/...`), through chains of them; and the pointer that could
+    not be followed, if one couldn't: a `$ref` to another document or a
+    URL (never fetched), one that names nothing, or one already in `seen`
+    (a schema that contains itself), or one past SCHEMA_REF_MAX."""
+    hops = 0
+    while isinstance(value, dict) and isinstance(value.get("$ref"), str):
+        pointer = value["$ref"]
+        if (not pointer.startswith("#/") or len(pointer) > SCHEMA_REF_MAX or pointer in seen
+                or hops >= SCHEMA_DEPTH_MAX):
+            return None, pointer
+        target = _pointer_target(document, pointer)
+        if target is None:
+            return None, pointer
+        seen, value, hops = seen + (pointer,), target, hops + 1
+    return value, None
+
+
+def _pointer_target(document: dict[str, Any], pointer: str) -> Any:
+    """What a `#/...` pointer names in `document`, or None; looked up once
+    per pointer while openapi_operations reads the spec (`_SPEC_POINTERS`)."""
+    targets = _SPEC_POINTERS.get()
+    if targets is not None and pointer in targets:
+        return targets[pointer]
+    target = _walk_pointer(document, pointer)
+    if targets is not None:
+        targets[pointer] = target
+    return target
+
+
+def _walk_pointer(document: dict[str, Any], pointer: str) -> Any:
+    target: Any = document
+    for part in pointer[2:].split("/"):
+        part = part.replace("~1", "/").replace("~0", "~")
+        target = target.get(part) if isinstance(target, dict) else None
+    return target
+
+
+def _ref_marker(pointer: str) -> dict[str, Any]:
+    """What stands in for a `$ref` that isn't followed: a pointer into the
+    same document keeps its name (through redact_text), unless it is past
+    SCHEMA_REF_MAX (`truncated`); another document's or a URL is only
+    marked, never named."""
+    if pointer.startswith("#/") and len(pointer) > SCHEMA_REF_MAX:
+        return {"truncated": True}
+    if pointer.startswith("#/"):
+        return {"$ref": _spec_text(pointer) or "#/"}
+    return {"external_ref": True}
+
+
+class _SchemaBudget:
+    def __init__(self) -> None:
+        self.nodes = 0
+        self.floor = _SPEC_FLOOR.get() or _RenderedFloor()
+
+
+def _schema(document: dict[str, Any], value: Any, depth: int = 0, seen: tuple[str, ...] = (),
+            budget: _SchemaBudget | None = None) -> dict[str, Any] | None:
+    """A JSON schema as http_operations keeps it: its shape only
+    (SCHEMA_KEYS), `$ref`s into the same spec resolved (a cycle or another
+    document's stays a `$ref` or `external_ref` marker), every string
+    through redact_text, within SCHEMA_DEPTH_MAX, SCHEMA_PROPERTIES_MAX,
+    SCHEMA_ENUM_MAX, SCHEMA_MEMBERS_MAX and SCHEMA_NODES_MAX.
+
+    What it keeps counts towards the spec's `_RenderedFloor`: a nested
+    schema's 16 bytes, its strings, numbers and markers, all of it in the
+    operation as kept (of properties whose names redact alike only the
+    last, which replaces the others, is walked), so the floor stays at or
+    under `_rendered_floor`.
+    Past HTTP_OPERATIONS_WALK_BYTES, where every schema is dropped anyway,
+    it is `_schema_present`."""
+    budget = budget or _SchemaBudget()
+    floor = budget.floor
+    if floor.bytes > HTTP_OPERATIONS_WALK_BYTES:
+        return _schema_present(document, value)
+    if isinstance(value, dict) and isinstance(value.get("$ref"), str):
+        resolved, unresolved = _resolve(document, value, seen)
+        if unresolved is not None:
+            marker = _ref_marker(unresolved)
+            floor.bytes += _rendered_floor(marker)  # kept wherever it stands, and not one of the nodes
+            return marker
+        seen = seen + (value["$ref"],)
+        value = resolved
+    if not isinstance(value, dict):
+        return None
+    budget.nodes += 1
+    if depth >= SCHEMA_DEPTH_MAX or budget.nodes > SCHEMA_NODES_MAX:
+        floor.bytes += _rendered_floor({"truncated": True})
+        return {"truncated": True}
+    if depth:  # a nested schema is always kept, if only as `{}`; the outermost only when it keeps anything
+        floor.bytes += HTTP_OPERATIONS_OPERATION_INDENT
+    kept: dict[str, Any] = {}
+    kind = value.get("type")
+    if isinstance(kind, str):
+        kept["type"] = _spec_text(kind)
+    elif isinstance(kind, list):
+        kept["type"] = [text for text in map(_spec_text, kind[:SCHEMA_ENUM_MAX]) if text]
+    if isinstance(value.get("format"), str):
+        kept["format"] = _spec_text(value["format"])
+    if isinstance(value.get("enum"), list):
+        kept["enum"] = [_spec_text(item) if isinstance(item, str) else item for item in value["enum"][:SCHEMA_ENUM_MAX]
+                        if item is None or isinstance(item, (str, bool, int, float))]
+        if len(value["enum"]) > SCHEMA_ENUM_MAX:
+            kept["enum_truncated"] = True
+    if isinstance(value.get("required"), list):
+        kept["required"] = [text for text in map(_spec_text, value["required"][:SCHEMA_PROPERTIES_MAX]) if text]
+    if value.get("nullable") is True:
+        kept["nullable"] = True
+    floor.bytes += _kept_scalar_bytes(kept)
+    properties = value.get("properties")
+    if isinstance(properties, dict):
+        kept["properties"] = {}
+        # islice, not a list: a schema the spec's $refs reach many times may hold
+        # hundreds of thousands of properties, and only the first are kept
+        named = [(key, item) for name, item in islice(properties.items(), SCHEMA_PROPERTIES_MAX)
+                 if isinstance(name, str) and (key := _spec_text(name))]
+        last = {key: index for index, (key, _) in enumerate(named)}
+        for index, (key, item) in enumerate(named):
+            kept["properties"].setdefault(key, {})
+            if last[key] == index:  # a later name that redacts alike replaces it: only that one is walked
+                floor.bytes += len(key)
+                kept["properties"][key] = _schema(document, item, depth + 1, seen, budget) or {}
+        if len(properties) > SCHEMA_PROPERTIES_MAX:
+            kept["properties_truncated"] = True
+    if isinstance(value.get("items"), dict):
+        kept["items"] = _schema(document, value["items"], depth + 1, seen, budget) or {}
+    extra = value.get("additionalProperties")
+    if isinstance(extra, bool):
+        kept["additionalProperties"] = extra
+    elif isinstance(extra, dict):
+        kept["additionalProperties"] = _schema(document, extra, depth + 1, seen, budget) or {}
+    for key in ("allOf", "anyOf", "oneOf"):
+        if isinstance(value.get(key), list):
+            kept[key] = [_schema(document, item, depth + 1, seen, budget) or {}
+                         for item in value[key][:SCHEMA_MEMBERS_MAX]]
+    return kept
+
+
+def _kept_scalar_bytes(kept: dict[str, Any]) -> int:
+    """`_scalar_floor` of what a schema keeps for itself (its types,
+    format, enum and required), before its properties, items and members
+    are walked."""
+    total = 0
+    for key in ("type", "format", "enum", "required"):
+        if key in kept:
+            value = kept[key]
+            total += sum(map(_scalar_floor, value)) if isinstance(value, list) else _scalar_floor(value)
+    return total
+
+
+def _schema_present(document: dict[str, Any], value: Any) -> dict[str, Any] | None:
+    """What stands in for `_schema` once a spec's operations are past
+    HTTP_OPERATIONS_WALK_BYTES, where cap_http_operations drops every
+    schema: None where `_schema` gives None, `{}` where it gives `{}`, and
+    otherwise a `truncated` marker, without walking the schema. Only whether
+    a schema keeps anything outlives the cap (a Swagger 2 response's
+    content types are kept only with a schema), so this keeps `_schema`'s
+    test for that and nothing else."""
+    if isinstance(value, dict) and isinstance(value.get("$ref"), str):
+        value, unresolved = _resolve(document, value, ())
+        if unresolved is not None:
+            return {"truncated": True}
+    if not isinstance(value, dict):
+        return None
+    kept = (isinstance(value.get("type"), (str, list)) or isinstance(value.get("format"), str)
+            or isinstance(value.get("enum"), list) or isinstance(value.get("required"), list)
+            or value.get("nullable") is True or isinstance(value.get("properties"), dict)
+            or isinstance(value.get("items"), dict) or isinstance(value.get("additionalProperties"), (bool, dict))
+            or any(isinstance(value.get(key), list) for key in ("allOf", "anyOf", "oneOf")))
+    return {"truncated": True} if kept else {}
+
+
+def _rendered_floor(value: Any) -> int:
+    """At most what `value` renders to as an operation of the bundle
+    (`_rendered_size` at HTTP_OPERATIONS_OPERATION_INDENT): 16 bytes for
+    each dict, which begins a line of its own, and `_scalar_floor` of each
+    key and value."""
+    if isinstance(value, dict):
+        return (HTTP_OPERATIONS_OPERATION_INDENT + sum(map(_scalar_floor, value))
+                + sum(map(_rendered_floor, value.values())))
+    if isinstance(value, list):
+        return sum(map(_rendered_floor, value))
+    return _scalar_floor(value)
+
+
+def _scalar_floor(value: Any) -> int:
+    """At most how many characters json.dumps writes for a string, number,
+    boolean or null: a string's length, at least the digits of an integer
+    (bit_length, without converting a long one), and the shortest a float
+    (`0.0`) or the literals (`null`, `true`) come to."""
+    if isinstance(value, str):
+        return len(value)
+    if isinstance(value, bool) or value is None:
+        return 4
+    if isinstance(value, int):
+        return (abs(value).bit_length() - 1) * 3 // 10 + 1 if value else 1
+    return 3 if isinstance(value, float) else 0
+
+
+def _preferred_media(content: Any, memo: dict[Any, Any] | None = None) -> tuple[list[str], Any]:
+    """An OpenAPI 3 `content` map's content types and the schema of the one
+    a client most likely sends or gets: the first JSON type (`json` in its
+    name) with a schema, else the first with one. A map read before with
+    the same `memo` (`_media_types`) isn't read again."""
+    if not isinstance(content, dict):
+        return [], None
+    if memo is not None:
+        key = ("preferred_media", id(content))
+        if key not in memo:
+            memo[key] = _preferred_media(content)
+        types, schema = memo[key]
+        return list(types), schema
+    types = _media_types(content)
+    entries = [(name, media) for name, media in content.items() if isinstance(media, dict) and "schema" in media]
+    preferred = next((media for name, media in entries if isinstance(name, str) and "json" in name.lower()),
+                     entries[0][1] if entries else None)
+    return types, preferred.get("schema") if preferred else None
+
+
+def _parameters(document: dict[str, Any], item: dict[str, Any], operation: dict[str, Any],
+                swagger: bool, shape: Callable[[dict[str, Any], Any], dict[str, Any] | None] = _schema
+                ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """An operation's parameters, its path item's merged in (the
+    operation's own winning on the same name and location), each `$ref`
+    into the spec resolved: `name`, `in`, `required` (a path parameter is
+    always required) and its `schema` (`shape`: `_schema`, or
+    `_schema_present` past the spec's budget). A Swagger 2 `body`
+    parameter is the request body instead, returned second. Schemas are
+    resolved only for the parameters kept, the first
+    HTTP_OPERATION_PARAMETERS_MAX, and the body parameter that wins."""
+    merged: dict[tuple[str, str], dict[str, Any]] = {}
+    body_parameter: dict[str, Any] | None = None
+    for source in (item.get("parameters"), operation.get("parameters")):
+        for raw in source if isinstance(source, list) else []:
+            parameter, unresolved = _resolve(document, raw, ())
+            if unresolved is not None or not isinstance(parameter, dict):
+                continue
+            name, where = parameter.get("name"), parameter.get("in")
+            if swagger and where == "body":
+                body_parameter = parameter
+                continue
+            if not isinstance(name, str) or where not in PARAMETER_LOCATIONS:
+                continue
+            merged[(name, where)] = parameter
+    parameters: list[dict[str, Any]] = []
+    for (name, where), parameter in islice(merged.items(), HTTP_OPERATION_PARAMETERS_MAX):
+        if swagger:  # Swagger 2 keeps a parameter's type on the parameter itself
+            schema = shape(document, {key: parameter[key] for key in ("type", "format", "enum", "items")
+                                      if key in parameter})
+        else:
+            schema = shape(document, parameter.get("schema"))
+        entry: dict[str, Any] = {"name": _spec_text(name) or "", "in": where,
+                                 "required": where == "path" or parameter.get("required") is True}
+        if schema:
+            entry["schema"] = schema
+        parameters.append(entry)
+    body = None if body_parameter is None else {"required": body_parameter.get("required") is True,
+                                                "schema": shape(document, body_parameter.get("schema"))}
+    return parameters, body
+
+
 def openapi_operations(document: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+    """`_openapi_operations`, with each long string of the spec redacted,
+    and each `$ref` pointer looked up, once however many of its operations
+    share it (`_SPEC_TEXTS`, `_SPEC_POINTERS`)."""
+    texts, pointers = _SPEC_TEXTS.set({}), _SPEC_POINTERS.set({})
+    try:
+        return _openapi_operations(document)
+    finally:
+        _SPEC_POINTERS.reset(pointers)
+        _SPEC_TEXTS.reset(texts)
+
+
+def _openapi_operations(document: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
     """Each operation in a spec, as http_operations keeps it, and whether the
     list was cut at HTTP_OPERATIONS_MAX: `method`, `path`, `operationId`
     when it has one, and the request and response content types it
     declares (OpenAPI 3: requestBody's and the responses' `content`;
     Swagger 2: the operation's `consumes` and `produces`, else the
-    document's). Every string goes through redact_text; nothing else of the
-    spec (parameters, schemas, examples, descriptions) is kept."""
+    document's). And its inputs and outputs (RC-588): `parameters`
+    (`_parameters`), `request_body` (`required`, `content_types` and the
+    preferred content type's `schema`) and `responses`, each status code
+    with its `content_types` and `schema`. Schemas keep only their shape
+    (`_schema`), until what the operations keep is past
+    HTTP_OPERATIONS_WALK_BYTES (`_schema_present` after that). Every
+    string goes through redact_text; the spec's info, servers, security,
+    summaries, descriptions, examples and defaults are not kept."""
+    floor = _SPEC_FLOOR.set(_RenderedFloor())
+    try:
+        return _spec_operations(document)
+    finally:
+        _SPEC_FLOOR.reset(floor)
+
+
+def _spec_operations(document: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
     paths = document.get("paths")
     if not isinstance(paths, dict):
         return [], False
     swagger = isinstance(document.get("swagger"), str)
     operations: list[dict[str, Any]] = []
+    floor = _SPEC_FLOOR.get() or _RenderedFloor()  # set by _openapi_operations
+    kept_floor = 0  # _rendered_floor of the operations kept
+    memo: dict[Any, Any] = {}  # by id: every object in it is the document's, held until this returns
     for path, item in paths.items():
         if not isinstance(item, dict):
             continue
@@ -321,26 +686,66 @@ def openapi_operations(document: dict[str, Any]) -> tuple[list[dict[str, Any]], 
                 continue
             if len(operations) >= HTTP_OPERATIONS_MAX:
                 return operations, True
+            shape = _schema if floor.bytes <= HTTP_OPERATIONS_WALK_BYTES else _schema_present
             record: dict[str, Any] = {"method": method.upper(), "path": _spec_text(path) or "/"}
             operation_id = _spec_text(operation.get("operationId"))
             if operation_id:
                 record["operationId"] = operation_id
+            parameters, swagger_body = _parameters(document, item, operation, swagger, shape)
+            answers = operation.get("responses")
+            answers = answers if isinstance(answers, dict) else {}
+            responses: dict[str, Any] = {}
+            # Each status code as kept, redacted: one a later code that redacts
+            # alike replaces keeps its place, and only the later one's schema is
+            # walked.
+            answered = [(_spec_text(str(code)) or str(code), answer)
+                        for code, answer in islice(answers.items(), HTTP_OPERATION_RESPONSES_MAX)]
+            last = {code: index for index, (code, _) in enumerate(answered)}
+            request_body: dict[str, Any] | None = None
             if swagger:
-                requests = _media_types(operation.get("consumes", document.get("consumes")))
-                responses = _media_types(operation.get("produces", document.get("produces")))
+                requests = _media_types(operation.get("consumes", document.get("consumes")), memo)
+                produces = _media_types(operation.get("produces", document.get("produces")), memo)
+                response_types = produces
+                if swagger_body is not None:
+                    request_body = {"required": swagger_body["required"], "content_types": requests,
+                                    **({"schema": swagger_body["schema"]} if swagger_body["schema"] else {})}
+                for index, (code, answer) in enumerate(answered):
+                    answer, _ = _resolve(document, answer, ())
+                    schema = (shape(document, answer.get("schema")) if isinstance(answer, dict) and last[code] == index
+                              else None)
+                    responses[code] = {**({"content_types": produces} if schema and produces else {}),
+                                       **({"schema": schema} if schema else {})}
             else:
-                body = operation.get("requestBody")
-                requests = _media_types(body.get("content")) if isinstance(body, dict) else []
-                answers = operation.get("responses")
-                responses = _s.dedupe([
-                    media for answer in (answers.values() if isinstance(answers, dict) else [])
-                    if isinstance(answer, dict) for media in _media_types(answer.get("content"))
-                ])[:HTTP_OPERATION_MEDIA_TYPES_MAX]
+                body, _ = _resolve(document, operation.get("requestBody"), ())
+                requests = []
+                if isinstance(body, dict):
+                    requests, schema = _preferred_media(body.get("content"), memo)
+                    request_body = {"required": body.get("required") is True,
+                                    **({"content_types": requests} if requests else {}),
+                                    **({"schema": kept} if (kept := shape(document, schema)) else {})}
+                response_types = []
+                for index, (code, answer) in enumerate(answered):
+                    answer, _ = _resolve(document, answer, ())
+                    types, schema = (_preferred_media(answer.get("content"), memo) if isinstance(answer, dict)
+                                     else ([], None))
+                    response_types += types
+                    kept = shape(document, schema) if last[code] == index else None
+                    responses[code] = {**({"content_types": types} if types else {}),
+                                       **({"schema": kept} if kept else {})}
+                response_types = _s.dedupe(response_types)[:HTTP_OPERATION_MEDIA_TYPES_MAX]
             if requests:
                 record["request_content_types"] = requests
+            if response_types:
+                record["response_content_types"] = response_types
+            if parameters:
+                record["parameters"] = parameters
+            if request_body is not None:
+                record["request_body"] = request_body
             if responses:
-                record["response_content_types"] = responses
+                record["responses"] = responses
             operations.append(record)
+            kept_floor += _rendered_floor(record)
+            floor.bytes = kept_floor
     return operations, False
 
 
@@ -414,12 +819,56 @@ def probe_openapi(destination: str, timeout: float = OPENAPI_PATH_TIMEOUT_SECOND
     return {**entry, "status": "ABSENT", "note": "no OpenAPI or Swagger JSON document at " + ", ".join(candidates)}
 
 
+# What an operation sheds, in order, when http_operations doesn't fit its
+# budget (RC-588): first every schema, then the parameters, request body and
+# responses, leaving the method, path, operationId and content types, before
+# any operation is left out.
+OPERATION_DETAIL_KEYS = ("parameters", "request_body", "responses")
+
+
+def _without_schemas(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _without_schemas(item) for key, item in value.items() if key != "schema"}
+    if isinstance(value, list):
+        return [_without_schemas(item) for item in value]
+    return value
+
+
+def _field_size(destinations: list[dict[str, Any]]) -> int:
+    return (sum(_s._rendered_size({**entry, "operations": []}, HTTP_OPERATIONS_DESTINATION_INDENT)
+                for entry in destinations)
+            + sum(_s._rendered_size(operation, HTTP_OPERATIONS_OPERATION_INDENT)
+                  for entry in destinations for operation in entry.get("operations") or []))
+
+
 def cap_http_operations(destinations: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """http_operations' destinations within HTTP_OPERATIONS_BYTES as the
-    bundle renders them (`_rendered_size`): every destination entry counts,
-    then each operation in order; past the budget a destination keeps the
-    operations that fit, says operations_truncated, and an ANSWERED one is
-    PARTIAL with SIZE_CAP_EXCEEDED."""
+    bundle renders them (`_rendered_size`). Past the budget every
+    operation first sheds its schemas (`schemas_dropped` on each
+    destination that had any), then its parameters, request body and
+    responses (`details_dropped`), and only then are operations left out:
+    every destination entry counts, then each operation in order, a
+    destination keeping the operations that fit and saying
+    operations_truncated. A destination that sheds anything and was
+    ANSWERED is PARTIAL with SIZE_CAP_EXCEEDED."""
+    def shrink(step: str, change: Callable[[dict[str, Any]], dict[str, Any]], note: str) -> None:
+        for entry in destinations:
+            operations = entry.get("operations") or []
+            changed = [change(operation) for operation in operations]
+            if changed != operations:
+                entry["operations"] = changed
+                entry[step] = True
+                if entry.get("status") == "ANSWERED":
+                    entry.update(status="PARTIAL", reason="SIZE_CAP_EXCEEDED", note=note)
+
+    if _field_size(destinations) > HTTP_OPERATIONS_BYTES:
+        shrink("schemas_dropped", _without_schemas,
+               "the operations' schemas are left out to fit the bundle's budget for http_operations")
+    if _field_size(destinations) > HTTP_OPERATIONS_BYTES:
+        shrink("details_dropped", lambda operation: {key: value for key, value in operation.items()
+                                                      if key not in OPERATION_DETAIL_KEYS},
+               "the operations' parameters, request bodies and responses are left out to fit the bundle's "
+               "budget for http_operations")
     used = sum(_s._rendered_size({**entry, "operations": []}, HTTP_OPERATIONS_DESTINATION_INDENT)
                for entry in destinations)
     for entry in destinations:
@@ -438,8 +887,6 @@ def cap_http_operations(destinations: list[dict[str, Any]]) -> list[dict[str, An
                 entry.update(status="PARTIAL", reason="SIZE_CAP_EXCEEDED",
                              note="operations past the bundle's budget for http_operations are left out")
     return destinations
-
-
 
 
 def json_element_cut(body: bytes, limit: int) -> int | None:
@@ -534,6 +981,7 @@ def http_operations_attribute(destinations: list[dict[str, Any]], tool_schemas: 
         return partial(destinations, "declared", reason, authored_by="external", method=HTTP_OPERATIONS_METHOD,
                        note="; ".join(notes))
     return answered(destinations, "declared", authored_by="external", method=HTTP_OPERATIONS_METHOD,
-                    note="each operation's method, path, operationId and content types as its spec declares "
-                         "them; strings that look like keys are redacted")
+                    note="each operation's method, path, operationId, content types, parameters, request body "
+                         "and responses as its spec declares them, schemas by shape only (no descriptions, "
+                         "examples or defaults); strings that look like keys are redacted")
 
