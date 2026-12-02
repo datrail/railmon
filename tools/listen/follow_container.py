@@ -322,6 +322,20 @@ def load_adapter():
     return module
 
 
+def load_file_content():
+    """file_content.py beside this file (DR-337), loaded by path as above."""
+    spec = importlib.util.spec_from_file_location(
+        "railmon_file_content", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                             "file_content.py"))
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+file_content = load_file_content()
+
+
 def stop_agentsight(child: subprocess.Popen) -> None:
     """AgentSight runs here, not under nsenter: signal it, and it stops the
     probe it started."""
@@ -571,6 +585,14 @@ def main() -> int:
             log(moved)
     sink = open(output, "ab", buffering=0) if output else sys.stdout.buffer
     seen = seen_opens(output) if args.distinct_opens else set()
+    # RAIL_FILE_CONTENT=on (DR-337): each file the probe sees written is read
+    # through the agent's root and matched against what the agent was
+    # served. AgentSight's records carry host PIDs, which this supervisor's
+    # /proc names, so a writer with a root of its own is read through it.
+    content = None
+    if mode == "files":
+        content = file_content.reader_from_env(args.container, None, log,
+                                               writer_roots=agentsight)
 
     child: subprocess.Popen | None = None
     stopping = False
@@ -611,6 +633,8 @@ def main() -> int:
             # privilege. nsenter forks for -p, so its child is the one inside.
             command = [nsenter, "-t", str(pid), "-p", "--", listensnoop, *args.listensnoop_args]
         run = agent_run(pid)
+        if content is not None:
+            content.set_root(f"{PROC}/{pid}/root")
         child = subprocess.Popen(command, stdout=subprocess.PIPE)
         # A signal that landed before `child` was set found nothing to stop.
         # (Not a blocked mask around Popen: the child would inherit it, and
@@ -626,6 +650,9 @@ def main() -> int:
             on_snapshot = adapter.note_listeners
             stream = adapter_module.adapt_stream(child.stdout, adapter)
         stream = tag_starts(stream, run, gap)
+        if content is not None:
+            # Before de-duplication: each process's first write-open counts.
+            stream = file_content.tee(stream, content)
         if agentsight and not args.snapshot_listeners:
             stream = announce_attach(stream, probe_name)
         if args.snapshot_listeners:
@@ -648,6 +675,8 @@ def main() -> int:
         if not stopping:
             log(f"{probe_name} exited ({code}); reattaching")
             time.sleep(POLL_SECONDS)
+    if content is not None:
+        content.stop()
     return 0
 
 

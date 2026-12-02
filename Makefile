@@ -63,6 +63,8 @@ test-python:
 		tools/listen/follow_container.py \
 		tools/listen/agentsight_adapter.py \
 		tools/listen/preflight.py \
+		tools/listen/file_content.py \
+		tests/file_content_acceptance.py \
 		tools/collect/follow_container_tls.py \
 		tools/skills/skill_scanner.py \
 		tools/forward/forward.py \

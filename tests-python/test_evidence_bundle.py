@@ -1180,8 +1180,11 @@ class ObservedListenersBundleTest(unittest.TestCase):
         # (RC-511); pack 17 reads OpenClaw's event_zstd events and the newest
         # transcripts past the file cap in tool_names (RC-530); pack 18 reads
         # image-layer files on layered roots and the interpreter's version, and
-        # takes several config paths (RC-549).
-        self.assertEqual(self.bundle(None)["rule_pack_version"], 19)
+        # takes several config paths (RC-549); pack 19 reads an agent's own
+        # restart as no gap (DR-320) and spells hosts without a trailing dot
+        # (DR-295); pack 20 adds served_fields and content_read to written
+        # files with RAIL_FILE_CONTENT on (DR-337).
+        self.assertEqual(self.bundle(None)["rule_pack_version"], 20)
 
     def test_the_method_and_notes_name_the_probe_that_wrote_the_file(self):
         # DR-170: `railmon listen` writes "probe": "agentsight" in its start

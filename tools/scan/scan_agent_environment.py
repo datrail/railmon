@@ -3166,6 +3166,25 @@ _FOLD_EXTENSION = re.compile(r"[^/]+(?P<extension>\.[A-Za-z0-9]{1,8})")
 # bundle. PATH_MAX is 4096, so an agent can make one; that is a gap (PARTIAL),
 # never a silent omission.
 FILE_PATH_MAX = 1024
+
+# Written-file content (DR-337 part 2). With RAIL_FILE_CONTENT on, `railmon
+# files` reads each file the agent writes and keeps, in this file in
+# RAIL_FILE_CONTENT_DIR, which served fields it holds and how it was last
+# read (tools/listen/file_content.py). A written entry then carries
+# `served_fields` (the sources found by any read, sorted) and
+# `content_read` (the latest read's outcome); no value, digest, size or
+# hash. Off, the default, entries are as before.
+FILE_CONTENT_RESULTS = "file-content.json"
+FILE_CONTENT_SCHEMA = "railmon-file-content/1"
+# A folded entry, or a path read several ways, says the least it can tell:
+# the first of these any of its files says. A written path with no result
+# yet (read two seconds after the write) or none at all is `unreadable`.
+FILE_CONTENT_OUTCOMES = ("no_tap", "unreadable", "gone", "too_large", "not_regular",
+                         "not_text", "served_truncated", "read")
+FILE_SERVED_FIELDS_MAX = 64
+FILE_SERVED_NAME_MAX = 256
+# Concrete paths remembered per folded entry, for their results.
+FILE_CONTENT_PATHS_PER_ENTRY = 4096
 # filesnoop's longest line: a 4096-byte path with every byte escaped as
 # \u00XX, its path_hex, and the fixed fields, about 33,000 characters.
 MAX_FILE_LINE = 65536
@@ -3339,7 +3358,8 @@ def ephemeral_file_template(path: str, temp_dirs: Iterable[str] = FILE_TEMP_DIRS
 
 
 def summarize_file_access(
-    lines: Iterable[str], now: datetime | None = None, temp_dirs: Iterable[str] = FILE_TEMP_DIRS
+    lines: Iterable[str], now: datetime | None = None, temp_dirs: Iterable[str] = FILE_TEMP_DIRS,
+    content: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Turn filesnoop's JSON lines into the files the sandbox opened (DR-154).
 
@@ -3386,7 +3406,11 @@ def summarize_file_access(
       one <dir>/*.<ext> entry each (`_fold_crowded_written_dirs`, DR-262)
       before the cap picks, and `dir_folded` says whether a listed entry is
       one; what still does not fit is dropped and counted as above;
-    - `lost` and the start/alive records mean what they do for listensnoop.
+    - `lost` and the start/alive records mean what they do for listensnoop;
+    - with `content` (RAIL_FILE_CONTENT on, DR-337), each written entry
+      also carries `served_fields` and `content_read` from the results of
+      the paths folded into it (`file_content_fields`), counted in the byte
+      budget. Without it, entries are exactly as they were.
 
     Produce the file with the image's `railmon files` (AgentSight's process
     probe in filesnoop's lines, DR-170), or filesnoop run in the agent's PID
@@ -3406,6 +3430,8 @@ def summarize_file_access(
     # the bundle's note can say a write was lost, not just "more files".
     unlisted_write_exec = unnamed_write_exec = 0
     tracked_reads = tracked_write_exec = 0
+    # The concrete paths written into each entry, for their content results.
+    concrete: dict[tuple[str, bool], set[str]] = {}
     health = _ProbeHealth("filesnoop")
     for line in lines:
         line = line.strip()
@@ -3450,6 +3476,7 @@ def summarize_file_access(
             unnamed += 1
             unnamed_write_exec += changes
             continue
+        opened_as = path
         path = fold_proc_pid(_printable(path, FILE_PATH_MAX))
         # A bytecode-cache write is tried before the temp patterns: in a temp
         # dir, a short id() suffix could otherwise fold by the module's name
@@ -3474,6 +3501,10 @@ def summarize_file_access(
             if not (seen[1] or seen[2]) and (merged[1] or merged[2]):
                 tracked_reads -= 1  # it moves classes; the total does not grow
                 tracked_write_exec += 1
+        if content is not None and access[1]:
+            paths = concrete.setdefault(key, set())
+            if len(paths) < FILE_CONTENT_PATHS_PER_ENTRY:
+                paths.add(opened_as)
         if template is not None:
             templated.add(key)
         if template is not None and len(collapsed) < FILE_ACCESS_TRACKED:
@@ -3481,7 +3512,7 @@ def summarize_file_access(
             if folded not in collapsed:
                 collapsed.add(folded)
                 folded_into[key] = folded_into.get(key, 0) + 1
-    dir_folded = _fold_crowded_written_dirs(files, templated)
+    dir_folded = _fold_crowded_written_dirs(files, templated, concrete)
     # Writes and execs first, then by path: the same set always yields the
     # same value, and a new read can only displace another read. Within the
     # byte budget, an entry too large to fit is skipped, not the rest.
@@ -3492,6 +3523,8 @@ def summarize_file_access(
         if len(kept) >= FILE_ACCESS_CAP:
             break
         entry = {"path": path, "read": read, "write": write, "exec": run, "layer": layer}
+        if content is not None and write:
+            entry.update(file_content_fields(layer, concrete.get((path, layer), set()), content))
         size = len(json.dumps(entry, separators=(",", ":"))) + FILE_ENTRY_OVERHEAD
         if used + size > FILE_ACCESS_BYTES:
             continue
@@ -3529,7 +3562,8 @@ def _file_entry_size(path: str, access: list[bool], layer: bool) -> int:
 
 
 def _fold_crowded_written_dirs(
-    files: dict[tuple[str, bool], list[bool]], templated: set[tuple[str, bool]]
+    files: dict[tuple[str, bool], list[bool]], templated: set[tuple[str, bool]],
+    concrete: dict[tuple[str, bool], set[str]] | None = None,
 ) -> set[tuple[str, bool]]:
     """Fold, in place, the groups of written or run entries sharing a
     directory, an extension and a layer into one <dir>/*.<ext> entry each
@@ -3561,12 +3595,107 @@ def _fold_crowded_written_dirs(
         for key in keys:
             union = [old or new for old, new in zip(union, files.pop(key))]
             templated.discard(key)
+            if concrete is not None and key in concrete:
+                paths = concrete.setdefault(folded_key, set())
+                for opened in concrete.pop(key):
+                    if len(paths) >= FILE_CONTENT_PATHS_PER_ENTRY:
+                        break
+                    paths.add(opened)
             size -= _file_entry_size(key[0], written[key], layer)
         count -= len(keys) - 1
         files[folded_key] = union
         size += _file_entry_size(folded_key[0], union, layer)
         made.add(folded_key)
     return made
+
+
+def file_content_fields(layer: bool, paths: Iterable[str],
+                        content: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """A written entry's `served_fields` and `content_read` (DR-337): the
+    sources any of its files was found holding, sorted, and the least its
+    files can tell (FILE_CONTENT_OUTCOMES' order). A layer entry's path is
+    the layer's, which no read reaches, so it is `unreadable`."""
+    paths = sorted(paths)
+    if layer or not paths:
+        return {"served_fields": [], "content_read": "unreadable"}
+    served: dict[str, dict[str, str]] = {}
+    outcomes = set()
+    for opened in paths:
+        result = content.get(opened)
+        if result is None:
+            outcomes.add("unreadable")
+            continue
+        outcomes.add(result["content_read"])
+        for source in result["served_fields"]:
+            served[json.dumps(source, sort_keys=True, separators=(",", ":"))] = source
+    return {
+        "served_fields": [served[key] for key in sorted(served)][:FILE_SERVED_FIELDS_MAX],
+        "content_read": next(o for o in FILE_CONTENT_OUTCOMES if o in outcomes),
+    }
+
+
+def _served_source(source: Any) -> dict[str, str] | None:
+    """A source as the reader wrote it, or None for anything else."""
+    if not isinstance(source, dict):
+        return None
+    for names in (("host", "method", "field"), ("server", "tool", "field")):
+        if set(source) == set(names) and all(
+            isinstance(source[n], str) and 0 < len(source[n]) <= FILE_SERVED_NAME_MAX for n in names
+        ):
+            return {n: _printable(source[n], FILE_SERVED_NAME_MAX) for n in names}
+    return None
+
+
+def resolve_file_content(args: argparse.Namespace) -> str | None:
+    """RAIL_FILE_CONTENT_DIR (or --file-content-dir) when RAIL_FILE_CONTENT
+    (or --file-content) is `on`, "" when it is on with no directory, else
+    None: off, the default."""
+    switch = first_nonempty(getattr(args, "file_content", None), os.environ.get("RAIL_FILE_CONTENT"))
+    if (switch or "off").strip().lower() != "on":
+        return None
+    return first_nonempty(getattr(args, "file_content_dir", None),
+                          os.environ.get("RAIL_FILE_CONTENT_DIR")) or ""
+
+
+def load_file_content(folder: str, container: str | None = None) -> dict[str, Any]:
+    """`railmon files`' content results: `{"reached": bool, "files": {path:
+    {"served_fields", "content_read"}}}`. Not reached (no directory, no
+    file yet, not one of ours, or written for another agent) leaves every
+    written entry `unreadable`, never "no fields"."""
+    unreached = {"reached": False, "files": {}}
+    if not folder:
+        print("[railmon scan] RAIL_FILE_CONTENT=on needs RAIL_FILE_CONTENT_DIR; "
+              "written files read as unreadable", file=sys.stderr)
+        return unreached
+    path = Path(folder).expanduser() / FILE_CONTENT_RESULTS
+    try:
+        document = strict_json_loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return unreached
+    except (OSError, ValueError) as exc:
+        print(f"[railmon scan] cannot read {path}: {exc}; written files read as unreadable",
+              file=sys.stderr)
+        return unreached
+    if not isinstance(document, dict) or document.get("schema_version") != FILE_CONTENT_SCHEMA \
+            or not isinstance(document.get("files"), dict):
+        return unreached
+    owner = document.get("container")
+    if container and owner and owner != container and not same_container(owner, container):
+        print(f"[railmon scan] {path} was written for {owner}, not {container}; "
+              "written files read as unreadable", file=sys.stderr)
+        return unreached
+    files: dict[str, dict[str, Any]] = {}
+    for opened, row in document["files"].items():
+        if not isinstance(opened, str) or not isinstance(row, dict):
+            continue
+        outcome = row.get("content_read")
+        fields = [_served_source(s) for s in row.get("served_fields") or []] \
+            if isinstance(row.get("served_fields"), list) else []
+        files[opened] = {
+            "served_fields": [s for s in fields if s is not None],
+            "content_read": outcome if outcome in FILE_CONTENT_OUTCOMES else "unreadable",
+        }
+    return {"reached": True, "files": files}
 
 
 def _bounded_lines(stream: Any, limit: int = MAX_LISTEN_LINE) -> Iterable[str]:
@@ -3628,12 +3757,15 @@ def load_listen_events(path: Path) -> dict[str, Any]:
         raise ScannerError(f"cannot read listensnoop events {path}: {exc}") from exc
 
 
-def load_file_events(path: Path, env: dict[str, str] | None = None) -> dict[str, Any]:
+def load_file_events(path: Path, env: dict[str, str] | None = None,
+                     content: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     # Streamed, like listensnoop's: filesnoop appends for as long as it runs.
-    # `env` is the scanned environment, for its $TMPDIR (`file_temp_dirs`).
+    # `env` is the scanned environment, for its $TMPDIR (`file_temp_dirs`);
+    # `content`, `load_file_content`'s files when RAIL_FILE_CONTENT is on.
     try:
         with path.open(encoding="utf-8", errors="replace") as stream:
-            return summarize_file_access(_bounded_lines(stream, MAX_FILE_LINE), temp_dirs=file_temp_dirs(env))
+            return summarize_file_access(_bounded_lines(stream, MAX_FILE_LINE), temp_dirs=file_temp_dirs(env),
+                                         content=content)
     except OSError as exc:
         raise ScannerError(f"cannot read filesnoop events {path}: {exc}") from exc
 
@@ -3725,6 +3857,8 @@ def collect_identity(args: argparse.Namespace, context: dict[str, Any]) -> dict[
         "observed_reach": None,
         "observed_listeners": None,
         "observed_file_access": None,
+        # RAIL_FILE_CONTENT on: `load_file_content`'s answer (DR-337).
+        "file_content": None,
     }
 
 
@@ -3808,9 +3942,14 @@ def scan(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any], dict
         check_probe_file_owner(Path(listen_file).expanduser(), getattr(args, "container", None))
         identity["observed_listeners"] = load_listen_events(Path(listen_file).expanduser())
     files_file = resolve_files_file(args)
+    content_dir = resolve_file_content(args)
+    if content_dir is not None:
+        identity["file_content"] = load_file_content(content_dir, getattr(args, "container", None))
     if files_file:
         check_probe_file_owner(Path(files_file).expanduser(), getattr(args, "container", None))
-        identity["observed_file_access"] = load_file_events(Path(files_file).expanduser(), context["env"])
+        identity["observed_file_access"] = load_file_events(
+            Path(files_file).expanduser(), context["env"],
+            content=identity["file_content"]["files"] if content_dir is not None else None)
     return context, payload, identity
 
 
@@ -5316,6 +5455,17 @@ def make_parser() -> argparse.ArgumentParser:
         help="`railmon files` JSON lines (AgentSight's process probe in filesnoop's lines, scoped to the agent's PID namespace) to "
         "summarise into the observed file access. Path and read/write/exec only; no file "
         "content. Defaults to RAIL_FILES_FILE.",
+    )
+    parser.add_argument(
+        "--file-content", choices=["on", "off"],
+        help="on: each written file in the observed file access also names the served fields "
+        "`railmon files` found in it and how it was last read (served_fields, content_read), "
+        "never its content (DR-337). Defaults to RAIL_FILE_CONTENT, else off.",
+    )
+    parser.add_argument(
+        "--file-content-dir",
+        help="RailMon's state directory `railmon files` keeps its content results in, read "
+        "only. Defaults to RAIL_FILE_CONTENT_DIR.",
     )
     parser.add_argument("--host-id", help="Host identity override. Defaults to RAIL_HOST_ID.")
     parser.add_argument(

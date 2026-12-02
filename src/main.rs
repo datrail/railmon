@@ -18,6 +18,7 @@ mod observed;
 mod pipeline;
 mod process_tree;
 mod sanitize;
+mod served;
 mod sink;
 
 use anyhow::{Context, Result};
@@ -151,6 +152,14 @@ struct Args {
     /// RAIL_COLLECT_SUMMARY_FILE. HTTP mode only.
     #[arg(long, value_name = "PATH")]
     summary_file: Option<PathBuf>,
+
+    /// RailMon's state directory for written-file content (DR-337): with
+    /// RAIL_FILE_CONTENT=on, keyed digests of the values each response
+    /// served, with the host, method and field they came from, and the
+    /// install key, both 0600, for `railmon files` to match written files
+    /// against. Defaults to RAIL_FILE_CONTENT_DIR. HTTP mode only.
+    #[arg(long, value_name = "DIR")]
+    file_content_dir: Option<PathBuf>,
 }
 
 /// SIGINT or SIGTERM, whichever comes first. Both mean "stop and flush": SIGTERM
@@ -418,6 +427,32 @@ async fn main() -> Result<()> {
             sink = sink.with_observed(summary);
         } else {
             log::warn!("--summary-file is for --mode http; raw events are not summarized");
+        }
+    }
+
+    if served::enabled_from(std::env::var("RAIL_FILE_CONTENT").ok().as_deref()) {
+        let dir = args.file_content_dir.clone().or_else(|| {
+            std::env::var_os("RAIL_FILE_CONTENT_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        });
+        match dir {
+            Some(_) if !matches!(args.mode, Mode::Http) => {
+                log::warn!("RAIL_FILE_CONTENT is for --mode http; served values are not kept")
+            }
+            Some(dir) => match served::ServedValues::open(&dir, flush_interval) {
+                Ok(store) => {
+                    log::info!("served values for written-file content: {}", dir.display());
+                    sink = sink.with_served(store);
+                }
+                Err(error) => {
+                    log::warn!("RAIL_FILE_CONTENT=on, but served values can't be kept: {error:#}")
+                }
+            },
+            None => log::warn!(
+                "RAIL_FILE_CONTENT=on needs --file-content-dir or RAIL_FILE_CONTENT_DIR; \
+                 served values are not kept"
+            ),
         }
     }
 

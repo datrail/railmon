@@ -548,10 +548,38 @@ def main() -> int:
     def tell(message: str) -> None:
         print(f"[agentsight adapter] {message}", file=sys.stderr, flush=True)
 
-    for line in adapt_stream(child.stdout, Adapter(args.mode, log=tell)):
-        sink.write(line)
-        sink.flush()
+    # RAIL_FILE_CONTENT=on (DR-337): each file seen written is read through
+    # the agent's root and matched against what it was served. Run this way,
+    # beside the agent in its PID namespace, the probe's host PIDs name no
+    # process here, so every file is read through one root:
+    # RAIL_FILE_CONTENT_ROOT, else the namespace's init's (/proc/1/root).
+    content = None
+    if args.mode == "files":
+        content = load_file_content().reader_from_env(
+            None, os.environ.get("RAIL_FILE_CONTENT_ROOT") or "/proc/1/root", tell)
+    try:
+        for line in adapt_stream(child.stdout, Adapter(args.mode, log=tell)):
+            sink.write(line)
+            sink.flush()
+            if content is not None:
+                content.note_line(line)
+    finally:
+        if content is not None:
+            content.stop()
     return child.wait()
+
+
+def load_file_content():
+    """file_content.py beside this file, loaded by path, as the scanner's
+    tests load this one."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "railmon_file_content", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                             "file_content.py"))
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
 
 
 if __name__ == "__main__":
