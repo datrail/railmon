@@ -266,22 +266,34 @@ def open_in_root(root_fd: int, path: str, flags: int, use_openat2: bool | None =
 
 def read_text(root_fd: int, path: str, use_openat2: bool | None = None
               ) -> tuple[str, str | None, tuple[int, int] | None]:
-    """(outcome, text, (mtime_ns, ctime_ns)) of one bounded read. Never
-    blocks on a FIFO or device: it is opened non-blocking and not read."""
+    """(outcome, text, (mtime_ns, ctime_ns)) of one bounded read. The path
+    is resolved to an O_PATH handle and its type checked first, so a FIFO
+    or device is never opened for reading; a regular file is then reopened
+    through that handle (/proc/self/fd), the same inode, for the read."""
     try:
-        fd = open_in_root(root_fd, path,
-                          os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY, use_openat2)
+        handle = open_in_root(root_fd, path, os.O_PATH, use_openat2)
     except OSError as exc:
         if exc.errno in (errno.ENOENT, errno.ENOTDIR):
             return "gone", None, None
         return "unreadable", None, None
     try:
-        info = os.fstat(fd)
+        info = os.fstat(handle)
         times = (info.st_mtime_ns, info.st_ctime_ns)
         if not stat.S_ISREG(info.st_mode):
             return "not_regular", None, times
         if info.st_size > MAX_READ:
             return "too_large", None, times
+        try:
+            fd = os.open(f"/proc/self/fd/{handle}",
+                         os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
+        except OSError:
+            return "unreadable", None, times
+    finally:
+        os.close(handle)
+    try:
+        again = os.fstat(fd)
+        if (again.st_dev, again.st_ino) != (info.st_dev, info.st_ino) or not stat.S_ISREG(again.st_mode):
+            return "unreadable", None, times
         chunks = []
         size = 0
         while size <= MAX_READ:
@@ -321,15 +333,32 @@ def stat_in_root(root_fd: int, path: str) -> tuple[int, int] | None:
 # ── the collector's served digests ───────────────────────────────────────
 
 
+# How long after the newest evicted value was last served a file's
+# modification still makes its read `served_truncated`.
+TRUNCATION_HORIZON = 24 * 3600
+
+
 class Served:
     """served.json as the collector wrote it, with the install key."""
 
     def __init__(self, key: bytes, sources: list[dict[str, str]],
-                 values: dict[bytes, list[int]], evicted: int) -> None:
+                 values: dict[bytes, list[int]], evicted_through: int = 0) -> None:
         self.key = key
         self.sources = sources
         self.values = values
-        self.evicted = evicted
+        self.evicted_through = evicted_through
+
+    def truncates(self, times: tuple[int, int] | None) -> bool:
+        """Whether a read may miss a field the collector dropped: something
+        was evicted, and the file was modified less than TRUNCATION_HORIZON
+        after the newest evicted value was last served. A file modified
+        later would hold an evicted value only from a response a day or more
+        before it, which this rule doesn't count (documented limit)."""
+        if not self.evicted_through:
+            return False
+        if times is None:
+            return True
+        return times[0] // 1_000_000_000 < self.evicted_through + TRUNCATION_HORIZON
 
     def match(self, text: str) -> set[str]:
         """The sources, as canonical JSON, whose values `text` holds."""
@@ -367,8 +396,9 @@ def load_served(folder: str) -> Served | None:
             values[bytes.fromhex(row[0])] = [int(i) for i in row[1]]
         except (TypeError, ValueError, IndexError):
             continue
-    evicted = document.get("evicted")
-    return Served(key, sources, values, evicted if isinstance(evicted, int) else 0)
+    through = document.get("evicted_through")
+    return Served(key, sources, values,
+                  through if isinstance(through, int) and not isinstance(through, bool) else 0)
 
 
 # ── the reader `railmon files` runs ───────────────────────────────────────
@@ -540,55 +570,90 @@ class ContentReader:
             self._served_stamp = stamp if self._served is not None else None
         return self._served
 
-    def read(self, path: str) -> None:
-        """One read of `path`, its result folded into what is kept."""
-        root = self._root_for(path)
-        entry = self.files.setdefault(path, {"served": set(), "content_read": None, "times": None})
+    def _examine(self, path: str, root: int | None
+                 ) -> tuple[str, set[str], tuple[int, int] | None]:
+        """One read of `path` and its match, outside the lock: (outcome,
+        sources found, times). The content goes no further than this."""
         if root is None:
-            outcome, text, times = "unreadable", None, None
-        else:
-            outcome, text, times = read_text(root, path)
+            return "unreadable", set(), None
+        outcome, text, times = read_text(root, path)
+        found: set[str] = set()
         if outcome == "read":
             served = self.served()
             if served is None:
                 outcome = "no_tap"
             else:
-                entry["served"] |= served.match(text or "")
-                if served.evicted:
+                found = served.match(text or "")
+                if served.truncates(times):
                     outcome = "served_truncated"
-        text = None  # the content goes no further
-        if entry["content_read"] != outcome or entry["times"] != times:
+        return outcome, found, times
+
+    def _fold(self, path: str, outcome: str, found: set[str],
+              times: tuple[int, int] | None) -> None:
+        """A read's result into what is kept, under the lock."""
+        entry = self.files.setdefault(path, {"served": set(), "content_read": None, "times": None})
+        if entry["content_read"] != outcome or entry["times"] != times or not found <= entry["served"]:
             self.dirty = True
+        entry["served"] |= found
         entry["content_read"] = outcome
         entry["times"] = times
 
+    def read(self, path: str) -> None:
+        """One read of `path`, folded in (the caller holds no lock)."""
+        with self.lock:
+            root = self._root_for(path)
+            root = os.dup(root) if root is not None else None
+        try:
+            result = self._examine(path, root)
+        finally:
+            if root is not None:
+                os.close(root)
+        with self.lock:
+            self._fold(path, *result)
+
     def tick(self) -> None:
+        """Due reads, then a rescan when one is due. Reads and matches run
+        outside the lock, so the probe's stream (`note_line`, `saw_write`)
+        never waits on a large file; the roots they use are duplicated
+        under the lock, so a new attach can't close one mid-read."""
         now = self.clock()
         with self.lock:
             ready = [path for path, when in self.due.items() if when <= now]
             for path in ready:
                 del self.due[path]
-                self.read(path)
+            candidates = []
             if now - self.last_rescan >= self.rescan_every:
                 self.last_rescan = now
-                self._rescan()
+                candidates = [(path, entry["content_read"], entry["times"])
+                              for path, entry in self.files.items()
+                              if path not in self.due and path not in ready
+                              and entry["content_read"] is not None]
+            dups: dict[int, int] = {}
+            roots: dict[str, int | None] = {}
+            for path in ready + [c[0] for c in candidates]:
+                root = self._root_for(path)
+                if root is not None and root not in dups:
+                    dups[root] = os.dup(root)
+                roots[path] = dups.get(root) if root is not None else None
+        results: dict[str, tuple[str, set[str], tuple[int, int] | None]] = {}
+        try:
+            for path in ready:
+                results[path] = self._examine(path, roots.get(path))
+            for path, last_read, last_times in candidates:
+                root = roots.get(path)
+                if root is None:
+                    continue
+                times = stat_in_root(root, path)
+                if (times is None and last_read != "gone") or (times is not None and times != last_times):
+                    results[path] = self._examine(path, root)
+        finally:
+            for fd in dups.values():
+                os.close(fd)
+        with self.lock:
+            for path, result in results.items():
+                self._fold(path, *result)
             if self.dirty:
                 self._write()
-
-    def _rescan(self) -> None:
-        """Read again each followed path whose times moved, once."""
-        for path, entry in self.files.items():
-            if path in self.due or entry["content_read"] is None:
-                continue
-            root = self._root_for(path)
-            if root is None:
-                continue
-            times = stat_in_root(root, path)
-            if times is None:
-                if entry["content_read"] != "gone":
-                    self.read(path)
-            elif times != entry["times"]:
-                self.read(path)
 
     def document(self) -> dict[str, Any]:
         files = {}

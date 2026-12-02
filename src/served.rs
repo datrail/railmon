@@ -20,8 +20,13 @@
 //! the state directory, 0600, and never logged. `served.json` beside it is
 //! rewritten at most every few seconds, 0600, and read back at start, so a
 //! restart keeps what was served. Past [`MAX_VALUES`] the least recently
-//! served values go first and `evicted` counts them; the reader then says
-//! `served_truncated` rather than `read`.
+//! served values go first: `evicted` counts them and `evicted_through` is
+//! the latest time (Unix seconds) any of them was last served. The reader
+//! says `served_truncated` for a read of a file modified less than 24 hours
+//! after that time (a value the agent could have taken from a response that
+//! recent may be gone); a file written later than that is read as `read`,
+//! since what it holds from an evicted value would be a day old or more.
+//! Each row of `values` is `[digest, [source, ...], last served]`.
 
 use anyhow::{Context, Result};
 use icu_normalizer::ComposingNormalizerBorrowed;
@@ -281,16 +286,40 @@ fn walk(value: &Value, path: &mut String, depth: usize, out: &mut Vec<(String, S
         Value::Object(map) => {
             let len = path.len();
             for (key, item) in map {
-                if !path.is_empty() {
-                    path.push('.');
+                if schema_key(key) {
+                    if !path.is_empty() {
+                        path.push('.');
+                    }
+                    path.push_str(key);
+                } else {
+                    // A key that is data (an email, a phone, an id) names
+                    // nothing: the map's values are one field, `{}`, as an
+                    // array's are `[]`, and the key never reaches the bundle.
+                    path.push_str("{}");
                 }
-                path.push_str(key);
                 walk(item, path, depth + 1, out);
                 path.truncate(len);
             }
         }
         Value::Bool(_) | Value::Null => {}
     }
+}
+
+/// A key a schema would name a field by: an identifier (`email`,
+/// `phone_number`, `x-request-id`) of at most 64 characters, with at most
+/// three digits in all, so `line2` and `ipv4` are names while an email, a
+/// phone number, a UUID, a timestamp or a numeric id are data. A key that
+/// is a person's name spelled as an identifier (`rosa_galloway`) still
+/// passes: no rule tells it from a field name.
+pub fn schema_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    key.len() <= 64
+        && (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && key.chars().filter(char::is_ascii_digit).count() <= 3
 }
 
 fn push_leaf(path: &str, text: String, out: &mut Vec<(String, String)>) {
@@ -374,7 +403,33 @@ fn mcp_leaves(documents: &[Value], out: &mut Vec<(String, String)>) {
     }
 }
 
-fn model_provider(host: &str, path: &str) -> bool {
+/// Whether a response body is a model API's: a chat or text completion
+/// (`choices`, `object: chat.completion*`), a Responses API reply
+/// (`object: response`, `output`), an Anthropic message or its stream
+/// events (`type: message` with `role: assistant`, `message_*`,
+/// `content_block_*`), or Gemini's `candidates`.
+fn model_reply(documents: &[Value]) -> bool {
+    documents.iter().any(|doc| {
+        let text = |key: &str| doc.get(key).and_then(Value::as_str).unwrap_or("");
+        let object = text("object");
+        let kind = text("type");
+        doc.get("choices").is_some_and(Value::is_array)
+            || doc.get("candidates").is_some_and(Value::is_array)
+            || object.starts_with("chat.completion")
+            || object == "text_completion"
+            || (object == "response" && doc.get("output").is_some())
+            || (kind == "message" && text("role") == "assistant")
+            || kind.starts_with("message_")
+            || kind.starts_with("content_block_")
+            || kind.starts_with("response.")
+    })
+}
+
+/// A known model provider's host, or a model API path whose reply is
+/// shaped like a model's (a proxy or a local model server). A path alone
+/// isn't enough: Microsoft Graph's `/v1.0/me/messages` and Gmail's
+/// `/users/me/messages` end the same way and serve mail.
+fn model_provider(host: &str, path: &str, documents: &[Value]) -> bool {
     let host = host.to_ascii_lowercase();
     let host = host.split(':').next().unwrap_or("");
     if MODEL_HOSTS.contains(&host)
@@ -387,7 +442,7 @@ fn model_provider(host: &str, path: &str) -> bool {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    MODEL_PATHS.iter().any(|p| path.ends_with(p))
+    MODEL_PATHS.iter().any(|p| path.ends_with(p)) && model_reply(documents)
 }
 
 // ── the store ────────────────────────────────────────────────────────────
@@ -395,6 +450,8 @@ fn model_provider(host: &str, path: &str) -> bool {
 struct Entry {
     sources: Vec<u32>,
     seq: u64,
+    /// When it was last served, in Unix seconds.
+    served_at: u64,
 }
 
 pub struct ServedValues {
@@ -407,6 +464,9 @@ pub struct ServedValues {
     order: BTreeMap<u64, [u8; 32]>,
     seq: u64,
     evicted: u64,
+    /// The latest `served_at` of any evicted value: a value last served
+    /// after it is still kept. 0 when nothing was evicted.
+    evicted_through: u64,
     dirty: bool,
     interval: Duration,
     last_write: Instant,
@@ -434,6 +494,7 @@ impl ServedValues {
             order: BTreeMap::new(),
             seq: 0,
             evicted: 0,
+            evicted_through: 0,
             dirty: true,
             interval: interval.max(MIN_WRITE_INTERVAL),
             last_write: Instant::now(),
@@ -475,6 +536,7 @@ impl ServedValues {
             let Some(digest) = row.get(0).and_then(Value::as_str).and_then(unhex) else {
                 continue;
             };
+            let served_at = row.get(2).and_then(Value::as_u64).unwrap_or(0);
             for index in row
                 .get(1)
                 .and_then(Value::as_array)
@@ -483,7 +545,7 @@ impl ServedValues {
                 .filter_map(Value::as_u64)
             {
                 if let Some(Some(source)) = sources.get(index as usize) {
-                    self.insert(digest, source.clone());
+                    self.insert(digest, source.clone(), served_at);
                 }
             }
         }
@@ -497,6 +559,12 @@ impl ServedValues {
         self.evicted = self
             .evicted
             .saturating_add(previous.get("evicted").and_then(Value::as_u64).unwrap_or(0));
+        self.evicted_through = self.evicted_through.max(
+            previous
+                .get("evicted_through")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+        );
         true
     }
 
@@ -525,11 +593,8 @@ impl ServedValues {
         let Some(host) = crate::observed::normalize_host(&destination) else {
             return;
         };
-        if model_provider(&host, &path) {
-            return;
-        }
         let documents = body_documents(response.get("body"));
-        if documents.is_empty() {
+        if documents.is_empty() || model_provider(&host, &path, &documents) {
             return;
         }
         let mut found = Vec::new();
@@ -559,15 +624,16 @@ impl ServedValues {
                 }
             }
         };
+        let served_at = unix_now();
         for (field, text) in found {
             for message in value_messages(&text) {
                 let digest = hmac_sha256(&self.key, message.as_bytes());
-                self.insert(digest, source.with_field(field.clone()));
+                self.insert(digest, source.with_field(field.clone()), served_at);
             }
         }
     }
 
-    fn insert(&mut self, digest: [u8; 32], source: Source) {
+    fn insert(&mut self, digest: [u8; 32], source: Source, served_at: u64) {
         let index = match self.source_index.get(&source) {
             Some(&index) => Some(index),
             None if self.sources.len() < MAX_SOURCES => {
@@ -584,6 +650,7 @@ impl ServedValues {
             Some(entry) => {
                 self.order.remove(&entry.seq);
                 entry.seq = seq;
+                entry.served_at = entry.served_at.max(served_at);
                 if let Some(index) = index {
                     if !entry.sources.contains(&index)
                         && entry.sources.len() < MAX_SOURCES_PER_VALUE
@@ -599,7 +666,9 @@ impl ServedValues {
                 };
                 if self.values.len() >= MAX_VALUES {
                     if let Some((_, oldest)) = self.order.pop_first() {
-                        self.values.remove(&oldest);
+                        if let Some(gone) = self.values.remove(&oldest) {
+                            self.evicted_through = self.evicted_through.max(gone.served_at);
+                        }
                         self.evicted = self.evicted.saturating_add(1);
                     }
                 }
@@ -608,6 +677,7 @@ impl ServedValues {
                     Entry {
                         sources: vec![index],
                         seq,
+                        served_at,
                     },
                 );
             }
@@ -651,7 +721,7 @@ impl ServedValues {
                     })
                 })
                 .collect();
-            values.push(json!([hex(digest), indexes]));
+            values.push(json!([hex(digest), indexes, entry.served_at]));
         }
         json!({
             "schema_version": SCHEMA_VERSION,
@@ -659,6 +729,7 @@ impl ServedValues {
             "started_at": self.started_at,
             "generated_at": now(),
             "evicted": self.evicted,
+            "evicted_through": self.evicted_through,
             "sources": sources,
             "values": values,
         })
@@ -746,6 +817,12 @@ fn read_key(path: &Path) -> Result<Option<[u8; 32]>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
     }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn now() -> String {
@@ -916,6 +993,160 @@ mod tests {
         );
     }
 
+    fn all_sources(doc: &Value) -> Vec<String> {
+        doc["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["field"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_map_keyed_by_data_is_one_field_and_its_keys_never_leave() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ServedValues::open(dir.path(), Duration::ZERO).unwrap();
+        store.note(&pair(
+            "crm.example",
+            "GET",
+            "/x",
+            200,
+            json!({
+                "customers": {"alice@acme.com": {"ssn": "123-45-6789", "name": "Alice Acme"}},
+                "by_phone": {"+12025550157": {"note": "called back twice"}},
+                "by_id": {"3f2a9c1e-8b7d-4e2f-9a1b-2c3d4e5f6a7b": {"city": "Springfield"},
+                          "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d": {"city": "Shelbyville"},
+                          "123456": {"city": "Ogdenville"}},
+                "line2": "Apartment 4B Main",
+            }),
+        ));
+        store.finish();
+        let doc = served(dir.path());
+        let mut fields = all_sources(&doc);
+        fields.sort();
+        assert_eq!(
+            fields,
+            vec![
+                "by_id{}.city",
+                "by_phone{}.note",
+                "customers{}.name",
+                "customers{}.ssn",
+                "line2"
+            ]
+        );
+        let text = std::fs::read_to_string(dir.path().join(SERVED_FILE)).unwrap();
+        for key in [
+            "alice",
+            "acme",
+            "12025550157",
+            "3f2a9c1e",
+            "a1b2c3d4",
+            "123456",
+        ] {
+            assert!(!text.contains(key), "{key} in {text}");
+        }
+        for key in [
+            "email",
+            "phone_number",
+            "x-request-id",
+            "line2",
+            "_id",
+            "ipv4",
+        ] {
+            assert!(schema_key(key), "{key}");
+        }
+        for key in [
+            "alice@acme.com",
+            "+12025550157",
+            "2026-12-02",
+            "123456",
+            "",
+            "a b",
+            "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+            "user_20261202",
+        ] {
+            assert!(!schema_key(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_mail_listing_is_kept_and_a_proxied_model_reply_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ServedValues::open(dir.path(), Duration::ZERO).unwrap();
+        // Microsoft Graph's and Gmail's mail listings end in /messages.
+        store.note(&pair(
+            "graph.microsoft.com",
+            "GET",
+            "/v1.0/me/messages?$top=5",
+            200,
+            json!({"value": [{"subject": "Quarterly numbers attached",
+                              "from": {"emailAddress": {"address": "rosa@example.com"}}}]}),
+        ));
+        store.note(&pair(
+            "gmail.googleapis.com",
+            "GET",
+            "/gmail/v1/users/me/messages",
+            200,
+            json!({"messages": [{"id": "18c2f0a9", "threadId": "thread-abcdef"}]}),
+        ));
+        // The same path on a proxy, answered by a model: skipped.
+        let openai = json!({"object": "chat.completion", "choices": [
+            {"message": {"role": "assistant", "content": "Model Only Phrase"}}]});
+        let anthropic = json!({"type": "message", "role": "assistant",
+                               "content": [{"type": "text", "text": "Model Only Phrase"}]});
+        let responses = json!({"object": "response", "output": [{"type": "message",
+            "content": [{"type": "output_text", "text": "Model Only Phrase"}]}]});
+        store.note(&pair(
+            "llm-proxy.internal",
+            "POST",
+            "/v1/chat/completions",
+            200,
+            openai,
+        ));
+        store.note(&pair(
+            "llm-proxy.internal",
+            "POST",
+            "/v1/messages",
+            200,
+            anthropic,
+        ));
+        store.note(&pair(
+            "llm-proxy.internal",
+            "POST",
+            "/v1/responses",
+            200,
+            responses,
+        ));
+        let stream = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"role\":\"assistant\"}}\n\n\
+                      event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"Model Only Phrase\"}}\n\n";
+        store.note(&pair(
+            "llm-proxy.internal",
+            "POST",
+            "/v1/messages",
+            200,
+            json!({"raw": stream}),
+        ));
+        store.finish();
+        let doc = served(dir.path());
+        let hosts: std::collections::BTreeSet<&str> = doc["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["host"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            hosts.into_iter().collect::<Vec<_>>(),
+            vec!["gmail.googleapis.com", "graph.microsoft.com"]
+        );
+        assert_eq!(
+            sources_of(&doc, &store.key(), "Quarterly numbers attached"),
+            vec![
+                json!({"host": "graph.microsoft.com", "method": "GET", "field": "value[].subject"})
+            ]
+        );
+        assert!(sources_of(&doc, &store.key(), "Model Only Phrase").is_empty());
+    }
+
     #[test]
     fn model_output_errors_and_runtime_rows_are_handled() {
         let dir = tempfile::tempdir().unwrap();
@@ -928,12 +1159,15 @@ mod tests {
             200,
             body.clone(),
         ));
+        // A local model server: its path and a model-shaped reply.
         store.note(&pair(
             "llm.local:8080",
             "POST",
             "/v1/chat/completions",
             200,
-            body.clone(),
+            json!({"object": "chat.completion",
+                   "choices": [{"message": {"role": "assistant",
+                                            "content": "rosa.galloway57@example.com"}}]}),
         ));
         store.note(&pair("crm.example", "GET", "/x", 404, body.clone()));
         store.finish();
@@ -989,10 +1223,10 @@ mod tests {
         for i in 0..MAX_VALUES as u32 + 2 {
             let mut digest = [0u8; 32];
             digest[..4].copy_from_slice(&i.to_be_bytes());
-            store.insert(digest, source.clone());
+            store.insert(digest, source.clone(), 1_000 + u64::from(i));
             if i == 2 {
                 // Served again: no longer the least recent.
-                store.insert([0u8; 32], source.clone());
+                store.insert([0u8; 32], source.clone(), 5_000);
             }
         }
         assert_eq!(store.values.len(), MAX_VALUES);
@@ -1002,7 +1236,14 @@ mod tests {
         one[..4].copy_from_slice(&1u32.to_be_bytes());
         assert!(!store.values.contains_key(&one));
         store.finish();
+        // The newest of the evicted (#1 and #2) was last served at 1_002.
+        assert_eq!(store.evicted_through, 1_002);
         assert_eq!(served(dir.path())["evicted"], 2);
+        assert_eq!(served(dir.path())["evicted_through"], 1_002);
+        // Kept across a restart.
+        drop(store);
+        let again = ServedValues::open(dir.path(), Duration::ZERO).unwrap();
+        assert_eq!(again.evicted_through, 1_002);
     }
 
     #[test]

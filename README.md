@@ -364,8 +364,12 @@ model provider (an MCP tool result's text parsed as JSON when it is) and
 keeps, for each string or number of 6 to 256 characters and 1 to 8 words,
 an HMAC-SHA256 under an install key generated once in that directory, with
 the host, method and JSON field path it came from (`email`,
-`profiles[].ref`), or the MCP server's host, tool and field; never a URL
-path or a value. Past 65,536 values the least recently served go first.
+`profiles[].ref`; a map key that is data, such as an email, a phone or an
+id, is `{}`: `customers{}.ssn`), or the MCP server's host, tool and field;
+never a URL path or a value. A model API path (`/chat/completions`,
+`/messages`, `/responses`) on another host is skipped only when its reply is
+shaped like a model's, so a mail API's `/me/messages` counts. Past 65,536
+values the least recently served go first.
 `files` reads each file the probe saw opened for writing, through the
 agent's root (links resolve inside it), about 2 seconds after the write and
 again when its modification or change time moves (checked every
@@ -375,8 +379,9 @@ The content is dropped after the match. The entry then carries
 `served_fields`, the sources found by any read (it only grows), and
 `content_read`, the latest read's outcome: `read`, `gone`, `too_large`,
 `not_regular`, `not_text`, `unreadable` (a layer entry, or a path not read
-yet), `no_tap` (`collect` kept nothing) or `served_truncated` (older values
-were dropped, so a field may be missing). No value, digest, size or hash is
+yet), `no_tap` (`collect` kept nothing) or `served_truncated` (the file was
+modified less than 24 hours after the newest dropped value was last served,
+so a field may be missing). No value, digest, size or hash is
 in the bundle, and the directory's files are 0600. The bundle's
 `inputs_attempted` lists a `file_content` source while it is on. Off, entries
 are exactly as before. A deployment that registers with Rail Center keeps it

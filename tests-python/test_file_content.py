@@ -67,7 +67,7 @@ PROFILE = {"name": "Rosa Galloway", "email": "rosa.galloway57@example.com",
            "phone": "+1-202-555-0157", "ref": "TICKET-88412"}
 
 
-def write_served(folder: Path, values: dict[str, str] = PROFILE, evicted: int = 0) -> None:
+def write_served(folder: Path, values: dict[str, str] = PROFILE, evicted_through: int = 0) -> None:
     """served.json as the collector writes it (src/served.rs), for these
     values under SOURCES: one digest per stored message."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -80,7 +80,8 @@ def write_served(folder: Path, values: dict[str, str] = PROFILE, evicted: int = 
     (folder / content.SERVED_FILE).write_text(json.dumps({
         "schema_version": content.SERVED_SCHEMA, "source": "railmon collect",
         "started_at": "2026-12-02T08:00:00Z", "generated_at": "2026-12-02T08:00:00Z",
-        "evicted": evicted, "sources": sources, "values": rows}))
+        "evicted": 1 if evicted_through else 0, "evicted_through": evicted_through,
+        "sources": sources, "values": rows}))
 
 
 def opened(path: str, write: bool = True, pid: int = 7, **extra) -> str:
@@ -164,10 +165,12 @@ class ReadTest(unittest.TestCase):
         inside.write_text("inside\n")
         self.assertEqual(self.read("/work/abs.md"), [("read", "inside\n")] * 2)
 
-    def test_a_fifo_is_not_regular_and_does_not_block(self):
+    def test_a_fifo_is_not_regular_and_never_opened_to_read(self):
         os.mkfifo(self.root / "work" / "pipe")
         started = time.monotonic()
-        self.assertEqual(self.read("/work/pipe"), [("not_regular", None)] * 2)
+        with mock.patch.object(content, "open_in_root", wraps=content.open_in_root) as spy:
+            self.assertEqual(self.read("/work/pipe"), [("not_regular", None)] * 2)
+        self.assertEqual({c.args[2] for c in spy.call_args_list}, {os.O_PATH})
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual(self.read("/work"), [("not_regular", None)] * 2)
 
@@ -263,12 +266,50 @@ class ReaderTest(unittest.TestCase):
         reader.saw_write("/work/note.md", 7)
         self.advance(reader, 3)
         self.assertEqual(self.results()["/work/note.md"]["content_read"], "no_tap")
-        write_served(self.state, evicted=3)
+        # Values were dropped an hour before the file was written: a field
+        # may be missing.
+        write_served(self.state, evicted_through=int(time.time()) - 3600)
         reader.saw_write("/work/note.md", 8)
         self.advance(reader, 3)
         row = self.results()["/work/note.md"]
         self.assertEqual((row["content_read"], row["served_fields"]),
                          ("served_truncated", [SOURCES["name"]]))
+        # Dropped two days before it: what it holds would be older than the
+        # horizon, so the read is a plain `read`.
+        write_served(self.state, evicted_through=int(time.time()) - 2 * 86400)
+        os.utime(self.root / "work" / "note.md")
+        reader.saw_write("/work/note.md", 9)
+        self.advance(reader, 3)
+        self.assertEqual(self.results()["/work/note.md"]["content_read"], "read")
+
+    def test_a_slow_read_does_not_block_the_probe_stream(self):
+        import threading
+        write_served(self.state)
+        (self.root / "work" / "big.md").write_text("Rosa Galloway\n")
+        reader = self.reader()
+        reader.saw_write("/work/big.md", 7)
+        self.now[0] += 3
+        started, release = threading.Event(), threading.Event()
+        real = content.read_text
+
+        def slow(*args, **kwargs):
+            started.set()
+            release.wait(10)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(content, "read_text", slow):
+            ticking = threading.Thread(target=reader.tick)
+            ticking.start()
+            self.assertTrue(started.wait(5))
+            began = time.monotonic()
+            reader.saw_write("/work/other.md", 8)
+            reader.note_line(opened("/work/third.md"))
+            self.assertLess(time.monotonic() - began, 0.5)
+            self.assertTrue(ticking.is_alive())
+            release.set()
+            ticking.join(10)
+        self.assertEqual(self.results()["/work/big.md"]["served_fields"], [SOURCES["name"]])
+        self.assertEqual(set(reader.due), {"/work/other.md", "/work/third.md"})
 
     def test_results_survive_a_restart_but_not_another_agent(self):
         write_served(self.state)
@@ -359,15 +400,20 @@ class ScanTest(unittest.TestCase):
         self.assertTrue(written)
         self.assertTrue(all(e["content_read"] == "unreadable" for e in written))
 
-    def test_off_is_byte_identical(self):
-        before = scanner.summarize_file_access(self.LINES)
-        self.assertEqual(json.dumps(scanner.summarize_file_access(self.LINES, content=None)),
-                         json.dumps(before))
-        self.assertFalse(any("served_fields" in e or "content_read" in e for e in before["files"]))
-        off = evidence_bundle.build_evidence_bundle(scan_args(), self_context(), {"host_id": "h-1",
-                                                    "sandbox_name": "agent"}, scan_identity(before))
-        self.assertNotIn("file_content", off["inputs_attempted"])
-        self.assertNotIn("served_fields", off["attributes"]["observed_file_access"]["method"])
+    def test_off_is_byte_identical_to_master(self):
+        """Against what origin/master (67c5c04, before DR-337) wrote for the
+        same lines: tests-python/fixtures/file-content-off.expected.json,
+        made by running that commit's scanner from `git show` in memory, so
+        a change to today's code can't move both sides at once."""
+        expected = json.loads((ROOT / "tests-python" / "fixtures" / "file-content-off.expected.json")
+                              .read_text(encoding="utf-8"))
+        off = scanner.summarize_file_access(self.LINES)
+        self.assertEqual(json.dumps(off), expected["summary_json"])
+        bundle = evidence_bundle.build_evidence_bundle(scan_args(), self_context(), {"host_id": "h-1",
+                                                       "sandbox_name": "agent"}, scan_identity(off))
+        self.assertEqual(json.dumps(bundle["attributes"]["observed_file_access"]), expected["attribute_json"])
+        self.assertEqual(json.dumps(bundle["inputs_attempted"]), expected["inputs_attempted_json"])
+        off = bundle
         v2 = composer.with_window(off["attributes"])
         self.assertEqual(v2["observed_file_access"]["window"], {"union": ["exec", "read", "write"]})
 

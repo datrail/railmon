@@ -407,7 +407,7 @@
           }
         }
       },
-      "$comment": "The files the sandbox opened, as the kernel saw them (observed_file_access): one entry per (path, layer), read/write/exec the union of every open. ANSWERED and PARTIAL carry this list; RailMon writes null for ABSENT and BLIND. The whole value must also stay under 262144 bytes as compact JSON — checked in code, not here (see the top-level $comment). With RAIL_FILE_CONTENT on (DR-337), a written entry also carries served_fields (the sources whose served values a read of the file found, sorted, growing only) and content_read (the latest read's outcome: read; gone; too_large past 1 MiB; not_regular for a FIFO, device or directory; not_text; unreadable, including a layer entry or a path not read yet; no_tap when the collector kept no served values; served_truncated when it had dropped the least recently served past its cap, so a field may be missing). Off, neither is present."
+      "$comment": "The files the sandbox opened, as the kernel saw them (observed_file_access): one entry per (path, layer), read/write/exec the union of every open. ANSWERED and PARTIAL carry this list; RailMon writes null for ABSENT and BLIND. The whole value must also stay under 262144 bytes as compact JSON — checked in code, not here (see the top-level $comment). With RAIL_FILE_CONTENT on (DR-337), a written entry also carries served_fields (the sources whose served values a read of the file found, sorted, growing only) and content_read (the latest read's outcome: read; gone; too_large past 1 MiB; not_regular for a FIFO, device or directory; not_text; unreadable, including a layer entry or a path not read yet; no_tap when the collector kept no served values; served_truncated when the file was modified less than 24 hours after the newest value the collector dropped past its cap was last served, so a field may be missing). Off, neither is present."
     },
     "egress_containment_value": {
       "type": "object",
@@ -1157,7 +1157,7 @@
       }
     },
     "served_source": {
-      "$comment": "Where a value written into a file was served (DR-337): the response's host, HTTP method and JSON field path (`email`, `profiles[].ref`), or for an MCP tool result the server (its host), tool and field. Names only: never the value, a digest of it, or the URL path.",
+      "$comment": "Where a value written into a file was served (DR-337): the response's host, HTTP method and JSON field path (`email`, `profiles[].ref`; a key that is data rather than a name, such as an email, a phone or an id, is written `{}`: `customers{}.ssn`), or for an MCP tool result the server (its host), tool and field. Names only: never the value, a digest of it, or the URL path.",
       "type": "object",
       "required": [
         "field"
