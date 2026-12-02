@@ -374,7 +374,7 @@ values the least recently served go first.
 agent's root (links resolve inside it), about 2 seconds after the write and
 again when its modification or change time moves, or when `collect` writes
 served values newer than the ones it was matched against and the file was
-modified or changed after those (checked every `RAIL_FILE_CONTENT_RESCAN` seconds, 10
+changed (its ctime) after those (checked every `RAIL_FILE_CONTENT_RESCAN` seconds, 10
 by default), so a note written right after the fetch, before `collect`'s
 next write, is still matched. It follows up to 16,384 written paths; a new
 one past that frees paths holding no served field first (gone ones before

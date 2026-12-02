@@ -415,7 +415,7 @@ RESCAN_SECONDS = 10.0
 TRACKED = 16384
 # A value is in served.json only after the collector's next write (5 s or
 # more after it was served), so a file read before then is matched again
-# when served.json changes, if it was modified or changed after (less this
+# when served.json changes, if it was changed (ctime) after (less this
 # slack) the served.json it was last matched against: only then can it hold
 # a value the newer one adds.
 SERVED_SLACK_NS = 2 * 1_000_000_000
@@ -642,12 +642,13 @@ class ContentReader:
 
     @staticmethod
     def _stale_match(entry: dict[str, Any], served_mtime: int) -> bool:
-        """Whether a newer served.json may hold a value this file has. The
-        file's change time counts as well as its modification time, since
-        the agent can set the latter back (`cp -p`) but not the former."""
+        """Whether a newer served.json may hold a value this file has. By
+        the file's change time: the agent can set its modification time
+        back (`cp -p`) or ahead (`touch -d`), but not the change time, which
+        any write or utime moves to now."""
         return (served_mtime > 0 and entry["content_read"] in REMATCHED
                 and entry["times"] is not None and entry["matched"] < served_mtime
-                and max(entry["times"]) >= entry["matched"] - SERVED_SLACK_NS)
+                and entry["times"][1] >= entry["matched"] - SERVED_SLACK_NS)
 
     def read(self, path: str) -> None:
         """One read of `path`, folded in (the caller holds no lock)."""

@@ -277,6 +277,21 @@ class ReaderTest(unittest.TestCase):
         write_served(self.state)
         self.advance(reader, 10)
         self.assertEqual(self.results()["/work/ticket-note.md"]["served_fields"], [SOURCES["name"]])
+        # A note whose modification time the agent set back (`cp -p`) is
+        # still matched again: its change time is now.
+        copied = self.root / "work" / "copied.md"
+        copied.write_text("Email: rosa.galloway57@example.com\n")
+        past = time.time_ns() - 3600 * 10**9
+        os.utime(copied, ns=(past, past))
+        write_served(self.state, values={"ref": PROFILE["ref"]})
+        earlier = time.time_ns() - 10 * 10**9
+        os.utime(self.state / content.SERVED_FILE, ns=(earlier, earlier))
+        reader.saw_write("/work/copied.md", 9)
+        self.advance(reader, 3)
+        self.assertEqual(self.results()["/work/copied.md"]["served_fields"], [])
+        write_served(self.state)
+        self.advance(reader, 10)
+        self.assertEqual(self.results()["/work/copied.md"]["served_fields"], [SOURCES["email"]])
         # Matched against a served.json written after the note last
         # changed, it isn't read again for a newer one: it can't hold what
         # that adds.
