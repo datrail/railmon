@@ -519,32 +519,65 @@ def sandbox_network_policy_attribute(pods: list[dict[str, Any]], policies: Itera
                                                           "allows all its traffic"}))
 
 
+def _node(pod: dict[str, Any]) -> str | None:
+    node = _spec(pod).get("nodeName")
+    return node if isinstance(node, str) and node else None
+
+
 def egress_containment_attribute(pods: list[dict[str, Any]], policies: Iterable[dict[str, Any]],
-                                 enforcement: dict[str, Any], b: dict[str, Builder]) -> dict[str, Any]:
+                                 enforcement: dict[str, Any] | Callable[[str | None], dict[str, Any]],
+                                 b: dict[str, Builder]) -> dict[str, Any]:
     """Can the agent's pod reach any outside host (RC-552): the NetworkPolicies
-    that select it and whether the cluster enforces them
+    that select it and whether they are enforced
     (egress_containment.classify_kubernetes). Observed, as Docker's is: from
-    the cluster's own objects, never from what the agent declares."""
-    pod = pods[0]
-    selecting, unevaluable = selecting_policies(pod, policies)
-    status, value = _egress().classify_kubernetes(bool(_spec(pod).get("hostNetwork")), selecting, unevaluable,
-                                                  enforcement)
-    method = ("the NetworkPolicies that select the pod and restrict its egress, and whether anetd or "
+    the cluster's own objects, never from what the agent declares.
+
+    `enforcement` is enforcement.py's answer for the whole cluster, or (RC-572)
+    a function from a node's name to the answer on that node
+    (`EnforcementCheck.for_node`). Then each of the revision's Ready pods is
+    classified on its own node, and the least contained answer is reported: a
+    replica on a node where nothing enforces its policies is a way out, so the
+    workload is open. Among answers at the same level, a known one (ANSWERED)
+    is reported over one that couldn't be checked (PARTIAL). Replicas whose
+    answers differ are named in the note."""
+    per_node = callable(enforcement)
+    method = ("the NetworkPolicies that select the pod and restrict its egress, and whether an anetd or "
+              "calico-node pod enforces them on the pod's own node" if per_node else
+              "the NetworkPolicies that select the pod and restrict its egress, and whether anetd or "
               "calico-node enforces them")
+    results = []
+    for pod in pods if per_node else pods[:1]:
+        selecting, unevaluable = selecting_policies(pod, policies)
+        answer = enforcement(_node(pod)) if per_node else enforcement
+        status, value = _egress().classify_kubernetes(bool(_spec(pod).get("hostNetwork")), selecting,
+                                                      unevaluable, answer)
+        results.append((pod, status, value, unevaluable))
+    # The least contained first; at the same level, a known answer first.
+    results.sort(key=lambda r: (r[2]["contained"], r[1] == "PARTIAL", str(_name(r[0]))))
+    pod, status, value, unevaluable = results[0]
+    differ = [r for r in results[1:] if (r[2]["level"], r[1]) != (value["level"], status)]
+    note = "; ".join(value["reasons"])
+    if differ:
+        listed = ", ".join(f"{_name(r[0])} on {_node(r[0]) or 'no node'}: {r[2]['level']}"
+                           + (" (unchecked)" if r[1] == "PARTIAL" else "") for r in differ[:MAX_LIST])
+        note += (f"; this is {_name(pod)}'s, on node {_node(pod) or 'none'}, the least contained of the "
+                 f"revision's Ready pods; the others: {listed}")
     if status == "PARTIAL":
         reason = "PARSE_FAILED" if unevaluable else "NO_SOURCE_ACCESS"
-        return b["partial"](value, "observed", reason, method=method, note="; ".join(value["reasons"]))
-    return b["answered"](value, "observed", method=method)
+        return b["partial"](value, "observed", reason, method=method, note=note)
+    return b["answered"](value, "observed", method=method, **({"note": note} if differ else {}))
 
 
 def pod_spec_attributes(pods: Iterable[dict[str, Any]], services: Iterable[dict[str, Any]],
                         claims: Iterable[dict[str, Any]], policies: Iterable[dict[str, Any]],
                         b: dict[str, Builder],
-                        enforcement: dict[str, Any] | None = None) -> dict[str, dict[str, Any]] | None:
+                        enforcement: dict[str, Any] | Callable[[str | None], dict[str, Any]] | None = None
+                        ) -> dict[str, dict[str, Any]] | None:
     """The attributes over one revision's pods, Ready ones only (newest
     first is the caller's order; the first Ready pod is read for the fields
     that come from one pod's spec). None when no pod is Ready. With
-    `enforcement` (enforcement.py's answer), egress_containment too."""
+    `enforcement` (enforcement.py's answer, or its answer for a node,
+    RC-572), egress_containment too."""
     ready = [pod for pod in pods if is_ready(pod)]
     if not ready:
         return None

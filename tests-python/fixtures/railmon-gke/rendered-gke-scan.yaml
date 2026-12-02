@@ -87,6 +87,9 @@ rules:
     resources: ["daemonsets"]
     resourceNames: ["anetd", "calico-node"]
     verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
 ---
 # Source: railmon-gke/templates/gke-scan-kube-system.yaml
 apiVersion: rbac.authorization.k8s.io/v1

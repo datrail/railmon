@@ -26,7 +26,7 @@ the field collectors (RC-551 to RC-554), the bundle builder and scheduler
 | [`kube.py`](kube.py) | TokenReview, get, list and watch, with gke-scan's own service account |
 | [`cluster_reader.py`](cluster_reader.py) | The watched copy of the enrolled namespaces, and the workloads each change affects |
 | [`workload.py`](workload.py) | A pod's `namespace/workload`, with each owner checked through the API |
-| [`enforcement.py`](enforcement.py) | Whether the cluster enforces NetworkPolicies: anetd or calico-node in kube-system |
+| [`enforcement.py`](enforcement.py) | Whether NetworkPolicies are enforced on each node: an anetd or calico-node pod there, Ready (RC-572) |
 | [`pod_fields.py`](pod_fields.py) | The agent container, revision, sidecar and `agent_type` of a pod, and the fields read from the pod spec and the objects around it |
 | [`mcp_servers.py`](mcp_servers.py) | An agent's MCP servers, each one's `tool_capability_envelope`, and the API operations behind them (`http_operations`) |
 
@@ -215,14 +215,36 @@ contributes nothing; with none, no attributes):
 | `sandbox_network_policy` | The NetworkPolicies that select the pod, with their types and rules as written |
 | `egress_containment` | Those policies and whether the cluster enforces them (RC-552): `allow_list_enforced`, `open` or `host_network`, as [the scan README](../../README.md#a-kubernetes-pod-rc-552) sets out. Given only with the enforcement check's answer |
 
-The enforcement check ([`enforcement.py`](enforcement.py)) reads DaemonSets
-`anetd` (GKE Dataplane V2) and `calico-node` in `kube-system` by name, at most
-once per interval, with their status: an enforcer counts only when every pod
-it's scheduled on is Ready, and one scheduled on no node doesn't enforce. A
-read that is refused or fails, or an enforcer with a pod not Ready (or no
-status yet), is unknown, never "not enforced", and is tried again next time.
-It needs `get` on daemonsets in `kube-system`, which the chart grants with
-RC-557; the status comes with the same read.
+The enforcement check ([`enforcement.py`](enforcement.py)) answers for each
+agent pod's own node (RC-572). A DaemonSet runs only where its nodeSelector
+and tolerations let it: GKE's calico-node runs only on nodes where network
+policy is turned on, so a node pool part way through enabling it has none,
+and a cluster-wide answer would call an agent there enforced while nothing
+enforces its policies. At most once per interval, gke-scan reads the `anetd`
+(GKE Dataplane V2) and `calico-node` DaemonSets in `kube-system` by name and
+lists each one's pods (by the DaemonSet's selector, owned by it), keeping
+only each pod's name, node and readiness. Then, for an agent pod's node:
+
+| On the node | `enforcement` |
+|---|---|
+| A Ready anetd or calico-node pod | enforced, by that one (anetd first) |
+| An enforcer pod, none Ready | unknown |
+| No enforcer pod, while an enforcer DaemonSet exists | not enforced |
+| No anetd or calico-node DaemonSet at all | not enforced |
+| The pod list or a DaemonSet read refused (403) or failed | unknown, tried again next time |
+
+A node with no enforcer pod in the interval's view may have been added since
+the view was read (the autoscaler, Autopilot, a pool upgrade), so it is
+listed again on its own (`spec.nodeName`) before it is called not enforced,
+once an interval; a refused or failed list is unknown.
+
+Unknown is never "not enforced": `egress_containment` is PARTIAL at `open`
+then, and never contained. With replicas on several nodes, each of the
+revision's Ready pods is classified on its own node and the least contained
+answer is reported (a replica where nothing enforces its policies is a way
+out), a known answer over an unknown one at the same level, with the
+replicas that differ named in the note. It needs `get` on the two
+DaemonSets and `list` on pods in `kube-system`, which the chart grants.
 
 `declared_ports` and `services_exposing_agent` have published value shapes in
 the v1 schema (`$defs.declared_ports_value` and

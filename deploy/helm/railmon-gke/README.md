@@ -113,16 +113,22 @@ pod's owner is checked against. `rail-gke-scan-namespace-reader` lets it
 ## gke-scan's access in kube-system
 
 gke-scan's one Role outside `rail-system` and the enrolled namespaces,
-`rail-gke-scan-enforcement-reader` in `kube-system`, allows exactly `get` on
-the `anetd` and `calico-node` DaemonSets, by name: whether the cluster
-enforces NetworkPolicies, for `egress_containment` (RC-552). It doesn't list
-pods there: a Role can't narrow a list by label, so that would read every
-kube-system pod's spec, and nothing in gke-scan reads them. Without this Role,
-`egress_containment` is PARTIAL with enforcement unknown, never "enforced".
-CI checks the rendered chart (`tests/chart_rbac_check.py`): gke-scan reads
-only, never Secrets, ConfigMaps' contents or a subresource such as
-`pods/exec` or `services/proxy`, nothing cluster-wide but objects it names,
-and in `kube-system` only this rule. It also checks gke-scan can list
+`rail-gke-scan-enforcement-reader` in `kube-system`, allows exactly:
+
+| Rule | For |
+|---|---|
+| `get` on the `anetd` and `calico-node` DaemonSets, by name | Whether the cluster has a NetworkPolicy enforcer (RC-552) |
+| `list` on pods | Which nodes those DaemonSets' pods run on and whether they're Ready, so `egress_containment` is judged on each agent pod's own node (RC-572) |
+
+A Role can't narrow a list by label, so the second rule could read any
+kube-system pod's spec. gke-scan asks only for the enforcers' pods (their
+DaemonSet's selector, owned by it) and keeps only each one's name, node and
+readiness. Without this Role, `egress_containment` is PARTIAL with
+enforcement unknown, never "enforced". CI checks the rendered chart
+(`tests/chart_rbac_check.py`): gke-scan reads only, never Secrets,
+ConfigMaps' contents or a subresource such as `pods/exec` or
+`services/proxy`, nothing cluster-wide but objects it names, and in
+`kube-system` only these two rules. It also checks gke-scan can list
 and watch each kind its cluster reader reads, in each enrolled namespace.
 
 ## Telling the webhook about the agent
