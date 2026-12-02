@@ -277,23 +277,21 @@ class ReaderTest(unittest.TestCase):
         write_served(self.state)
         self.advance(reader, 10)
         self.assertEqual(self.results()["/work/ticket-note.md"]["served_fields"], [SOURCES["name"]])
-        # A file last modified before the served.json it was matched against
-        # can't hold what a newer one adds, so it isn't read again for it.
-        older = self.root / "work" / "older.md"
-        older.write_text("nothing\n")
-        past = time.time_ns() - 3600 * 10**9
-        os.utime(older, ns=(past, past))
-        reader.saw_write("/work/older.md", 8)
-        self.advance(reader, 3)
+        # Matched against a served.json written after the note last
+        # changed, it isn't read again for a newer one: it can't hold what
+        # that adds.
+        later = time.time_ns() + 60 * 10**9
+        os.utime(self.state / content.SERVED_FILE, ns=(later, later))
+        self.advance(reader, 10)
         reads = []
         real = content.read_text
         with mock.patch.object(content, "read_text",
                                lambda root, path, *a, **k: reads.append(path) or real(root, path, *a, **k)):
-            newer = time.time_ns() + 10**9
             write_served(self.state)
-            os.utime(self.state / content.SERVED_FILE, ns=(newer, newer))
+            latest = later + 60 * 10**9
+            os.utime(self.state / content.SERVED_FILE, ns=(latest, latest))
             self.advance(reader, 10)
-        self.assertNotIn("/work/older.md", reads)
+        self.assertEqual(reads, [])
 
     def test_a_full_table_frees_room_for_a_new_written_path(self):
         write_served(self.state)
@@ -303,7 +301,9 @@ class ReaderTest(unittest.TestCase):
                 (self.root / "work" / f"f{i}.md").write_text("Rosa Galloway\n" if i < 8 else "x\n")
                 reader.saw_write(f"/work/f{i}.md", 7)
             self.advance(reader, 3)
+            # A gone path holding a field outlasts every live one holding none.
             (self.root / "work" / "f9.md").unlink()
+            (self.root / "work" / "f0.md").unlink()
             self.advance(reader, 10)
             self.assertEqual(self.results()["/work/f9.md"]["content_read"], "gone")
             (self.root / "work" / "new.md").write_text("Rosa Galloway\n")
@@ -311,8 +311,10 @@ class ReaderTest(unittest.TestCase):
             self.advance(reader, 3)
             files = self.results()
         self.assertEqual(files["/work/new.md"]["served_fields"], [SOURCES["name"]])
-        # The gone path went first, and no path holding a field went.
+        # The gone field-less path went first, and no path holding a field
+        # went, gone or not.
         self.assertNotIn("/work/f9.md", files)
+        self.assertEqual(files["/work/f0.md"]["content_read"], "gone")
         for i in range(8):
             self.assertIn(f"/work/f{i}.md", files)
         self.assertLessEqual(len(files), 32)

@@ -410,14 +410,14 @@ def new_entry() -> dict[str, Any]:
 READ_DELAY = 2.0
 RESCAN_SECONDS = 10.0
 # Paths followed, each as a few hundred bytes. A new written path past it
-# frees TRACKED // 16 others first: gone ones, then ones holding no served
-# field, then the least recently modified (`_make_room`).
+# frees TRACKED // 16 others first: ones holding no served field (gone ones
+# first), then the least recently modified (`_make_room`).
 TRACKED = 16384
 # A value is in served.json only after the collector's next write (5 s or
 # more after it was served), so a file read before then is matched again
-# when served.json changes, if it was modified after (less this slack) the
-# served.json it was last matched against: only then can it hold a value
-# the newer one adds.
+# when served.json changes, if it was modified or changed after (less this
+# slack) the served.json it was last matched against: only then can it hold
+# a value the newer one adds.
 SERVED_SLACK_NS = 2 * 1_000_000_000
 REMATCHED = ("read", "served_truncated", "no_tap")
 # Writers' roots held apart from the followed container's (a chroot in a
@@ -552,15 +552,16 @@ class ContentReader:
             self.files.setdefault(path, new_entry())
 
     def _make_room(self) -> None:
-        """Frees TRACKED // 16 followed paths, under the lock: gone ones
-        first, then ones holding no served field, then those modified
-        longest ago. A path waiting for its read is kept. A freed path that
-        is written again is read again; until then the scan says
-        `unreadable` for it."""
+        """Frees TRACKED // 16 followed paths, under the lock: ones holding
+        no served field first (gone ones before others), then those
+        modified longest ago. A path holding a field goes last, gone or not:
+        written, sent and deleted is what this is here to keep. A path
+        waiting for its read is kept. A freed path that is written again is
+        read again; until then the scan says `unreadable` for it."""
         def rank(item: tuple[str, dict[str, Any]]) -> tuple[bool, bool, int]:
             entry = item[1]
-            return (entry["content_read"] != "gone", bool(entry["served"]),
-                    entry["times"][0] if entry["times"] else 0)
+            return (bool(entry["served"]), entry["content_read"] != "gone",
+                    max(entry["times"]) if entry["times"] else 0)
         idle = [item for item in self.files.items() if item[0] not in self.due]
         for path, _ in sorted(idle, key=rank)[:TRACKED // 16]:
             del self.files[path]
@@ -641,10 +642,12 @@ class ContentReader:
 
     @staticmethod
     def _stale_match(entry: dict[str, Any], served_mtime: int) -> bool:
-        """Whether a newer served.json may hold a value this file has."""
+        """Whether a newer served.json may hold a value this file has. The
+        file's change time counts as well as its modification time, since
+        the agent can set the latter back (`cp -p`) but not the former."""
         return (served_mtime > 0 and entry["content_read"] in REMATCHED
                 and entry["times"] is not None and entry["matched"] < served_mtime
-                and entry["times"][0] >= entry["matched"] - SERVED_SLACK_NS)
+                and max(entry["times"]) >= entry["matched"] - SERVED_SLACK_NS)
 
     def read(self, path: str) -> None:
         """One read of `path`, folded in (the caller holds no lock)."""

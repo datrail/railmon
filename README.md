@@ -374,11 +374,11 @@ values the least recently served go first.
 agent's root (links resolve inside it), about 2 seconds after the write and
 again when its modification or change time moves, or when `collect` writes
 served values newer than the ones it was matched against and the file was
-modified after those (checked every `RAIL_FILE_CONTENT_RESCAN` seconds, 10
+modified or changed after those (checked every `RAIL_FILE_CONTENT_RESCAN` seconds, 10
 by default), so a note written right after the fetch, before `collect`'s
 next write, is still matched. It follows up to 16,384 written paths; a new
-one past that frees gone paths first, then ones holding no served field,
-then the least recently modified. It reads a regular text file of
+one past that frees paths holding no served field first (gone ones before
+others), and a path holding one only after all of those. It reads a regular text file of
 at most 1 MiB, every run of 1 to 8 words digested the same way and matched.
 The content is dropped after the match. The entry then carries
 `served_fields`, the sources found by any read (it only grows while the path is followed), and
