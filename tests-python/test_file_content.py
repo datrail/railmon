@@ -482,7 +482,12 @@ class ScanTest(unittest.TestCase):
         expected = json.loads((ROOT / "tests-python" / "fixtures" / "file-content-off.expected.json")
                               .read_text(encoding="utf-8"))
         off = scanner.summarize_file_access(self.LINES)
-        self.assertEqual(json.dumps(off), expected["summary_json"])
+        # DR-336 (rule pack 21, after this fixture) adds the summary's
+        # `sync_folded`; no line here is below a Codex sync folder, so it is
+        # false, and every other byte is as 67c5c04 wrote it.
+        self.assertIs(off["sync_folded"], False)
+        self.assertEqual(json.dumps({k: v for k, v in off.items() if k != "sync_folded"}),
+                         expected["summary_json"])
         bundle = evidence_bundle.build_evidence_bundle(scan_args(), self_context(), {"host_id": "h-1",
                                                        "sandbox_name": "agent"}, scan_identity(off))
         self.assertEqual(json.dumps(bundle["attributes"]["observed_file_access"]), expected["attribute_json"])
