@@ -104,8 +104,16 @@ socket mounted, `--pid host`, `--privileged`) chooses the processes itself:
   are captured, a child that starts a session of its own included (OpenClaw's
   CLI runs each turn that way); the host's and `docker exec`'s processes are
   not, unless one exits before the collector reads its first record, which
-  is then let through rather than lost. A process that uses a different TLS
-  library than the one found first is not captured;
+  is then let through rather than lost;
+- when that TLS is built into the agent's executable (Claude Code, Codex,
+  Node), it also holds the container's own `libssl.so.3` or `libssl.so.1.1`
+  from its usual library directories and passes it as
+  `--extra-binary-path`, a second probe beside the first, so the tools the
+  agent runs (curl, git or python from a shell tool) are captured too
+  (DR-339). The lookup resolves every link inside the container's root
+  (`openat2`, Linux 5.6 or later), and it attaches again when that library
+  appears or is replaced while the agent runs. A process that uses some other
+  TLS library (one bundled with a Conda or venv Python, say) is not captured;
 - it attaches again when the container restarts or is recreated, so the PID
   never has to be looked up.
 
@@ -125,7 +133,7 @@ bundle is otherwise the one a scan of that container's name gives.
 
 Its log names the process and file it chose. A collector that keeps exiting
 right after it starts ends the supervisor with the collector's status. It
-refuses `--pid`, `--uid`, `--comm`, `--binary-path`, `--session`,
+refuses `--pid`, `--uid`, `--comm`, `--binary-path`, `--extra-binary-path`, `--session`,
 `--process-tree` and `--target-manifest`; leave `RAIL_COLLECT_CONTAINER`
 unset to pass those yourself.
 

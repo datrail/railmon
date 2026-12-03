@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
 import signal
 import stat
 import subprocess
@@ -138,11 +139,95 @@ class ResolverTest(unittest.TestCase):
         self.assertIsNone(tls.find_tls_target(10, {}, proc=self.fake.proc))
 
     def test_a_flag_that_picks_processes_itself_is_refused(self):
-        for flag in ("--comm", "--process-tree"):
+        for flag in ("--comm", "--process-tree", "--extra-binary-path"):
             out = subprocess.run([sys.executable, str(SCRIPT), "agent", "--mode", "http", flag, "7"],
                                  capture_output=True, text=True, timeout=30)
             self.assertEqual(out.returncode, 2)
             self.assertIn(flag, out.stderr)
+
+
+class ContainerLibsslTest(unittest.TestCase):
+    """DR-339: the container's own libssl, looked up inside its root."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.rootfs = base / "rootfs"
+        self.rootfs.mkdir()
+        (base / "proc" / "10").mkdir(parents=True)
+        os.symlink(self.rootfs, base / "proc" / "10" / "root")
+        self.proc = str(base / "proc")
+        self.outside = base / "outside.so"
+        self.outside.write_bytes(b"\x7fELF host")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def file(self, path: str, content: bytes = b"\x7fELF") -> Path:
+        target = self.rootfs / path.lstrip("/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+        return target
+
+    def found(self, machine="x86_64") -> list[tuple[str, bytes]]:
+        held = tls.container_libssl(10, proc=self.proc, machine=machine)
+        try:
+            return [(name, os.pread(fd, 64, 0)) for fd, name in held]
+        finally:
+            for fd, _ in held:
+                os.close(fd)
+
+    def test_the_multiarch_libssl_is_found(self):
+        self.file("/usr/lib/x86_64-linux-gnu/libssl.so.3", b"\x7fELF ssl3")
+        self.assertEqual(self.found(), [("/usr/lib/x86_64-linux-gnu/libssl.so.3", b"\x7fELF ssl3")])
+
+    def test_arm64_looks_in_its_own_multiarch_directory(self):
+        self.file("/usr/lib/aarch64-linux-gnu/libssl.so.3")
+        self.file("/usr/lib/x86_64-linux-gnu/libssl.so.1.1")
+        self.assertEqual([n for n, _ in self.found("aarch64")], ["/usr/lib/aarch64-linux-gnu/libssl.so.3"])
+
+    def test_one_file_reached_by_two_names_is_held_once(self):
+        # Alpine's /usr/lib/libssl.so.3 is a link to /lib/libssl.so.3.
+        self.file("/lib/libssl.so.3")
+        (self.rootfs / "usr/lib").mkdir(parents=True)
+        os.symlink("/lib/libssl.so.3", self.rootfs / "usr/lib/libssl.so.3")
+        self.assertEqual(len(self.found()), 1)
+
+    def test_an_absolute_link_resolves_inside_the_container(self):
+        # A link the agent planted naming a host file reaches the container's
+        # own file of that name, or nothing; never the host's.
+        (self.rootfs / "usr/lib").mkdir(parents=True)
+        os.symlink(str(self.outside), self.rootfs / "usr/lib/libssl.so.3")
+        self.assertEqual(self.found(), [])
+        os.symlink("../../../../../../../../" + str(self.outside).lstrip("/"),
+                   self.rootfs / "usr/lib/libssl.so.1.1")
+        self.assertEqual(self.found(), [])
+        self.file(str(self.outside), b"\x7fELF inside")
+        self.assertEqual({c for _, c in self.found()}, {b"\x7fELF inside"})
+
+    def test_a_fifo_or_directory_is_not_held(self):
+        (self.rootfs / "lib").mkdir()
+        os.mkfifo(self.rootfs / "lib/libssl.so.3")
+        (self.rootfs / "lib/libssl.so.1.1").mkdir()
+        self.assertEqual(self.found(), [])
+
+    def test_identities_follow_a_replaced_file(self):
+        # The supervisor holds the old file while it compares, so its inode
+        # can't be reused by the new one; hold it here too.
+        path = self.file("/usr/lib/libssl.so.3")
+        held = tls.container_libssl(10, proc=self.proc)
+        try:
+            before = tls.libssl_identities(10, proc=self.proc)
+            self.assertEqual(before, {tls._fd_identity(fd) for fd, _ in held})
+            path.unlink()
+            self.file("/usr/lib/libssl.so.3", b"\x7fELF upgraded")
+            self.assertNotEqual(tls.libssl_identities(10, proc=self.proc), before)
+        finally:
+            for fd, _ in held:
+                os.close(fd)
+
+    def test_a_container_without_a_root_has_none(self):
+        self.assertEqual(tls.container_libssl(99, proc=self.proc), [])
 
 
 class SummaryFileTest(unittest.TestCase):
@@ -214,8 +299,8 @@ class FollowTest(unittest.TestCase):
         self.pid_file.write_text(f"{agent.pid}\n")
         return agent.pid
 
-    def wait_for_calls(self, n: int) -> list[str]:
-        for _ in range(200):
+    def wait_for_calls(self, n: int, seconds: float = 10) -> list[str]:
+        for _ in range(int(seconds / 0.05)):
             if self.calls.exists():
                 lines = self.calls.read_text().splitlines()
                 if len(lines) >= n:
@@ -293,6 +378,93 @@ class FollowTest(unittest.TestCase):
             sup.send_signal(signal.SIGTERM)
             _, err = sup.communicate(timeout=30)
         self.assertEqual(sup.returncode, 0, err)
+
+    def start_builtin_agent(self) -> tuple[Path, list[str]]:
+        """Claude Code's shape: an executable with TLS built in, under a
+        "container" whose root is this host's. Returns it and the libssl
+        names the host has."""
+        held = tls.container_libssl(os.getpid())
+        names = [name for _, name in held]
+        for fd, _ in held:
+            os.close(fd)
+        if not names:
+            self.skipTest("this host has no libssl in the library directories")
+        agent_exe = self.tmp / "agent"
+        shutil.copyfile("/bin/sleep", agent_exe)
+        with open(agent_exe, "ab") as f:
+            f.write(b"\0SSL_write\0")
+        agent_exe.chmod(0o755)
+        agent = subprocess.Popen([str(agent_exe), "120"], start_new_session=True)
+        self.agents.append(agent)
+        self.pid_file.write_text(f"{agent.pid}\n")
+        return agent_exe, names
+
+    def test_a_libssl_the_collector_fails_with_is_left_out_not_the_agent(self):
+        # The agent controls the file at the libssl path; a probe that can't
+        # attach it must not stop the capture of the agent's own TLS.
+        self.start_builtin_agent()
+        picky = self.tmp / "picky"
+        picky.write_text(textwrap.dedent(f"""\
+            #!/bin/sh
+            echo "$*" >> {self.calls}
+            case "$*" in *--extra-binary-path*) exit 3;; esac
+            trap 'exit 0' TERM
+            while :; do sleep 0.1; done
+            """))
+        picky.chmod(0o755)
+        env = dict(os.environ, RAIL_DOCKER=str(self.docker))
+        sup = subprocess.Popen([sys.executable, str(SCRIPT), "--collector", str(picky), "agent"],
+                               env=env, stderr=subprocess.PIPE, text=True)
+        try:
+            # Each fast exit backs off (POLL_SECONDS * (1 + fast_exits)).
+            calls = self.wait_for_calls(3, seconds=30)
+            self.assertIn("--extra-binary-path", calls[0])
+            self.assertIn("--extra-binary-path", calls[1])  # once more: may be transient
+            self.assertNotIn("--extra-binary-path", calls[2])
+            time.sleep(tls.POLL_SECONDS * 2)
+            self.assertIsNone(sup.poll())
+            self.assertEqual(len(self.calls.read_text().splitlines()), 3)
+        finally:
+            sup.send_signal(signal.SIGTERM)
+            _, err = sup.communicate(timeout=30)
+        self.assertEqual(sup.returncode, 0, err)
+        self.assertIn("leaving out container agent's libssl", err)
+
+    def test_an_agent_with_built_in_tls_also_gets_its_containers_libssl(self):
+        # DR-339: the curl Claude Code's Bash tool runs uses the container's
+        # libssl, a second file to attach.
+        agent_exe, names = self.start_builtin_agent()
+        env = dict(os.environ, RAIL_DOCKER=str(self.docker))
+        sup = subprocess.Popen([sys.executable, str(SCRIPT), "--collector", str(self.collector), "agent"],
+                               env=env, stderr=subprocess.PIPE, text=True)
+        try:
+            call = self.wait_for_calls(1)[0].split()
+            self.assertEqual(os.readlink(call[call.index("--binary-path") + 1]), str(agent_exe))
+            extras = [call[i + 1] for i, a in enumerate(call) if a == "--extra-binary-path"]
+            self.assertEqual(len(extras), len(names))
+            for path in extras:
+                self.assertTrue(path.startswith(f"/proc/{sup.pid}/fd/"), path)
+                self.assertIn("libssl.so", os.readlink(path))
+            self.assertLess(call.index("--extra-binary-path"), call.index("--process-tree"))
+            time.sleep(tls.POLL_SECONDS * 2)
+            self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+        finally:
+            sup.send_signal(signal.SIGTERM)
+            _, err = sup.communicate(timeout=30)
+        self.assertEqual(sup.returncode, 0, err)
+        self.assertIn("as --extra-binary-path", err)
+
+    def test_an_agent_that_loads_libssl_gets_no_second_target(self):
+        self.start_agent()
+        env = dict(os.environ, RAIL_DOCKER=str(self.docker))
+        sup = subprocess.Popen([sys.executable, str(SCRIPT), "--collector", str(self.collector), "agent"],
+                               env=env, stderr=subprocess.PIPE, text=True)
+        try:
+            call = self.wait_for_calls(1)[0].split()
+            self.assertNotIn("--extra-binary-path", call)
+        finally:
+            sup.send_signal(signal.SIGTERM)
+            sup.communicate(timeout=30)
 
     def test_hold_keeps_a_file_whose_process_has_exited(self):
         proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
