@@ -1484,6 +1484,25 @@ class ObservedFileAccessBundleTest(unittest.TestCase):
         self.assertTrue(reads_cut["note"].endswith("with the union of their access"))
         self.assertNotIn("<dir>/*.<ext>", self.attribute(self.files([self.WROTE], unlisted=9))["note"])
 
+    def test_the_note_says_when_a_codex_sync_folder_was_folded(self):
+        # DR-336. Last, after the temp-name and crowded-directory words, so
+        # what RailDash reads before ": files may be missing" stays as it was.
+        clone = {"path": "/home/node/.codex/.tmp/plugins-clone-*/**", "read": True, "write": True,
+                 "exec": False, "layer": False}
+        answered = self.attribute(self.files([self.WROTE, clone], sync_folded=True))
+        self.assertEqual(answered["status"], "ANSWERED")
+        self.assertNotIn("randomly named temp files", answered["note"])
+        self.assertTrue(answered["note"].endswith(
+            "; files below Codex CLI's plugin sync folders are listed once per folder kind, "
+            "as <folder>-*/**, with the union of their access"), answered["note"])
+        self.assertNotRegex(answered["note"], r"\d")
+        both = self.attribute(self.files([self.WROTE, clone], unlisted=9, dir_folded=True, sync_folded=True))
+        self.assertTrue(both["note"].startswith(
+            "more distinct files than the cap (reads are left out first): files may be missing from this list; "
+        ), both["note"])
+        self.assertLess(both["note"].index("<dir>/*.<ext>"), both["note"].index("<folder>-*/**"))
+        self.assertNotIn("Codex", self.attribute(self.files([self.WROTE]))["note"])
+
     def test_a_newly_written_path_changes_this_value_and_nothing_else_moves(self):
         before = self.bundle(self.files([self.READ]))["attributes"]
         after = self.bundle(self.files([self.READ, self.WROTE]))["attributes"]

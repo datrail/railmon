@@ -3400,6 +3400,37 @@ def bytecode_cache_template(path: str) -> str | None:
     return f"{directory}/*.pyc"
 
 
+# Codex CLI's plugin sync folders (DR-336). With its `plugins` feature on, its
+# default, Codex keeps a curated plugin marketplace under $CODEX_HOME/.tmp. The
+# first start git-clones it, about 500 files, into plugins-clone-<6 random>/
+# and renames that folder to plugins/ (a rename is not an open, so later
+# reads are of fixed paths); every start also fetches into
+# .staging/marketplace-<os>-<6 random>/checkout/. Kept by path, each start's
+# files are new written paths: the clone alone passed FILE_ACCESS_CAP, so
+# observed_file_access was PARTIAL (SIZE_CAP_EXCEEDED) and the guardrail never
+# held for an unchanged Codex agent (railbench#13, run 46729941177). Every
+# file below one of these folders folds into one <folder>-*/** entry, its
+# access the union. Only in a home's .codex (`/root` or `/home/<user>`, the
+# default $CODEX_HOME; another $CODEX_HOME keeps its paths), and only for a
+# random part of 6 to 12 letters and digits. The price: anything the agent
+# writes below such a folder, under any name, is one entry with the sync's
+# own files, so once <folder>-*/** is in the baseline a file hidden there is
+# aligned. The README says so.
+_CODEX_SYNC_FOLDER = re.compile(
+    r"(?P<keep>(?:/root|/home/[^/]+)/\.codex/\.tmp/"
+    r"(?:plugins-clone-|\.staging/marketplace-[a-z0-9_]{1,16}-))[A-Za-z0-9]{6,12}/[^\x00]+"
+)
+
+
+def codex_sync_template(path: str) -> str | None:
+    """`<folder>-*/**` for a file below one of Codex CLI's plugin sync folders
+    (`_CODEX_SYNC_FOLDER`), or None for any other path."""
+    match = _CODEX_SYNC_FOLDER.fullmatch(path)
+    if match is None or any(part in ("", ".", "..") for part in path.split("/")[1:]):
+        return None
+    return match["keep"] + "*/**"
+
+
 def ephemeral_file_template(path: str, temp_dirs: Iterable[str] = FILE_TEMP_DIRS) -> str | None:
     """The templated path a randomly named temp file folds into, or None when
     `path` is not one (see FILE_TEMP_PATTERNS). Only the file's own name is
@@ -3473,6 +3504,12 @@ def summarize_file_access(
       one <dir>/*.<ext> entry each (`_fold_crowded_written_dirs`, DR-262)
       before the cap picks, and `dir_folded` says whether a listed entry is
       one; what still does not fit is dropped and counted as above;
+    - a file below one of Codex CLI's plugin sync folders in a home's
+      .codex/.tmp (`codex_sync_template`, DR-336) folds into one
+      <folder>-*/** entry per folder kind, tried after the /proc,
+      bytecode-cache and temp-name folds and before the crowded-directory
+      one (which never takes it: `**` has no extension). It is not counted
+      in `collapsed`; `sync_folded` says whether a listed entry is one;
     - `lost` and the start/alive records mean what they do for listensnoop;
     - with `content` (RAIL_FILE_CONTENT on, DR-337), each written entry
       also carries `served_fields` and `content_read` from the results of
@@ -3493,6 +3530,8 @@ def summarize_file_access(
     folded_into: dict[tuple[str, bool], int] = {}
     # Every templated entry, uncapped, so the note is said whenever one is listed.
     templated: set[tuple[str, bool]] = set()
+    # The Codex plugin sync entries among them (DR-336), for the note.
+    sync_folded: set[tuple[str, bool]] = set()
     # Written or run entries left out or unnamed, counted apart from reads so
     # the bundle's note can say a write was lost, not just "more files".
     unlisted_write_exec = unnamed_write_exec = 0
@@ -3551,7 +3590,15 @@ def summarize_file_access(
         template = bytecode_cache_template(path)
         if template is None:
             template = ephemeral_file_template(path, temp_dirs)
-        key = (template if template is not None else path, layer)
+        sync = None
+        if template is None:
+            # DR-336: its own entry kind, kept out of `templated` and
+            # `collapsed` (as DR-262's are), so the temp-name words are said
+            # only when a temp name or a bytecode cache was folded.
+            sync = codex_sync_template(path)
+            if sync is not None:
+                sync_folded.add((sync, layer))
+        key = (template if template is not None else sync if sync is not None else path, layer)
         seen = files.get(key)
         if seen is None:
             if (tracked_write_exec if changes else tracked_reads) >= FILE_ACCESS_TRACKED:
@@ -3616,6 +3663,8 @@ def summarize_file_access(
                          ((entry["path"], entry["layer"]) for entry in kept) if key in templated),
         # Whether a listed entry is a fold's <dir>/*.<ext> (DR-262).
         "dir_folded": any((entry["path"], entry["layer"]) in dir_folded for entry in kept),
+        # Whether a listed entry is a Codex plugin sync folder's <folder>-*/** (DR-336).
+        "sync_folded": any((entry["path"], entry["layer"]) in sync_folded for entry in kept),
         "malformed": malformed,
         "outside_namespace": outside,
         **health.summary(now),

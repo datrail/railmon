@@ -182,6 +182,11 @@ BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # the container's process whose command line names a harness. Claude Code's
 # ~/.claude.json servers are declared, so RailDash lines its mcp__<server>__
 # tool names up with the calls observed at each server's endpoint.
+# Pack 21 also (DR-336): observed_file_access folds every file below Codex
+# CLI's plugin sync folders (~/.codex/.tmp/plugins-clone-<random>/ and
+# .staging/marketplace-<os>-<random>/) into one <folder>-*/** entry each
+# (scan_agent_environment.codex_sync_template), so a Codex start's ~500-file
+# clone no longer passes the cap and isn't a new path every start.
 RULE_PACK_VERSION = 21
 
 # The value shape of observed_file_access (DR-154), published in the v1
@@ -1369,6 +1374,11 @@ def build_evidence_bundle(
             "sharing a directory and an extension are listed once, as <dir>/*.<ext>, "
             "with the union of their access"
             if file_access.get("dir_folded") else ""
+        ) + (
+            # DR-336: last, so the earlier words read as they did.
+            "; files below Codex CLI's plugin sync folders are listed once per folder "
+            "kind, as <folder>-*/**, with the union of their access"
+            if file_access.get("sync_folded") else ""
         )
         if file_gaps:
             attributes["observed_file_access"] = _partial(
