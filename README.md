@@ -94,9 +94,13 @@ socket mounted, `--pid host`, `--privileged`) chooses the processes itself:
   whose executable has TLS built in — Node, Bun and other runtimes bundle
   OpenSSL or BoringSSL, so `--comm node` finds no library to hook and
   captures nothing;
-- it runs the collector with `--binary-path` set to the kernel's link to that
-  file (`/proc/<pid>/map_files/…` or `/proc/<pid>/exe`) and `--process-tree`
-  set to the container's init. The container's processes that use that file
+- it opens that file through the kernel's link to it
+  (`/proc/<pid>/map_files/…` or `/proc/<pid>/exe`), holds it open, and runs
+  the collector with `--binary-path` set to its own link to the held file
+  (`/proc/<supervisor pid>/fd/<n>`) and `--process-tree` set to the
+  container's init, so a process that lives only seconds (Claude Code in
+  print mode) is still attached after it exits, and so is every later one
+  running the same binary (DR-325). The container's processes that use that file
   are captured, a child that starts a session of its own included (OpenClaw's
   CLI runs each turn that way); the host's and `docker exec`'s processes are
   not, unless one exits before the collector reads its first record, which
