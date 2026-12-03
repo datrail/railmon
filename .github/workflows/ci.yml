@@ -371,6 +371,11 @@ jobs:
             exit 1
           fi
 
+      # gke-scan's Rail Center credential in each gkeScan.authMode: gcp, bearer
+      # from a Secret or a volume, none, and gcp-dev's values.
+      - name: gke-scan's credential modes
+        run: python3 tests/chart_auth_check.py
+
       # A render that can't read the cluster (helm template, Argo CD) keeps the
       # webhook's caBundle across renders when it is given tls.ca.
       - name: tls.ca keeps the CA across renders

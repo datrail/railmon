@@ -77,9 +77,20 @@ gkeScan:
   # Rail Center's URL, where gke-scan sends each workload's bundle. Required.
   centerUrl: ""
   # RAIL_AUTH_MODE for gke-scan's posts: gcp, gke-scan's Google identity through
-  # Workload Identity, minted for authAudience (default: centerUrl).
+  # Workload Identity, minted for authAudience (default: centerUrl); or bearer,
+  # a Rail Center service token read from authToken on every post, so a
+  # rotated token takes effect without a restart; or none, no credential, for a
+  # test receiver only.
   authMode: gcp
   authAudience: ""
+  # The bearer token, with authMode bearer: the Secret and key holding it, or
+  # a volume of your own (a Secret Manager CSI volume, say) that holds it at
+  # authToken.key. The token is mounted as a file and never set in the
+  # environment, the values or the logs.
+  authToken:
+    secretName: ""
+    key: token
+    volume: {}
   # The Google service account gke-scan's Kubernetes service account is bound
   # to through Workload Identity.
   gcpServiceAccount: ""

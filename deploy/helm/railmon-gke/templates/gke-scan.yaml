@@ -6,6 +6,14 @@
 {{- else if not (has $registryAccess (list "true" "false")) -}}
 {{- fail (printf "gkeScan.registryAccess is auto, true or false, not %q" $registryAccess) -}}
 {{- end -}}
+{{- $auth := .Values.gkeScan.authMode | toString -}}
+{{- if not (has $auth (list "gcp" "bearer" "none")) -}}
+{{- fail (printf "gkeScan.authMode is gcp, bearer or none, not %q" $auth) -}}
+{{- end -}}
+{{- $token := .Values.gkeScan.authToken -}}
+{{- if and (eq $auth "bearer") (not $token.secretName) (not $token.volume) -}}
+{{- fail "gkeScan.authMode bearer needs gkeScan.authToken.secretName (a Secret holding the Rail Center service token) or gkeScan.authToken.volume" -}}
+{{- end -}}
 # gke-scan, the central service (tools/scan/gke/central_service/): the sidecar
 # intake (RC-515) and one merged bundle per workload (RC-555). Its RBAC is
 # what that README lists.
@@ -70,9 +78,15 @@ spec:
             - name: RAIL_CENTER_URL
               value: {{ .Values.gkeScan.centerUrl | quote }}
             - name: RAIL_AUTH_MODE
-              value: {{ .Values.gkeScan.authMode | quote }}
+              value: {{ $auth | quote }}
+            {{- if eq $auth "gcp" }}
             - name: RAIL_AUTH_AUDIENCE
               value: {{ .Values.gkeScan.authAudience | default .Values.gkeScan.centerUrl | quote }}
+            {{- else if eq $auth "bearer" }}
+            # Read on every post (scan_agent_environment.auth_headers).
+            - name: RAIL_AUTH_TOKEN_FILE
+              value: {{ printf "/etc/rail/center-token/%s" $token.key | quote }}
+            {{- end }}
             - name: RAIL_INTAKE_TLS_CERT_FILE
               value: /etc/rail/intake/tls.crt
             - name: RAIL_INTAKE_TLS_KEY_FILE
@@ -129,6 +143,11 @@ spec:
               mountPath: /tmp
             - name: state
               mountPath: /var/lib/gke-scan
+            {{- if eq $auth "bearer" }}
+            - name: center-token
+              mountPath: /etc/rail/center-token
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tls
           secret:
@@ -141,6 +160,19 @@ spec:
         - name: state
           emptyDir:
             sizeLimit: 1Gi
+        {{- if eq $auth "bearer" }}
+        - name: center-token
+          {{- if $token.volume }}
+          {{- toYaml $token.volume | nindent 10 }}
+          {{- else }}
+          secret:
+            secretName: {{ $token.secretName | quote }}
+            items:
+              - key: {{ $token.key | quote }}
+                path: {{ $token.key | quote }}
+            defaultMode: 0444
+          {{- end }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service
