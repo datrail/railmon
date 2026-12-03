@@ -1204,9 +1204,10 @@ def detect_owner(
     ]
     if pod or sanitized:
         # Only the flag and RAIL_OWNER. In a pod the rest name the sidecar
-        # image's user. Under a sanitization policy the rest name a person,
-        # by a git email or a login, and the owner is the one label that
-        # would carry that off the host.
+        # image's user. With sanitization on, which it is unless
+        # RAIL_SANITIZE=off, the rest name a person, by a git email or a
+        # login, and the owner is the one label that would carry that off
+        # the host.
         candidates = candidates[:2]
     for source, value in candidates:
         if value and value.strip():
@@ -4004,12 +4005,13 @@ def drop_none(value: Any) -> Any:
 
 
 def load_sanitizer() -> Any:
-    """The sanitizer this scan's evidence bundle passes, or None where no
-    policy file is in force (tools/scan/sanitize.py).
+    """The sanitizer this scan's evidence bundle passes, or None where
+    sanitization is off: RAIL_SANITIZE=off (tools/scan/sanitize.py).
 
-    The policy and its key are read from the scanner's own filesystem and
-    environment, never from the scanned process's: what an agent could set,
-    it could turn off. A policy that cannot be used stops the scan."""
+    The switch, the policy and its key are read from the scanner's own
+    filesystem and environment, never from the scanned process's: what an
+    agent could set, it could turn off. A setting or a policy that cannot be
+    used stops the scan."""
     import evidence_bundle  # lazy: breaks the import cycle
 
     sanitize = evidence_bundle._sibling("sanitize")
@@ -4020,12 +4022,30 @@ def load_sanitizer() -> Any:
     return None if policy is None else sanitize.Sanitizer(policy)
 
 
+def sanitization_start_line() -> str:
+    """The line the scanner writes once as it starts: whether sanitization
+    is on, where the policy in force came from, and which key is in use, by
+    its id (`sanitize.start_line`). Each scan reads the settings again for
+    itself, so this says what the first one runs under."""
+    import evidence_bundle  # lazy: breaks the import cycle
+
+    sanitize = evidence_bundle._sibling("sanitize")
+    try:
+        # A scan reports what the policy file warns of; said here too it
+        # would be said twice.
+        policy = sanitize.load_policy(os.environ, warn=lambda _message: None)
+    except sanitize.PolicyError as exc:
+        raise ScannerError(f"sanitization policy: {exc}") from exc
+    return sanitize.start_line(policy, os.environ)
+
+
 def path_growth(context: dict[str, Any]) -> int:
     """How many characters the sanitization policy in force can add to a
-    path, and 0 with no policy. A builder that bounds a path's length takes
-    this off its bound: the schema's bound is on the bundle that leaves, and
-    a path listed at the bound would pass it once its user segment is a
-    marker, so the bundle would fail its own check and the scan send none."""
+    path, and 0 where sanitization is off. A builder that bounds a path's
+    length takes this off its bound: the schema's bound is on the bundle
+    that leaves, and a path listed at the bound would pass it once its user
+    segment is a marker, so the bundle would fail its own check and the scan
+    send none."""
     sanitizer = context.get("sanitizer")
     return 0 if sanitizer is None else sanitizer.path_growth()
 
@@ -5985,6 +6005,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.health_check:
         return _gke("watcher").health_check_main()
+    try:
+        print(f"agent-environment-scanner: {sanitization_start_line()}", file=sys.stderr)
+    except ScannerError:
+        # Every scan stops on the same setting and says which one. Stopping
+        # here would end a sidecar that otherwise keeps running and reports
+        # each failed scan.
+        pass
     interval = configured_scan_interval(args)
     # DR-109 M2: a target manifest turns each collection from one scan into
     # the sandbox-wide scan plus one agent-scoped scan per resolved key.

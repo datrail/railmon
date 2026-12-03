@@ -313,6 +313,25 @@ class MergeTest(BuildCase):
             else:
                 self.assertNotIn("authored_by", attribute, name)
 
+    def test_the_sidecars_sanitization_statement_is_merged_as_it_sent_it(self):
+        pod = make_pod(f"agent-{OLD}-aaaaa")
+        self.report(pod)
+        statement = self.attrs(self.build(FakeReader([pod])))["sanitization"]
+        self.assertEqual(statement, REPORT_TEMPLATE["attributes"]["sanitization"])
+        self.assertEqual(statement["value"]["mode"], "policy")
+
+    def test_a_report_with_no_statement_is_merged_saying_what_it_passed_is_not_known(self):
+        # A sidecar whose RailMon writes no statement, under a gke-scan that
+        # puts its own pack on the bundle: the bundle still has the attribute.
+        pod = make_pod(f"agent-{OLD}-aaaaa")
+        self.report(pod, lambda attributes: attributes.pop("sanitization"))
+        outcome = self.build(FakeReader([pod]))
+        statement = self.attrs(outcome)["sanitization"]
+        self.assertEqual((statement["status"], statement["reason"], statement["value"]),
+                         ("BLIND", "NOT_COLLECTED_BY_PACK", None))
+        self.assertEqual(statement["note"], bundle_mod.NO_STATEMENT_NOTE)
+        self.assertEqual(outcome.bundle["rule_pack_version"], evidence.RULE_PACK_VERSION)
+
     def test_owner_and_framework_identity_are_the_reports_unless_it_has_none(self):
         pod = make_pod(f"agent-{OLD}-aaaaa")
         self.report(pod)
