@@ -353,6 +353,45 @@ private as the agent's own files. See
 [the scanner's README](tools/scan/README.md#observed-file-access-optional)
 for what the attribute holds and how it is bounded.
 
+### What a written file holds (`RAIL_FILE_CONTENT`)
+
+With `RAIL_FILE_CONTENT=on` (default `off`) and one `RAIL_FILE_CONTENT_DIR`
+shared by `collect` and `files` and mounted read-only by `scan`, a written
+entry of `observed_file_access` also says which *served fields* the file
+holds: fields of responses the agent received whose values appear in it
+(DR-337). `collect` walks each JSON response body from a host that is not a
+model provider (an MCP tool result's text parsed as JSON when it is) and
+keeps, for each string or number of 6 to 256 characters and 1 to 8 words,
+an HMAC-SHA256 under an install key generated once in that directory, with
+the host, method and JSON field path it came from (`email`,
+`profiles[].ref`; a map key that is data, such as an email, a phone or an
+id, is `{}`: `customers{}.ssn`), or the MCP server's host, tool and field;
+never a URL path or a value. A model API path (`/chat/completions`,
+`/messages`, `/responses`) on another host is skipped only when its reply is
+shaped like a model's, so a mail API's `/me/messages` counts. Past 65,536
+values the least recently served go first.
+`files` reads each file the probe saw opened for writing, through the
+agent's root (links resolve inside it), about 2 seconds after the write and
+again when its modification or change time moves, or when `collect` writes
+served values newer than the ones it was matched against and the file was
+changed (its ctime) after those (checked every `RAIL_FILE_CONTENT_RESCAN` seconds, 10
+by default), so a note written right after the fetch, before `collect`'s
+next write, is still matched. It follows up to 16,384 written paths; a new
+one past that frees paths holding no served field first (gone ones before
+others), and a path holding one only after all of those. It reads a regular text file of
+at most 1 MiB, every run of 1 to 8 words digested the same way and matched.
+The content is dropped after the match. The entry then carries
+`served_fields`, the sources found by any read (it only grows while the path is followed), and
+`content_read`, the latest read's outcome: `read`, `gone`, `too_large`,
+`not_regular`, `not_text`, `unreadable` (a layer entry, or a path not read
+yet), `no_tap` (`collect` kept nothing) or `served_truncated` (the file was
+modified less than 24 hours after the newest dropped value was last served,
+so a field may be missing). No value, digest, size or hash is
+in the bundle, and the directory's files are 0600. The bundle's
+`inputs_attempted` lists a `file_content` source while it is on. Off, entries
+are exactly as before. A deployment that registers with Rail Center keeps it
+off until Rail Center's bundle schema takes the two fields.
+
 ### The probe behind `listen` and `files`
 
 Both run AgentSight's process probe (`agentsight debug process -- -m 0
@@ -431,6 +470,10 @@ The ones you are most likely to set:
 | `RAIL_OBSERVED_FILE` | `scan` (`--observed-file`) | none | AgentSight snapshot, or `collect`'s destinations summary, summarised into observed reach. A file not there yet reads as `BLIND`. |
 | `RAIL_LISTEN_FILE` | `scan` (`--listen-file`), `listen` | none | The listener JSON lines (listensnoop's shape): where `listen` appends and `scan` reads. |
 | `RAIL_FILES_FILE` | `scan` (`--files-file`), `files` | none | The file-open JSON lines (filesnoop's shape): where `files` appends and `scan` reads. |
+| `RAIL_FILE_CONTENT` | `collect`, `files`, `scan` (`--file-content`) | `off` | `on` names the served fields a written file holds; see [What a written file holds](#what-a-written-file-holds-rail_file_content). Needs `RAIL_FILE_CONTENT_DIR`; `files` with `RAIL_FILES_SOURCE=filesnoop` run directly (no `RAIL_FILES_CONTAINER`) doesn't read files. |
+| `RAIL_FILE_CONTENT_DIR` | `collect` (`--file-content-dir`), `files`, `scan` (`--file-content-dir`) | none | RailMon's state directory for it: the install key and served values (`collect`) and each written path's results (`files`); `scan` only reads it. |
+| `RAIL_FILE_CONTENT_RESCAN` | `files` | `10` | Seconds between checks of written files' times, to read a rewritten one again. |
+| `RAIL_FILE_CONTENT_ROOT` | `files` without `RAIL_FILES_CONTAINER` | `/proc/1/root` | The agent's root to read written files through, when `files` runs in the agent's PID namespace. |
 | `RAIL_LISTEN_SOURCE`, `RAIL_FILES_SOURCE` | `listen`, `files` | `agentsight` | `listensnoop` / `filesnoop` runs your own probe from `LISTENSNOOP_PATH` / `FILESNOOP_PATH` instead; see [The probe behind `listen` and `files`](#the-probe-behind-listen-and-files). |
 | `RAIL_TARGET_MANIFEST` | `scan` (`--target-manifest`) | none | The multi-agent target manifest; see [docs/multi-agent-targets.md](docs/multi-agent-targets.md). |
 | `RAIL_EVIDENCE_BUNDLE_OUTPUT` | `scan` (`--evidence-bundle-output`) | `.rail/railmon/evidence-bundle.json` | Where the evidence bundle is written. |

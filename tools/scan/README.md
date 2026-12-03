@@ -695,6 +695,20 @@ the listeners, it only changes when a file is opened in a new way:
   file that was left out or unnamed has its own words in the note, so a
   baseline already PARTIAL for too many reads still drifts when a write goes
   missing. The counts are in the feature file.
+- with `--file-content on` (or `RAIL_FILE_CONTENT=on`) and
+  `--file-content-dir` (`RAIL_FILE_CONTENT_DIR`), each written entry also
+  carries `served_fields`, the sorted sources (`{host, method, field}` or
+  `{server, tool, field}`, at most 64) whose served values `railmon files`
+  found in the file by any read, and `content_read`, the latest read's
+  outcome (`read`, `gone`, `too_large`, `not_regular`, `not_text`,
+  `unreadable`, `no_tap`, `served_truncated`), read from
+  `file-content.json` in that directory (DR-337). A folded entry gets the
+  union of its files' sources and the least any of them can tell; a layer
+  entry, or a path with no result yet, is `unreadable`, never "no fields".
+  `inputs_attempted.file_content` says whether the results were reached,
+  and v2's `window.ignore` lists both fields. Off, the default, the entries,
+  the method and `inputs_attempted` are byte for byte as before. See the
+  [top-level README](../../README.md#what-a-written-file-holds-rail_file_content);
 
 The attribute is:
 
@@ -1381,6 +1395,12 @@ dropped nothing (a warning, a liveness record) is no longer a lost event.
 (redacted, then stripped), leaving out a name that is empty once stripped, and
 a tool listed with no description is `tool declared by <server>`, without the
 config's path (DR-295).
+
+Rule pack 20 (DR-337) lets a written entry of `observed_file_access` carry
+`served_fields` and `content_read`, and `inputs_attempted` a `file_content`
+source, with `RAIL_FILE_CONTENT=on`. Off, the default, every entry is as pack
+19 wrote it; a pack-19 baseline is still `CONTRACT_MISMATCH` until a pack-20
+ASP is locked, as for every bump.
 
 A self or docker scan reports `http_operations` as `BLIND`,
 `NOT_COLLECTED_BY_PACK`, and probes its MCP servers one after another, with no

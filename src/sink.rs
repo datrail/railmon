@@ -8,6 +8,7 @@
 use crate::auth::{Credential, RailDashToken};
 use crate::heartbeat::Heartbeat;
 use crate::observed::ObservedSummary;
+use crate::served::ServedValues;
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::io::Write;
@@ -28,6 +29,8 @@ pub struct Sink {
     heartbeat: Option<Heartbeat>,
     /// The destinations summary `railmon scan` reads (DR-296).
     observed: Option<ObservedSummary>,
+    /// Keyed digests of served values for `railmon files` (DR-337).
+    served: Option<ServedValues>,
     written: u64,
     /// Batch metadata Rail Center requires on the envelope.
     session_id: String,
@@ -100,6 +103,7 @@ impl Sink {
             }),
             heartbeat: None,
             observed: None,
+            served: None,
             written: 0,
             session_id: session_id.to_string(),
             capture_start: capture_start.to_string(),
@@ -109,6 +113,12 @@ impl Sink {
     /// Counts every interaction emitted into `summary` as well.
     pub fn with_observed(mut self, summary: ObservedSummary) -> Self {
         self.observed = Some(summary);
+        self
+    }
+
+    /// Notes every interaction emitted into `served` as well.
+    pub fn with_served(mut self, served: ServedValues) -> Self {
+        self.served = Some(served);
         self
     }
 
@@ -192,7 +202,10 @@ impl Sink {
     /// True when neither destination is configured — the caller warns rather
     /// than discovering later that a long capture went nowhere.
     pub fn is_silent(&self) -> bool {
-        self.file.is_none() && self.webhook.is_none() && self.observed.is_none()
+        self.file.is_none()
+            && self.webhook.is_none()
+            && self.observed.is_none()
+            && self.served.is_none()
     }
 
     pub async fn emit(&mut self, event: &Value) -> Result<()> {
@@ -205,6 +218,9 @@ impl Sink {
         self.written += 1;
         if let Some(summary) = self.observed.as_mut() {
             summary.note(event);
+        }
+        if let Some(served) = self.served.as_mut() {
+            served.note(event);
         }
 
         if let Some(hook) = self.webhook.as_mut() {
@@ -221,6 +237,9 @@ impl Sink {
         if let Some(summary) = self.observed.as_mut() {
             summary.write_if_due();
         }
+        if let Some(served) = self.served.as_mut() {
+            served.write_if_due();
+        }
         if let Some(hook) = self.webhook.as_mut() {
             if !hook.batch.is_empty() && hook.last_flush.elapsed() >= hook.flush_interval {
                 hook.flush(&self.session_id, &self.capture_start).await;
@@ -233,6 +252,9 @@ impl Sink {
         // use up the stop grace.
         if let Some(summary) = self.observed.as_mut() {
             summary.finish();
+        }
+        if let Some(served) = self.served.as_mut() {
+            served.finish();
         }
         if let Some(hook) = self.webhook.as_mut() {
             hook.flush(&self.session_id, &self.capture_start).await;

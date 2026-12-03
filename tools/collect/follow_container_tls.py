@@ -249,6 +249,23 @@ def main() -> int:
             moved = f"cannot mark {summary} as {args.container}'s, keeping it: {exc}"
         if moved:
             log(moved)
+    # The same for the served values (DR-337): another agent's are not this
+    # one's, so a file it wrote is never matched against them.
+    content_dir = os.environ.get("RAIL_FILE_CONTENT_DIR") or ""
+    for i, arg in enumerate(passthrough):
+        if arg == "--file-content-dir" and i + 1 < len(passthrough):
+            content_dir = passthrough[i + 1]
+        elif arg.startswith("--file-content-dir="):
+            content_dir = arg.split("=", 1)[1]
+    if (os.environ.get("RAIL_FILE_CONTENT") or "").strip().lower() == "on" and content_dir:
+        served = os.path.join(content_dir, "served.json")
+        try:
+            os.makedirs(content_dir, mode=0o700, exist_ok=True)
+            moved = claim_output(served, args.container)
+        except OSError as exc:
+            moved = f"cannot mark {served} as {args.container}'s, keeping it: {exc}"
+        if moved:
+            log(moved)
     docker = os.environ.get("RAIL_DOCKER", "docker")
     cache: dict = {}
     child: subprocess.Popen | None = None

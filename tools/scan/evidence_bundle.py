@@ -172,7 +172,11 @@ BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # trailing dot in declared_destinations, observed_destinations and
 # undeclared_destinations, and a model base URL such as api.anthropic.com.
 # reads canonical rather than unknown_proxy.
-RULE_PACK_VERSION = 19
+# Pack 20 (DR-337 part 2): with RAIL_FILE_CONTENT=on, a written entry of
+# observed_file_access carries served_fields and content_read, the method
+# says so, and inputs_attempted lists a file_content source. Off (the
+# default) every entry is as pack 19 wrote it.
+RULE_PACK_VERSION = 20
 
 # The value shape of observed_file_access (DR-154), published in the v1
 # schema as `$defs.file_access_value`, which the v1 walk applies to an
@@ -1021,6 +1025,12 @@ def build_evidence_bundle(
         ),
         "repo": _source(False, False, "NOT_FIRST_PARTY"),
     }
+    # RAIL_FILE_CONTENT on (DR-337): the content results `railmon files`
+    # keeps, so the switch's state is in the bundle rather than a silent
+    # change of what a written entry says. Off, the source is not listed.
+    file_content: dict[str, Any] | None = identity.get("file_content")
+    if file_content is not None:
+        inputs["file_content"] = _source(True, bool(file_content.get("reached")), "NO_SOURCE_ACCESS")
 
     attributes: dict[str, Any] = {}
 
@@ -1319,6 +1329,12 @@ def build_evidence_bundle(
             "by the path it saw (a /proc process or thread ID as *), with read, "
             "write and exec the union of how it was opened; layer marks an "
             "overlayfs layer open"
+        ) + (
+            "; a written file names the response fields (host, method and field, or MCP "
+            "server, tool and field) whose served values railmon files found in it "
+            "(served_fields, from every read since it started) and how it was last read "
+            "(content_read); never its content, size or a hash"
+            if file_content is not None else ""
         )
         file_gaps, file_unreachable = _probe_gaps(file_access, file_probe)
         # A write or exec lost to the cap or an unreadable path gets its own

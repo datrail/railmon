@@ -62,6 +62,10 @@ SANDBOX_ATTRIBUTES = frozenset(
 #   it is part of the entry's key, an overlayfs open is another entry).
 # Listeners and peers carry no counts and no flags; tool names and the
 # undeclared hosts are plain strings.
+# - `WINDOW_IGNORE_WHEN_PRESENT`: item keys added to `ignore` only when an
+#   item carries them. A written file's `served_fields` and `content_read`
+#   (DR-337, RAIL_FILE_CONTENT on) say what a read found, not which file it
+#   is; with the switch off no item has them, and the member is as before.
 WINDOW_LISTS: dict[str, dict[str, list[str]]] = {
     "tool_names": {},
     "observed_destinations": {"ignore": ["count", "error_count"]},
@@ -69,6 +73,9 @@ WINDOW_LISTS: dict[str, dict[str, list[str]]] = {
     "observed_listeners": {},
     "observed_ingress_peers": {},
     "observed_file_access": {"union": ["exec", "read", "write"]},
+}
+WINDOW_IGNORE_WHEN_PRESENT: dict[str, list[str]] = {
+    "observed_file_access": ["content_read", "served_fields"],
 }
 
 # The statuses that report what a window saw: a list (ANSWERED, PARTIAL) or
@@ -85,7 +92,13 @@ def with_window(attributes: dict[str, Any]) -> dict[str, Any]:
     for name, attribute in attributes.items():
         spec = WINDOW_LISTS.get(name)
         if spec is not None and isinstance(attribute, dict) and attribute.get("status") in WINDOWED_STATUSES:
-            attribute = {**attribute, "window": {key: list(keys) for key, keys in spec.items()}}
+            window = {key: list(keys) for key, keys in spec.items()}
+            items = attribute.get("value") if isinstance(attribute.get("value"), list) else []
+            present = [key for key in WINDOW_IGNORE_WHEN_PRESENT.get(name, [])
+                       if any(isinstance(item, dict) and key in item for item in items)]
+            if present:
+                window["ignore"] = sorted(set(window.get("ignore", [])) | set(present))
+            attribute = {**attribute, "window": window}
         windowed[name] = attribute
     return windowed
 

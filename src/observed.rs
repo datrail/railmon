@@ -275,7 +275,7 @@ fn now() -> String {
 /// `schemas/vectors/destination-hosts.json` spells it. `None` for what isn't a host: empty,
 /// the collector's `unknown`, or text with characters no host name or
 /// address has.
-fn normalize_host(authority: &str) -> Option<String> {
+pub(crate) fn normalize_host(authority: &str) -> Option<String> {
     let authority = authority.trim();
     let authority = authority
         .rsplit_once('@')

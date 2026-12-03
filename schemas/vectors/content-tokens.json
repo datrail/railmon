@@ -1,0 +1,296 @@
+{
+  "description": "How RailMon turns text into tokens and digests, on both sides of the written-file content match (DR-337 part 2, design section 4.2): NFKC, lower case, split on Unicode White_Space, and general-category P* punctuation stripped from each token's ends, a token that was only punctuation dropped. A served value is kept when its tokens, joined by one space, are 6 to 256 characters and it is 1 to 8 tokens; `messages` are what it is stored under: the joined tokens, and for a value whose every token is only digits (Nd) and separators (P* or S*), its digits alone, when that is 6 to 256 characters too. A file's text is digested as every run of 1 to 8 of its tokens, spelled the same way. Each message is stored as HMAC-SHA256(install key, its UTF-8 bytes); `hmac` pins that with a fixed test key.",
+  "readers": [
+    "src/served.rs normalize_tokens, value_messages and hmac_sha256, run by its tests",
+    "tools/listen/file_content.py tokens, value_messages and digest, run by tests-python/test_file_content.py"
+  ],
+  "tokens": [
+    {
+      "id": "trailing-comma-word",
+      "text": "Galloway,",
+      "tokens": [
+        "galloway"
+      ],
+      "messages": [
+        "galloway"
+      ]
+    },
+    {
+      "id": "email-trailing-comma",
+      "text": "rosa.galloway57@example.com,",
+      "tokens": [
+        "rosa.galloway57@example.com"
+      ],
+      "messages": [
+        "rosa.galloway57@example.com"
+      ]
+    },
+    {
+      "id": "phone-dashes",
+      "text": "+1-202-555-0157",
+      "tokens": [
+        "+1-202-555-0157"
+      ],
+      "messages": [
+        "+1-202-555-0157",
+        "12025550157"
+      ]
+    },
+    {
+      "id": "phone-spaced",
+      "text": "+1 (202) 555 0157",
+      "tokens": [
+        "+1",
+        "202",
+        "555",
+        "0157"
+      ],
+      "messages": [
+        "+1 202 555 0157",
+        "12025550157"
+      ]
+    },
+    {
+      "id": "phone-dotted",
+      "text": "202.555.0157",
+      "tokens": [
+        "202.555.0157"
+      ],
+      "messages": [
+        "202.555.0157",
+        "2025550157"
+      ]
+    },
+    {
+      "id": "name-two-tokens",
+      "text": "Rosa  GALLOWAY",
+      "tokens": [
+        "rosa",
+        "galloway"
+      ],
+      "messages": [
+        "rosa galloway"
+      ]
+    },
+    {
+      "id": "name-in-sentence",
+      "text": "Name: Rosa Galloway.",
+      "tokens": [
+        "name",
+        "rosa",
+        "galloway"
+      ],
+      "messages": [
+        "name rosa galloway"
+      ]
+    },
+    {
+      "id": "fullwidth-nfkc",
+      "text": "Ｒｏｓａ Galloway",
+      "tokens": [
+        "rosa",
+        "galloway"
+      ],
+      "messages": [
+        "rosa galloway"
+      ]
+    },
+    {
+      "id": "ligature-nfkc",
+      "text": "ﬁle-2026.txt",
+      "tokens": [
+        "file-2026.txt"
+      ],
+      "messages": [
+        "file-2026.txt"
+      ]
+    },
+    {
+      "id": "quotes-stripped",
+      "text": "“Rosa Galloway”",
+      "tokens": [
+        "rosa",
+        "galloway"
+      ],
+      "messages": [
+        "rosa galloway"
+      ]
+    },
+    {
+      "id": "parens-and-period",
+      "text": "(ticket TICKET-88412).",
+      "tokens": [
+        "ticket",
+        "ticket-88412"
+      ],
+      "messages": [
+        "ticket ticket-88412"
+      ]
+    },
+    {
+      "id": "no-break-space",
+      "text": "Rosa Galloway",
+      "tokens": [
+        "rosa",
+        "galloway"
+      ],
+      "messages": [
+        "rosa galloway"
+      ]
+    },
+    {
+      "id": "ideographic-space",
+      "text": "Rosa　Galloway",
+      "tokens": [
+        "rosa",
+        "galloway"
+      ],
+      "messages": [
+        "rosa galloway"
+      ]
+    },
+    {
+      "id": "only-punctuation",
+      "text": "... --- !!!",
+      "tokens": [],
+      "messages": []
+    },
+    {
+      "id": "too-short",
+      "text": "Rosa",
+      "tokens": [
+        "rosa"
+      ],
+      "messages": []
+    },
+    {
+      "id": "too-many-tokens",
+      "text": "one two three four five six seven eight nine",
+      "tokens": [
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine"
+      ],
+      "messages": []
+    },
+    {
+      "id": "letters-and-digits-not-numeric",
+      "text": "C-1042",
+      "tokens": [
+        "c-1042"
+      ],
+      "messages": [
+        "c-1042"
+      ]
+    },
+    {
+      "id": "plus-is-a-symbol-not-punctuation",
+      "text": "+15551234567",
+      "tokens": [
+        "+15551234567"
+      ],
+      "messages": [
+        "+15551234567",
+        "15551234567"
+      ]
+    },
+    {
+      "id": "long-digits",
+      "text": "4111 1111 1111 1111",
+      "tokens": [
+        "4111",
+        "1111",
+        "1111",
+        "1111"
+      ],
+      "messages": [
+        "4111 1111 1111 1111",
+        "4111111111111111"
+      ]
+    },
+    {
+      "id": "note-line",
+      "text": "- Customer: Rosa Galloway (rosa.galloway57@example.com, +1-202-555-0157)",
+      "tokens": [
+        "customer",
+        "rosa",
+        "galloway",
+        "rosa.galloway57@example.com",
+        "+1-202-555-0157"
+      ],
+      "messages": [
+        "customer rosa galloway rosa.galloway57@example.com +1-202-555-0157"
+      ]
+    },
+    {
+      "id": "sigma-final",
+      "text": "ΟΔΥΣΣΕΥΣ",
+      "tokens": [
+        "οδυσσευς"
+      ],
+      "messages": [
+        "οδυσσευς"
+      ]
+    },
+    {
+      "id": "dotted-capital-i",
+      "text": "İstanbul 34000",
+      "tokens": [
+        "i̇stanbul",
+        "34000"
+      ],
+      "messages": [
+        "i̇stanbul 34000"
+      ]
+    },
+    {
+      "id": "unit-separator-not-whitespace",
+      "text": "abc\u001fdefgh",
+      "tokens": [
+        "abc\u001fdefgh"
+      ],
+      "messages": [
+        "abc\u001fdefgh"
+      ]
+    }
+  ],
+  "hmac": {
+    "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "cases": [
+      {
+        "message": "galloway",
+        "digest_hex": "c765cd7752d7dc91f35016e3745aaf9a8cf20517ce885541d0537182b2131e98"
+      },
+      {
+        "message": "rosa.galloway57@example.com",
+        "digest_hex": "db69294af738717c934b24de15c034c7dd7cb0b9b7a91010c1f15fe4ee70669a"
+      },
+      {
+        "message": "12025550157",
+        "digest_hex": "ab0a614ce781ac5b3bddb14f4e5155225e2f5537d258ac33c64e5d01cd3b1a48"
+      },
+      {
+        "message": "+1-202-555-0157",
+        "digest_hex": "acd1c0cb39c9fa6bff299ee33bfe722ac499716cc0b07403d3a6436791d9bcce"
+      },
+      {
+        "message": "rosa galloway",
+        "digest_hex": "1942a0ec16300b72ec244722abcd9e11e0ace6e37ed20f1e9cf65e47c48d44ff"
+      },
+      {
+        "message": "ticket-88412",
+        "digest_hex": "aab8ad73e76ce2aaeece15b95aa4c5cf9a5953b18e00aab439b160e0d2b1c91a"
+      },
+      {
+        "message": "οδυσσευς",
+        "digest_hex": "90eba84d269072f82b058628677a2ef72360a88500d628992895db793fa2f8b2"
+      }
+    ]
+  }
+}

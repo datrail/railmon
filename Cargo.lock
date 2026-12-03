@@ -1558,6 +1558,8 @@ dependencies = [
  "flate2",
  "futures",
  "hmac",
+ "icu_normalizer",
+ "icu_properties",
  "libc",
  "log",
  "reqwest",

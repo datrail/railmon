@@ -41,6 +41,11 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 flate2 = "1"
 brotli-decompressor = "6"
 zstd = { version = "0.14", default-features = false }
+# NFKC and Unicode general categories for the served-value tokens
+# (src/served.rs, DR-337), matching Python's unicodedata on the reading side.
+# Already built for reqwest's IDNA handling, so nothing new is downloaded.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+icu_properties = "2"
 
 [dev-dependencies]
 tempfile = "3"
