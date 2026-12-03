@@ -292,10 +292,38 @@ so a redirect's body is never read. At most 4 MB of a spec is read
 `status` (and `reason` and `note` when it isn't `ANSWERED`), and for a spec
 found its `spec_path`, `spec_version` and `operations`. Each operation keeps
 its `method`, `path`, `operationId`, and the `request_content_types` and
-`response_content_types` the spec declares, every string through
-`redact_text`; nothing else of the spec (parameters, schemas, examples) is
-kept. A destination keeps at most 1,000 operations, and the whole value at
-most 128 KiB as the bundle writes it; past either, `operations_truncated`.
+`response_content_types` the spec declares, and (RC-588) its inputs and
+outputs: `parameters` (each one's `name`, `in`, `required` and `schema`, its
+path item's merged in), `request_body` (`required`, `content_types` and the
+`schema` of its JSON content type, else its first) and `responses` (each
+status code's `content_types` and `schema`). A schema keeps only its shape
+(`type`, `format`, `enum`, `required`, `nullable`, `properties`, `items`,
+`additionalProperties`, `allOf`, `anyOf`, `oneOf`), with `$ref`s into the
+same spec resolved; a `$ref` to another document or a URL is never fetched
+(`{"external_ref": true}`), one that contains itself stays a `$ref`, and
+one longer than 1,024 characters is neither followed nor named
+(`{"truncated": true}`). A `content` map, `consumes` or `produces` list the
+spec's `$ref`s share is read once, not once for each use, as is each string
+longer than 512 characters that goes through `redact_text` and each `$ref`
+pointer looked up; only the properties and response codes kept are read, and
+only the parameters kept have their schemas resolved. At
+most 8 levels, 64 properties, 16 enum values and 8 `allOf`/`anyOf`/`oneOf`
+members a level and 256 nodes a schema, past which `truncated`,
+`properties_truncated` or `enum_truncated`; at most 32 parameters and 32
+response codes an operation, and only those kept are resolved. Once what a
+spec's operations keep could no longer fit the 128 KiB below, counted as the
+schemas are walked (at least 16 bytes for each object, each line being
+indented that far, plus every string's length and every number's digits),
+the rest of its schemas aren't walked, since every schema is dropped then
+anyway: a spec that points every parameter and response at one wide schema,
+or at schemas full of long strings, numbers or `$ref`s, can't make the probe
+resolve or keep it again for each. Every string goes through `redact_text`;
+nothing else of the spec (its info, servers, security, summaries,
+descriptions, examples, defaults) is kept. A destination keeps at most
+1,000 operations, and the whole value at most 128 KiB as the bundle writes
+it: past that, every operation first sheds its schemas (`schemas_dropped`),
+then its parameters, request body and responses (`details_dropped`), and
+only then are operations left out (`operations_truncated`).
 With `skills_inventory`'s and `tool_schemas`' 256 KiB and
 `observed_file_access`'s 256 KiB (only with a files snapshot), that leaves
 128 KiB of a pod-mode bundle's 1 MiB for every other attribute, and a test

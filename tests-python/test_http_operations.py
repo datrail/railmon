@@ -250,9 +250,15 @@ class ProbeOpenapiTest(unittest.TestCase):
         self.assertEqual(entry["destination"], server.origin)
         self.assertEqual(entry["operations"], [
             {"method": "GET", "path": "/rates/{product}", "operationId": "getInterestRate",
-             "response_content_types": ["application/json", "application/problem+json"]},
+             "response_content_types": ["application/json", "application/problem+json"],
+             # RC-588: the parameter without its example, and each response code.
+             "parameters": [{"name": "product", "in": "path", "required": True}],
+             "responses": {"200": {"content_types": ["application/json"]},
+                           "404": {"content_types": ["application/problem+json"]}}},
             {"method": "POST", "path": "/transfers", "operationId": "createTransfer",
-             "request_content_types": ["application/json", "application/xml"]},
+             "request_content_types": ["application/json", "application/xml"],
+             "request_body": {"required": False, "content_types": ["application/json", "application/xml"]},
+             "responses": {"201": {}}},
         ])
         # The paths are asked in order, up to the first that serves a spec.
         self.assertEqual([path for _, path, _ in server.requests], ["/openapi.json", "/v3/api-docs"])
