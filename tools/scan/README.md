@@ -843,8 +843,8 @@ their paths, which don't change between starts. The price: whatever is
 written below one of these folders, under any name, is one entry with the
 sync's own files, so once its `<folder>-*/**` is in the baseline, a file the
 agent hides there is aligned. A first exec there is still drift. This fold is
-new in rule pack 20 (DR-336): RailDash shows a baseline locked under pack 19
-as `CONTRACT_MISMATCH` until a pack-20 ASP is locked.
+new in rule pack 21 (DR-336): RailDash shows a baseline locked under pack 20
+as `CONTRACT_MISMATCH` until a pack-21 ASP is locked.
 
 A `docker exec` into the agent (yours, not the scan's: since rule pack 16 a
 docker-mode scan runs nothing there) puts the files it opens in the list
