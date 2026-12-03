@@ -265,23 +265,42 @@ def policy_file(**members) -> bytes:
 
 
 LOGIN_CLASSES = {"account": "pseudonym", "path-user": "pseudonym"}
+# What an operator writes to have login names left as they are.
+KEPT_LOGIN = {"account": "keep", "path-user": "keep"}
 KEY_ENV = {"RAIL_SANITIZE_KEY": KEY.decode("ascii")}
+# The default policy's actions, as the shipped file has them.
+DEFAULT = {"credential": "remove", "person": "remove", "query": "remove",
+           "account": "pseudonym", "path-user": "pseudonym"}
+# What the default key, `DATRAIL`, is named by in a bundle and in a log line.
+DEFAULT_KEY_ID = "ca36eea6"
 
 
-def parse(data: bytes, env=None, warnings=None):
-    """`parse_policy`, with its warnings collected and not printed."""
+def parse(data: bytes | None, env=None, warnings=None):
+    """`parse_policy`, with its warnings collected and not printed. `data`
+    is an operator's file, or None where there is none."""
     collected = [] if warnings is None else warnings
     return sanitize.parse_policy(data, {} if env is None else env, collected.append)
 
 
 class PolicyTest(unittest.TestCase):
-    def test_a_file_that_names_no_class_removes_a_person_and_keeps_a_login(self):
+    def test_with_no_file_the_default_policy_is_in_force(self):
+        policy = parse(None)
+        self.assertEqual(dict(policy.actions), DEFAULT)
+        self.assertEqual(policy.source, "the default policy")
+        self.assertIsNone(policy.lookup_file)
+
+    def test_a_file_that_names_no_class_leaves_the_default_policy_as_it_is(self):
         policy = parse(policy_file())
-        self.assertEqual(
-            dict(policy.actions),
-            {"credential": "remove", "person": "remove", "query": "remove",
-             "account": "keep", "path-user": "keep"},
-        )
+        self.assertEqual(dict(policy.actions), DEFAULT)
+        self.assertEqual(policy.policy_version, parse(None).policy_version)
+
+    def test_a_class_the_file_does_not_name_keeps_the_default_action(self):
+        policy = parse(policy_file(classes={"person": "keep"}))
+        self.assertEqual(dict(policy.actions), {**DEFAULT, "person": "keep"})
+
+    def test_two_lines_keep_login_names_and_then_no_key_is_held(self):
+        policy = parse(policy_file(classes=KEPT_LOGIN), KEY_ENV)
+        self.assertEqual(dict(policy.actions), {**DEFAULT, **KEPT_LOGIN})
         # Nothing is replaced, so there is no key to hold.
         self.assertIsNone(policy.key)
 
@@ -298,7 +317,7 @@ class PolicyTest(unittest.TestCase):
 
     def test_a_key_reference_is_not_read_where_nothing_is_replaced(self):
         # The variable is not set, and the policy still loads.
-        policy = parse(policy_file(key_ref="env:RAIL_SANITIZE_KEY"))
+        policy = parse(policy_file(key_ref="env:RAIL_SANITIZE_KEY", classes=KEPT_LOGIN))
         self.assertIsNone(policy.key)
 
     def test_what_cannot_be_used_is_refused(self):
@@ -310,16 +329,15 @@ class PolicyTest(unittest.TestCase):
             "classes is a list": policy_file(classes=["person"]),
             "a class this RailMon does not act on": policy_file(classes={"destination": "pseudonym"}),
             "an action that is none of the three": policy_file(classes={"person": "mask"}),
+            "an action that is not text": policy_file(classes={"person": ["remove"]}),
             "a credential that is kept": policy_file(classes={"credential": "keep"}),
             "a credential that is replaced": policy_file(classes={"credential": "pseudonym"}),
             "a person that is replaced": policy_file(classes={"person": "pseudonym"}),
             "a query string that is replaced": policy_file(classes={"query": "pseudonym"}),
-            "account on and path-user off": policy_file(
-                key_ref="env:RAIL_SANITIZE_KEY", classes={"account": "pseudonym"}),
-            "path-user on and account off": policy_file(classes={"path-user": "remove"}),
-            "a pseudonym and no key reference": policy_file(classes=LOGIN_CLASSES),
-            "a key reference that is not env:<NAME>": policy_file(
-                key_ref="file:/etc/rail/key", classes=LOGIN_CLASSES),
+            "account kept and path-user not": policy_file(classes={"account": "keep"}),
+            "path-user kept and account not": policy_file(classes={"path-user": "keep"}),
+            "a key reference that is not env:<NAME>": policy_file(key_ref="file:/etc/rail/key"),
+            "a key reference that is not text": policy_file(key_ref=["env:RAIL_SANITIZE_KEY"]),
             "a lookup file that is not an absolute path": policy_file(lookup_file="sanitize-lookup.jsonl"),
             "a lookup file that is not a path": policy_file(lookup_file=["/var/lib/rail/lookup.jsonl"]),
         }
@@ -374,17 +392,249 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(base.policy_version, records_only.policy_version)
         self.assertNotEqual(base.rules_version, records_only.rules_version)
 
-    def test_policy_version_is_the_sha256_of_the_two_members_in_canonical_json(self):
+    def test_policy_version_is_the_sha256_of_the_actions_in_force_in_canonical_json(self):
         import hashlib
 
-        canonical = b'{"classes":{"person":"remove","query":"remove"},"schema_version":"1.0"}'
-        policy = parse(policy_file(classes={"query": "remove", "person": "remove"}))
+        # Every class is in it, the three the file does not name too.
+        canonical = (b'{"classes":{"account":"pseudonym","credential":"remove","path-user":"pseudonym",'
+                     b'"person":"keep","query":"remove"},"schema_version":"1.0"}')
+        policy = parse(policy_file(classes={"query": "remove", "person": "keep"}))
         self.assertEqual(policy.policy_version, hashlib.sha256(canonical).hexdigest()[:12])
+
+    def test_a_file_that_restates_a_default_is_the_policy_of_one_that_leaves_it_out(self):
+        # Two hosts under one policy compare, however each file spells it.
+        left_out = parse(None)
+        for restated in ({"account": "pseudonym", "path-user": "pseudonym"}, {"person": "remove"}, DEFAULT):
+            with self.subTest(sorted(restated)):
+                self.assertEqual(parse(policy_file(classes=restated)).policy_version, left_out.policy_version)
 
     def test_an_edit_to_a_class_is_another_policy_version(self):
         one = parse(policy_file(classes={"person": "remove"}))
         other = parse(policy_file(classes={"person": "keep"}))
         self.assertNotEqual(one.policy_version, other.policy_version)
+
+
+class KeyTest(unittest.TestCase):
+    """Where the key a pseudonym is made with is read: the variable an
+    operator's file names, else `RAIL_SANITIZE_KEY`, else the default key."""
+
+    def test_with_no_key_set_it_is_the_default_key(self):
+        # Empty is not set: a compose file passes an empty value for a
+        # variable its `.env` leaves out.
+        for env in ({}, {"RAIL_SANITIZE_KEY": ""}, {"RAIL_SANITIZE_KEY": "  "}):
+            with self.subTest(env):
+                policy = parse(None, env)
+                self.assertEqual(policy.key, b"DATRAIL")
+                self.assertEqual(policy.key, sanitize.DEFAULT_KEY)
+                self.assertIsNone(policy.key_source)
+                self.assertEqual(sanitize.key_id(policy.key), DEFAULT_KEY_ID)
+
+    def test_rail_sanitize_key_replaces_the_default_key(self):
+        policy = parse(None, KEY_ENV)
+        self.assertEqual((policy.key, policy.key_source), (KEY, "RAIL_SANITIZE_KEY"))
+        self.assertNotEqual(sanitize.key_id(policy.key), DEFAULT_KEY_ID)
+
+    def test_a_variable_the_file_names_comes_before_rail_sanitize_key(self):
+        policy = parse(policy_file(key_ref="env:TEAM_KEY"), {"TEAM_KEY": "team-key", **KEY_ENV})
+        self.assertEqual((policy.key, policy.key_source), (b"team-key", "TEAM_KEY"))
+
+    def test_a_named_variable_that_is_not_set_is_not_made_up_for(self):
+        # The operator named a key of their own. Neither RAIL_SANITIZE_KEY
+        # nor the public key stands in for it.
+        data = policy_file(key_ref="env:TEAM_KEY")
+        for env in ({}, {"TEAM_KEY": ""}, KEY_ENV):
+            with self.subTest(env):
+                with self.assertRaises(sanitize.PolicyError) as refused:
+                    parse(data, env)
+                self.assertIn("TEAM_KEY", str(refused.exception))
+
+    def test_no_key_is_read_where_no_class_is_replaced(self):
+        for classes in (KEPT_LOGIN, {"account": "remove", "path-user": "remove"}):
+            with self.subTest(classes):
+                policy = parse(policy_file(classes=classes), KEY_ENV)
+                self.assertEqual((policy.key, policy.key_source), (None, None))
+
+
+class DefaultPolicyFileTest(unittest.TestCase):
+    """The default policy is a file shipped beside the module. It is held to
+    the rules an operator's file is held to, and nothing is sanitized
+    without it."""
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.dir = Path(self._dir.name)
+        self.absent = str(self.dir / "absent.json")
+
+    def shipped(self, data: bytes) -> str:
+        path = self.dir / "sanitize.default.json"
+        path.write_bytes(data)
+        return str(path)
+
+    def test_the_shipped_file_is_beside_the_module_and_passes_the_loaders_rules(self):
+        shipped = ROOT / "tools" / "scan" / "sanitize.default.json"
+        self.assertEqual(Path(sanitize.SHIPPED_POLICY_PATH), shipped)
+        document, data = sanitize.default_policy()
+        self.assertEqual(data, shipped.read_bytes())
+        self.assertEqual(document, {
+            "schema_version": "1.0",
+            "classes": DEFAULT,
+            "free_text_detection": {"enabled": True},
+        })
+
+    def test_it_names_an_action_for_every_class_and_holds_no_key(self):
+        document, _ = sanitize.default_policy()
+        self.assertEqual(set(document["classes"]), set(sanitize.CLASSES))
+        self.assertTrue(set(document) <= sanitize.POLICY_KEYS)
+        self.assertNotIn("key_ref", document)
+        self.assertNotIn("lookup_file", document)
+
+    def test_a_default_policy_that_is_missing_stops_the_load(self):
+        missing = str(self.dir / "gone.json")
+        with self.assertRaises(sanitize.PolicyError) as refused:
+            sanitize.load_policy({}, operator_path=self.absent, shipped_path=missing)
+        self.assertIn(missing, str(refused.exception))
+
+    def test_a_default_policy_that_fails_a_check_stops_the_load(self):
+        whole = json.loads((ROOT / "tools" / "scan" / "sanitize.default.json").read_bytes())
+
+        def with_classes(**changed) -> bytes:
+            return json.dumps({**whole, "classes": {**whole["classes"], **changed}}).encode()
+
+        broken = {
+            "not JSON": b"{",
+            "not an object": b"[]",
+            "no schema_version": json.dumps({"classes": whole["classes"]}).encode(),
+            "a class left out": json.dumps({**whole, "classes": {
+                cls: action for cls, action in whole["classes"].items() if cls != "query"}}).encode(),
+            "a credential that is kept": with_classes(credential="keep"),
+            "a person that is replaced": with_classes(person="pseudonym"),
+            "one login class kept and the other not": with_classes(account="keep"),
+        }
+        for name, data in broken.items():
+            with self.subTest(name):
+                path = self.shipped(data)
+                with self.assertRaises(sanitize.PolicyError) as refused:
+                    sanitize.load_policy({}, operator_path=self.absent, shipped_path=path)
+                self.assertIn(f"the default policy {path}", str(refused.exception))
+
+    def test_an_operators_file_does_not_make_up_for_a_broken_default(self):
+        operator = self.dir / "sanitize.json"
+        operator.write_bytes(policy_file(classes=DEFAULT))
+        with self.assertRaises(sanitize.PolicyError):
+            sanitize.load_policy({}, operator_path=str(operator), shipped_path=self.shipped(b"{"))
+
+
+class SwitchTest(unittest.TestCase):
+    """`RAIL_SANITIZE`: sanitization is on unless it says `off`."""
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.dir = Path(self._dir.name)
+        self.absent = str(self.dir / "absent.json")
+
+    def test_it_is_on_when_not_set_empty_or_on(self):
+        for env in ({}, {"RAIL_SANITIZE": ""}, {"RAIL_SANITIZE": " "}, {"RAIL_SANITIZE": "on"}):
+            with self.subTest(env):
+                policy = sanitize.load_policy(env, operator_path=self.absent)
+                self.assertEqual(dict(policy.actions), DEFAULT)
+
+    def test_off_is_no_policy(self):
+        self.assertIsNone(sanitize.load_policy({"RAIL_SANITIZE": "off"}, operator_path=self.absent))
+
+    def test_off_reads_no_file_so_a_file_that_would_stop_a_scan_does_not(self):
+        broken = self.dir / "sanitize.json"
+        broken.write_bytes(policy_file(classes={"credential": "keep"}))
+        off = {"RAIL_SANITIZE": "off"}
+        cases = {
+            "a file that fails a check": (off, str(broken)),
+            "a named file that is not there": (
+                {**off, "RAIL_SANITIZE_POLICY_FILE": str(self.dir / "typo.json")}, self.absent),
+            "a directory where the file would be": (off, str(self.dir)),
+        }
+        for name, (env, operator_path) in cases.items():
+            with self.subTest(name):
+                # The same file stops the load once sanitization is on.
+                with self.assertRaises(sanitize.PolicyError):
+                    sanitize.load_policy({**env, "RAIL_SANITIZE": "on"}, operator_path=operator_path)
+                self.assertIsNone(sanitize.load_policy(env, operator_path=operator_path))
+        self.assertIsNone(sanitize.load_policy(
+            off, operator_path=self.absent, shipped_path=str(self.dir / "gone.json")))
+
+    def test_any_other_value_stops_the_load(self):
+        # `OFF` read as on would send nothing out as it is, and `0` read as
+        # off would send everything: neither is guessed.
+        for value in ("OFF", "Off", "0", "false", "no", "disabled", "ON", "1", "true", "yes"):
+            with self.subTest(value):
+                with self.assertRaises(sanitize.PolicyError) as refused:
+                    sanitize.load_policy({"RAIL_SANITIZE": value}, operator_path=self.absent)
+                self.assertIn("RAIL_SANITIZE must be on, off or not set", str(refused.exception))
+
+    def test_the_refusal_does_not_repeat_the_value(self):
+        # Set by mistake, it may be the key.
+        with self.assertRaises(sanitize.PolicyError) as refused:
+            sanitize.load_policy({"RAIL_SANITIZE": KEY.decode("ascii")}, operator_path=self.absent)
+        self.assertNotIn(KEY.decode("ascii"), str(refused.exception))
+
+
+class StartLineTest(unittest.TestCase):
+    """The one line a process writes as it starts."""
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.dir = Path(self._dir.name)
+        self.absent = str(self.dir / "absent.json")
+
+    def write(self, data: bytes) -> str:
+        path = self.dir / "sanitize.json"
+        path.write_bytes(data)
+        return str(path)
+
+    def line(self, env: dict, operator_path: str | None = None) -> str:
+        operator_path = operator_path or self.absent
+        policy = sanitize.load_policy(env, operator_path=operator_path, warn=lambda _: None)
+        return sanitize.start_line(policy, env, operator_path)
+
+    def test_with_no_setting_it_names_the_default_policy_and_the_default_key(self):
+        self.assertEqual(
+            self.line({}),
+            "sanitization is on; policy: the default policy; "
+            f"key: the default key, which is public (key_id {DEFAULT_KEY_ID})",
+        )
+
+    def test_a_key_of_the_hosts_own_is_named_by_its_variable_and_its_id_and_never_written(self):
+        line = self.line(KEY_ENV)
+        self.assertIn(f"key: the one in RAIL_SANITIZE_KEY (key_id {sanitize.key_id(KEY)})", line)
+        self.assertNotIn("default key", line)
+        self.assertNotIn(KEY.decode("ascii"), line)
+
+    def test_a_misspelt_variable_shows_as_the_default_key(self):
+        self.assertIn("the default key", self.line({"RAIL_SANITISE_KEY": KEY.decode("ascii")}))
+
+    def test_the_default_keys_own_text_in_the_variable_is_still_the_default_key(self):
+        self.assertIn("the default key, which is public", self.line({"RAIL_SANITIZE_KEY": "DATRAIL"}))
+
+    def test_an_operators_file_is_named_by_its_path(self):
+        path = self.write(policy_file(classes={"person": "keep"}))
+        self.assertIn(f"policy: {path}, over the default policy;", self.line({}, path))
+        self.assertIn(f"policy: {path}, over the default policy;", self.line({"RAIL_SANITIZE_POLICY_FILE": path}))
+
+    def test_where_no_class_is_replaced_it_says_no_key_is_in_use(self):
+        line = self.line(KEY_ENV, self.write(policy_file(classes=KEPT_LOGIN)))
+        self.assertIn("no key is in use", line)
+        self.assertNotIn("key_id", line)
+
+    def test_off_says_so_and_names_a_policy_file_that_is_not_in_force(self):
+        off = {"RAIL_SANITIZE": "off"}
+        self.assertEqual(
+            self.line(off), "sanitization is off (RAIL_SANITIZE=off): evidence bundles leave as collected")
+        path = self.write(policy_file())
+        self.assertTrue(self.line(off, path).endswith(f"; the policy file {path} is not in force"))
+        named = str(self.dir / "named.json")
+        self.assertTrue(self.line({**off, "RAIL_SANITIZE_POLICY_FILE": named}).endswith(
+            f"; the policy file {named} is not in force"))
 
 
 class LoadPolicyTest(unittest.TestCase):
@@ -400,18 +650,21 @@ class LoadPolicyTest(unittest.TestCase):
         path.write_bytes(data)
         return str(path)
 
-    def test_no_variable_and_no_file_at_the_default_path_is_no_policy(self):
-        self.assertIsNone(sanitize.load_policy({}, default_path=str(self.dir / "absent.json")))
+    def test_no_variable_and_no_file_at_the_operators_path_is_the_default_policy_alone(self):
+        policy = sanitize.load_policy({}, operator_path=str(self.dir / "absent.json"))
+        self.assertEqual(dict(policy.actions), DEFAULT)
+        self.assertEqual(policy.source, "the default policy")
 
-    def test_a_file_at_the_default_path_is_the_policy(self):
-        path = self.write("sanitize.json", policy_file())
-        policy = sanitize.load_policy({}, default_path=path)
-        self.assertEqual(policy.actions["person"], "remove")
+    def test_a_file_at_the_operators_path_is_laid_over_the_default_policy(self):
+        path = self.write("sanitize.json", policy_file(classes={"person": "keep"}))
+        policy = sanitize.load_policy({}, operator_path=path)
+        self.assertEqual(dict(policy.actions), {**DEFAULT, "person": "keep"})
+        self.assertEqual(policy.source, f"{path}, over the default policy")
 
     def test_the_variable_names_another_file(self):
         default = self.write("default.json", policy_file(classes={"person": "keep"}))
         named = self.write("named.json", policy_file())
-        policy = sanitize.load_policy({"RAIL_SANITIZE_POLICY_FILE": named}, default_path=default)
+        policy = sanitize.load_policy({"RAIL_SANITIZE_POLICY_FILE": named}, operator_path=default)
         self.assertEqual(policy.actions["person"], "remove")
 
     def test_a_named_file_that_is_not_there_is_an_error_and_not_no_policy(self):
@@ -419,13 +672,13 @@ class LoadPolicyTest(unittest.TestCase):
         # everything out as it is, with nothing to say so.
         missing = str(self.dir / "typo.json")
         with self.assertRaises(sanitize.PolicyError) as refused:
-            sanitize.load_policy({"RAIL_SANITIZE_POLICY_FILE": missing}, default_path=str(self.dir / "x"))
+            sanitize.load_policy({"RAIL_SANITIZE_POLICY_FILE": missing}, operator_path=str(self.dir / "x"))
         self.assertIn(missing, str(refused.exception))
 
     def test_a_file_that_fails_a_check_is_an_error_naming_the_file(self):
         path = self.write("sanitize.json", policy_file(classes={"credential": "keep"}))
         with self.assertRaises(sanitize.PolicyError) as refused:
-            sanitize.load_policy({}, default_path=path)
+            sanitize.load_policy({}, operator_path=path)
         self.assertIn(path, str(refused.exception))
 
     def test_only_a_login_can_be_replaced_even_where_the_file_names_a_key(self):
@@ -446,13 +699,13 @@ class LoadPolicyTest(unittest.TestCase):
                 with self.assertRaises(sanitize.PolicyError) as refused:
                     sanitize.load_policy(
                         {"RAIL_SANITIZE_POLICY_FILE": path, **KEY_ENV},
-                        default_path=str(self.dir / "absent.json"),
+                        operator_path=str(self.dir / "absent.json"),
                     )
                 self.assertIn(f"classes.{cls}", str(refused.exception))
 
-    def test_a_directory_at_the_default_path_is_an_error(self):
+    def test_a_directory_at_the_operators_path_is_an_error(self):
         with self.assertRaises(sanitize.PolicyError):
-            sanitize.load_policy({}, default_path=str(self.dir))
+            sanitize.load_policy({}, operator_path=str(self.dir))
 
 
 def attribute(value, **extra) -> dict:
@@ -594,7 +847,12 @@ def strings(node):
 
 
 def default_sanitizer():
-    return sanitize.Sanitizer(parse(policy_file()))
+    """What a host runs under with no setting at all: no file and no key."""
+    return sanitize.Sanitizer(parse(None))
+
+
+def kept_login_sanitizer():
+    return sanitize.Sanitizer(parse(policy_file(classes=KEPT_LOGIN)))
 
 
 def login_sanitizer(action: str = "pseudonym"):
@@ -602,13 +860,13 @@ def login_sanitizer(action: str = "pseudonym"):
     return sanitize.Sanitizer(parse(data, KEY_ENV))
 
 
-class DefaultPolicyBundleTest(unittest.TestCase):
-    """With a policy that names no class, a person's git identity goes and
+class KeptLoginBundleTest(unittest.TestCase):
+    """With the two login classes kept, a person's git identity goes and
     nothing else moves."""
 
     def setUp(self):
         self.raw = sample_bundle()
-        self.out = default_sanitizer().bundle(self.raw)
+        self.out = kept_login_sanitizer().bundle(self.raw)
 
     def test_the_git_name_and_email_are_removed(self):
         value = self.out["attributes"]["user_info"]["value"]
@@ -626,7 +884,7 @@ class DefaultPolicyBundleTest(unittest.TestCase):
                 raw = sample_bundle()
                 raw["attributes"]["owner"]["value"] = {"owner": "platform-team", "source": source}
                 raw["attributes"]["user_info"]["value"].update(owner="platform-team", owner_source=source)
-                out = default_sanitizer().bundle(raw)
+                out = kept_login_sanitizer().bundle(raw)
                 self.assertEqual(out["attributes"]["owner"], raw["attributes"]["owner"])
                 self.assertEqual(out["attributes"]["user_info"]["value"]["owner"], "platform-team")
 
@@ -648,18 +906,25 @@ class DefaultPolicyBundleTest(unittest.TestCase):
         self.assertEqual(self.raw, sample_bundle())
 
     def test_sanitizing_the_result_again_changes_nothing(self):
-        self.assertEqual(default_sanitizer().bundle(self.out), self.out)
+        self.assertEqual(kept_login_sanitizer().bundle(self.out), self.out)
 
 
 class LoginClassesBundleTest(unittest.TestCase):
-    """With `account` and `path-user` on, the login name is in no member,
-    and what a reader matches on stays."""
+    """With `account` and `path-user` replaced under a key of the host's
+    own, the login name is in no member, and what a reader matches on
+    stays."""
+
+    KEY = KEY
+
+    @staticmethod
+    def sanitizer():
+        return login_sanitizer()
 
     def setUp(self):
-        self.out = login_sanitizer().bundle(sample_bundle())
+        self.out = self.sanitizer().bundle(sample_bundle())
         self.attributes = self.out["attributes"]
-        self.account = sanitize.pseudonym(KEY, "account", "alice")
-        self.segment = sanitize.pseudonym(KEY, "path-user", "alice")
+        self.account = sanitize.pseudonym(self.KEY, "account", "alice")
+        self.segment = sanitize.pseudonym(self.KEY, "path-user", "alice")
 
     def test_the_login_name_is_in_no_member(self):
         for text in strings(self.out):
@@ -778,15 +1043,48 @@ class LoginClassesBundleTest(unittest.TestCase):
                     self.assertEqual(attribute_.get(key), raw[name].get(key))
 
     def test_sanitizing_the_result_again_changes_nothing(self):
-        self.assertEqual(login_sanitizer().bundle(self.out), self.out)
+        self.assertEqual(self.sanitizer().bundle(self.out), self.out)
 
     def test_two_users_stay_two_and_one_user_stays_one(self):
         # What drift compares: equal values stay equal, different ones differ.
-        again = login_sanitizer().bundle(sample_bundle())
-        other = login_sanitizer().bundle(sample_bundle("bob"))
+        again = self.sanitizer().bundle(sample_bundle())
+        other = self.sanitizer().bundle(sample_bundle("bob"))
         self.assertEqual(again, self.out)
         self.assertNotEqual(other["attributes"]["user_info"]["value"]["home"],
                             self.attributes["user_info"]["value"]["home"])
+
+
+class DefaultBundleTest(LoginClassesBundleTest):
+    """With no setting at all, neither a policy file nor a key: everything
+    `LoginClassesBundleTest` holds, here under the default key, and a
+    person's git identity is removed."""
+
+    KEY = sanitize.DEFAULT_KEY
+
+    @staticmethod
+    def sanitizer():
+        return default_sanitizer()
+
+    def test_the_default_key_gives_one_tag_for_a_name_on_every_host(self):
+        self.assertEqual(self.segment, "[pseudonym:path-user:5d775e7106e50641]")
+
+    def test_no_git_identity_is_left_anywhere(self):
+        for text in strings(self.out):
+            self.assertNotIn("Alice Example", text)
+            self.assertNotIn("alice@corp.example", text)
+
+    def test_every_member_outside_the_classes_is_as_it_was(self):
+        # The fixture's name stands only in home paths and in the members
+        # set below, so a bundle with those replaced is the whole of what
+        # the default policy may change.
+        expected = json.loads(json.dumps(sample_bundle()).replace("/home/alice", f"/home/{self.segment}"))
+        attributes = expected["attributes"]
+        attributes["user_info"]["value"].update(
+            username=self.account, container_username=self.account,
+            git_user_name="[redacted:person]", git_user_email="[redacted:person]", owner="[redacted:person]")
+        attributes["owner"]["value"]["owner"] = "[redacted:person]"
+        attributes["user"]["value"] = f"{self.account}:{self.account}"
+        self.assertEqual(self.out, expected)
 
 
 class LoginClassesRemovedTest(unittest.TestCase):
@@ -969,7 +1267,9 @@ class PathGrowthTest(unittest.TestCase):
     bound, so the path is still within it in the bundle that leaves."""
 
     def test_it_is_the_marker_less_the_one_character_of_the_shortest_name(self):
-        self.assertEqual(default_sanitizer().path_growth(), 0)
+        self.assertEqual(kept_login_sanitizer().path_growth(), 0)
+        # A marker is as long under any key, the default one too.
+        self.assertEqual(default_sanitizer().path_growth(), login_sanitizer().path_growth())
         self.assertEqual(login_sanitizer("remove").path_growth(), len("[redacted:path-user]") - 1)
         self.assertEqual(login_sanitizer().path_growth(),
                          len(sanitize.pseudonym(KEY, "path-user", "a")) - 1)
@@ -1035,7 +1335,7 @@ class LookupFileTest(unittest.TestCase):
         self.assertEqual(sanitize.lookup(self.path, bob), [("account", "bob")])
 
     def test_nothing_is_written_where_nothing_is_replaced(self):
-        for classes in ({}, {"account": "remove", "path-user": "remove"}):
+        for classes in (KEPT_LOGIN, {"account": "remove", "path-user": "remove"}):
             with self.subTest(classes):
                 self.sanitizer(classes).bundle(sample_bundle())
                 self.assertFalse(os.path.lexists(self.path))
@@ -1120,7 +1420,7 @@ class LookupCommandTest(unittest.TestCase):
     def run_lookup(self, tag: str, env: dict):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.dict(os.environ, env, clear=True), \
-                mock.patch.object(sanitize, "DEFAULT_POLICY_PATH", str(self.dir / "no-default.json")), \
+                mock.patch.object(sanitize, "OPERATOR_POLICY_PATH", str(self.dir / "no-default.json")), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = sanitize.main([tag])
         return code, out.getvalue(), err.getvalue()
@@ -1131,6 +1431,21 @@ class LookupCommandTest(unittest.TestCase):
         self.assertEqual(self.run_lookup(self.account, env)[:2], (0, "alice\n"))
         self.assertEqual(self.run_lookup(_tag(self.account), env)[:2], (0, "alice\n"))
 
+    def test_a_character_that_does_not_print_is_shown_as_its_escape(self):
+        # A value is what a scan read on the host, a container's user for
+        # one: an escape sequence in it must not reach the terminal, and a
+        # newline must not start a second value.
+        env = {"RAIL_SANITIZE_POLICY_FILE": str(self.policy)}
+        value = "al\x1b[2Jice\nroot\u202e"
+        marker = sanitize.pseudonym(KEY, "account", value)
+        sanitize.append_lookups(self.lookup_file, {marker: value})
+        self.assertEqual(self.run_lookup(marker, env)[:2], (0, "al\\x1b[2Jice\\nroot\\u202e\n"))
+        # A name outside ASCII prints as it is.
+        name = "jos\u00e9 \u5c0f\u660e"
+        marker = sanitize.pseudonym(KEY, "account", name)
+        sanitize.append_lookups(self.lookup_file, {marker: name})
+        self.assertEqual(self.run_lookup(marker, env)[:2], (0, name + "\n"))
+
     def test_a_tag_the_file_does_not_hold_is_exit_1_and_prints_nothing(self):
         code, out, err = self.run_lookup("0" * 16, {"RAIL_SANITIZE_POLICY_FILE": str(self.policy)})
         self.assertEqual((code, out), (1, ""))
@@ -1140,7 +1455,7 @@ class LookupCommandTest(unittest.TestCase):
         bare = self.dir / "bare.json"
         bare.write_bytes(policy_file())
         cases = {
-            "no policy in force": ({}, self.account),
+            "no policy file": ({}, self.account),
             "a policy that names no lookup file": ({"RAIL_SANITIZE_POLICY_FILE": str(bare)}, self.account),
             "a policy file that is not there": (
                 {"RAIL_SANITIZE_POLICY_FILE": str(self.dir / "typo.json")}, self.account),
@@ -1159,10 +1474,112 @@ class LookupCommandTest(unittest.TestCase):
         self.assertIn(self.lookup_file, err)
 
 
+def stated(value, status: str = "ANSWERED") -> dict:
+    """A version 1 bundle that holds its `sanitization` attribute and
+    nothing else."""
+    return {"bundle_version": 1, "attributes": {"sanitization": {
+        "status": status, "tier": "declared", "authored_by": "platform", "value": value,
+    }}}
+
+
+class StatementTest(unittest.TestCase):
+    """What a bundle says of the policy it passed, and what a sanitizer does
+    with the statement of a bundle it is handed."""
+
+    def test_under_the_default_policy_it_names_the_policy_and_the_public_key(self):
+        # `ca36eea6` tells any reader the pseudonyms were made with the key
+        # everyone has.
+        sanitizer = default_sanitizer()
+        self.assertEqual(
+            sanitizer.statement(),
+            {"mode": "policy", "policy_version": sanitizer.policy.policy_version, "key_id": DEFAULT_KEY_ID},
+        )
+
+    def test_where_the_login_classes_are_kept_it_names_the_policy_and_no_key(self):
+        sanitizer = kept_login_sanitizer()
+        self.assertEqual(
+            sanitizer.statement(),
+            {"mode": "policy", "policy_version": sanitizer.policy.policy_version},
+        )
+
+    def test_where_a_class_is_replaced_it_names_the_key_by_its_id(self):
+        statement = login_sanitizer().statement()
+        self.assertEqual(statement["key_id"], sanitize.key_id(KEY))
+        self.assertNotIn(KEY.decode("ascii"), json.dumps(statement))
+
+    def test_where_the_login_classes_are_removed_there_is_no_key_to_name(self):
+        data = policy_file(classes={"account": "remove", "path-user": "remove"})
+        self.assertEqual(sorted(sanitize.Sanitizer(parse(data)).statement()), ["mode", "policy_version"])
+
+    def test_it_follows_the_classes_and_the_key_and_not_the_rules_for_records(self):
+        base = login_sanitizer().statement()
+        records_only = policy_file(
+            key_ref="env:RAIL_SANITIZE_KEY", classes=LOGIN_CLASSES,
+            headers={"keep": ["host"]}, bodies={"max_bytes": 1024}, fields=[],
+        )
+        self.assertEqual(sanitize.Sanitizer(parse(records_only, KEY_ENV)).statement(), base)
+        # Another action for a class, or another key, is another statement.
+        self.assertNotEqual(login_sanitizer("remove").statement()["policy_version"], base["policy_version"])
+        login = policy_file(key_ref="env:RAIL_SANITIZE_KEY", classes=LOGIN_CLASSES)
+        other_key = sanitize.Sanitizer(parse(login, {"RAIL_SANITIZE_KEY": "another-key"})).statement()
+        self.assertEqual(other_key["policy_version"], base["policy_version"])
+        self.assertNotEqual(other_key["key_id"], base["key_id"])
+
+    def test_a_bundle_that_says_none_says_this_policy_once_it_has_passed_it(self):
+        sanitizer = login_sanitizer()
+        bundle = stated({"mode": "none"})
+        out = sanitizer.bundle(bundle)
+        self.assertEqual(out["attributes"]["sanitization"]["value"], sanitizer.statement())
+        # Only the value: the rest of the attribute is the builder's.
+        out["attributes"]["sanitization"]["value"] = {"mode": "none"}
+        self.assertEqual(out, bundle)
+
+    def test_a_bundle_that_says_this_policy_already_is_left_as_it_is(self):
+        sanitizer = login_sanitizer()
+        once = sanitizer.bundle(stated({"mode": "none"}))
+        self.assertEqual(sanitizer.bundle(once), once)
+
+    def test_a_bundle_that_says_another_policy_or_another_key_is_refused(self):
+        login = policy_file(key_ref="env:RAIL_SANITIZE_KEY", classes=LOGIN_CLASSES)
+        other_key = sanitize.Sanitizer(parse(login, {"RAIL_SANITIZE_KEY": "another-key"}))
+        for name, first in (("another policy", kept_login_sanitizer()), ("another key", other_key),
+                            ("the default key", default_sanitizer())):
+            with self.subTest(name):
+                passed = first.bundle(stated({"mode": "none"}))
+                with self.assertRaises(sanitize.SanitizeError) as refused:
+                    login_sanitizer().bundle(passed)
+                self.assertIn("another sanitization policy", str(refused.exception))
+
+    def test_a_statement_this_module_cannot_read_is_refused_too(self):
+        for value in ({"mode": "something-else"}, "none", ["none"]):
+            with self.subTest(repr(value)), self.assertRaises(sanitize.SanitizeError):
+                login_sanitizer().bundle(stated(value))
+
+    def test_a_bundle_built_before_the_statement_gets_none(self):
+        out = login_sanitizer().bundle(sample_bundle())
+        self.assertNotIn("sanitization", out["attributes"])
+
+    def test_a_statement_that_was_not_answered_is_left_as_it_is(self):
+        # gke-scan writes it BLIND for a workload no sidecar reported on.
+        bundle = stated(None, status="BLIND")
+        self.assertEqual(login_sanitizer().bundle(bundle), bundle)
+
+    def test_in_a_collection_it_is_read_where_it_is_said_for_the_sandbox(self):
+        sanitizer = login_sanitizer()
+        collection = {
+            "bundle_version": 2,
+            "sandbox": {"attributes": stated({"mode": "none"})["attributes"]},
+            "agents": [{"agent_key": "executor", "attributes": {}}],
+        }
+        out = sanitizer.bundle(collection)
+        self.assertEqual(out["sandbox"]["attributes"]["sanitization"]["value"], sanitizer.statement())
+        self.assertEqual(out["agents"], collection["agents"])
+
+
 class RulesTableTest(unittest.TestCase):
     def test_every_rule_names_a_way_of_reading_this_module_knows(self):
         known = {sanitize.PERSON, sanitize.ACCOUNT, sanitize.PATH, sanitize.OWNER,
-                 sanitize.CONFIG_USER, sanitize.TEXT}
+                 sanitize.CONFIG_USER, sanitize.TEXT, sanitize.STATEMENT}
         for name, rules in sanitize.RULES.items():
             for steps, rule in rules:
                 with self.subTest(f"{name} {steps}"):

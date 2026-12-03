@@ -36,12 +36,15 @@ KEY = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 # reason, and so is `observed_file_access` (DR-154): filesnoop runs per PID
 # namespace too. `egress_containment` and `egress_proxy_declared` (DR-207)
 # describe the container's network and environment, which every agent in it
-# shares.
+# shares. `sanitization` is the statement of the policy the collection
+# passed: one policy is in force for a scan, so it is said once, for the
+# sandbox, and not under each agent.
 SANDBOX_ATTRIBUTES = frozenset(
     {
         "container_identity", "image_digest", "mounts", "deployment",
         "sandbox_network_policy", "observed_listeners", "observed_ingress_peers",
         "observed_file_access", "egress_containment", "egress_proxy_declared",
+        "sanitization",
     }
 )
 
@@ -271,15 +274,18 @@ def main() -> int:
             parser.error("each --agent must be a unique KEY=V1_JSON")
         sources[key] = json.loads(Path(filename).read_text(encoding="utf-8"), parse_constant=_refuse_constant, parse_float=_finite_float)
     output = compose(args.host_id, args.sandbox_name, sources)
-    # A source is a bundle a scan wrote, sanitized there if a policy was in
-    # force. Where one is in force here, what is composed passes it too, so
-    # no bundle is written on this host under another rule than a scan's.
+    # A source is a bundle a scan wrote, sanitized there unless
+    # RAIL_SANITIZE=off. What is composed passes the policy in force here
+    # too, so no bundle is written on this host under another rule than a
+    # scan's.
     import os
+    import sys
 
     import sanitize  # beside this file, which a script run puts on sys.path
 
     try:
         policy = sanitize.load_policy(os.environ)
+        print(f"compose_evidence_bundle_v2: {sanitize.start_line(policy, os.environ)}", file=sys.stderr)
         if policy is not None:
             output = sanitize.Sanitizer(policy).bundle(output)
     except (sanitize.PolicyError, sanitize.SanitizeError) as exc:

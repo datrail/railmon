@@ -1,4 +1,4 @@
-"""The scanner under a sanitization policy (tools/scan/sanitize.py).
+"""The scanner and its sanitization policy (tools/scan/sanitize.py).
 
 test_sanitize.py holds the rules on a bundle written by hand. These tests
 hold the places the scanner meets them: the rule table against the
@@ -79,14 +79,25 @@ def policy_bytes(**members) -> bytes:
     return json.dumps({"schema_version": "1.0", **members}).encode("utf-8")
 
 
+# An operator's file that names a key of the host's own.
 LOGIN_POLICY = policy_bytes(
     key_ref="env:RAIL_SANITIZE_KEY",
     classes={"account": "pseudonym", "path-user": "pseudonym"},
 )
+# An operator's file that has login names left as they are.
+KEPT_POLICY = policy_bytes(classes={"account": "keep", "path-user": "keep"})
+# What the default key is named by.
+DEFAULT_KEY_ID = "ca36eea6"
 
 
 def sanitizer(data: bytes = LOGIN_POLICY):
     return sanitize.Sanitizer(sanitize.parse_policy(data, {"RAIL_SANITIZE_KEY": KEY}, lambda _: None))
+
+
+def default_sanitizer():
+    """What a scan runs under with no setting at all: the default policy
+    and the default key."""
+    return sanitize.Sanitizer(sanitize.parse_policy(None, {}, lambda _: None))
 
 
 def build_args() -> Namespace:
@@ -212,7 +223,9 @@ class RuleTableCoverageTest(unittest.TestCase):
     def emitted(self) -> set[str]:
         names: set[str] = set()
         for context in (docker_context(), self_context()):
-            bundle = evidence_bundle.build_evidence_bundle(build_args(), context, payload(), identity())
+            # As a bundle leaves: the builders' attributes and the statement
+            # `build_verified_bundle` adds to them.
+            bundle = evidence_bundle.build_verified_bundle(build_args(), context, payload(), identity())
             names |= set(bundle["attributes"])
         names |= set(evidence_bundle.registration_attributes(payload()))
         return names
@@ -222,9 +235,9 @@ class RuleTableCoverageTest(unittest.TestCase):
         # and a rule for an attribute that is gone is found too.
         self.assertEqual(set(sanitize.RULES), self.emitted())
 
-    def test_the_builders_emit_the_40_attributes_of_the_pack(self):
+    def test_a_bundle_carries_the_41_attributes_of_the_pack(self):
         # If this number moves, the pack moved, and the table has a row to add.
-        self.assertEqual(len(self.emitted()), 40)
+        self.assertEqual(len(self.emitted()), 41)
 
 
 class BuildVerifiedBundleTest(unittest.TestCase):
@@ -235,15 +248,52 @@ class BuildVerifiedBundleTest(unittest.TestCase):
         return evidence_bundle.build_verified_bundle(
             build_args(), context, payload(**payload_overrides), identity())
 
-    def test_without_a_sanitizer_the_bundle_is_what_the_builder_made(self):
+    def test_without_a_sanitizer_the_bundle_is_what_the_builder_made_and_says_so(self):
         for context in (docker_context(), docker_context(sanitizer=None)):
             with self.subTest(sorted(context)):
                 built = evidence_bundle.build_evidence_bundle(build_args(), context, payload(), identity())
-                self.assertEqual(stable(self.build(context)), stable(built))
+                out = stable(self.build(context))
+                statement = out["attributes"].pop("sanitization")
+                self.assertEqual(out, stable(built))
+                self.assertEqual(statement["value"], {"mode": "none"})
+                self.assertEqual(
+                    (statement["status"], statement["tier"], statement["authored_by"]),
+                    ("ANSWERED", "declared", "platform"),
+                )
 
-    def test_under_the_default_policy_only_a_persons_identity_goes(self):
+    def test_a_sanitized_bundle_says_which_policy_it_passed_and_under_which_key(self):
+        out = self.build(docker_context(sanitizer=sanitizer()))
+        self.assertEqual(out["attributes"]["sanitization"]["value"], {
+            "mode": "policy",
+            "policy_version": sanitizer().policy.policy_version,
+            "key_id": sanitize.key_id(KEY.encode()),
+        })
+        # No class is replaced where login names are kept, so no key is named.
+        kept = self.build(docker_context(sanitizer=sanitizer(KEPT_POLICY)))
+        self.assertEqual(sorted(kept["attributes"]["sanitization"]["value"]), ["mode", "policy_version"])
+        for bundle in (out, kept):
+            for text in strings(bundle):
+                self.assertNotIn(KEY, text)
+
+    def test_with_no_setting_a_bundle_names_the_default_policy_and_the_public_key(self):
+        out = self.build(docker_context(sanitizer=default_sanitizer()))
+        self.assertEqual(out["attributes"]["sanitization"]["value"], {
+            "mode": "policy",
+            "policy_version": default_sanitizer().policy.policy_version,
+            "key_id": DEFAULT_KEY_ID,
+        })
+
+    def test_the_statement_is_static_and_said_for_the_sandbox(self):
+        self.assertNotIn("sanitization", evidence_bundle.DYNAMIC_ATTRIBUTES)
+        self.assertIn("sanitization", composer.SANDBOX_ATTRIBUTES)
+
+    def test_the_scanner_and_the_sanitizer_spell_no_policy_alike(self):
+        # The scanner writes it without loading the sanitizer's module.
+        self.assertEqual(evidence_bundle.SANITIZATION_NONE, sanitize.MODE_NONE)
+
+    def test_where_login_names_are_kept_only_a_persons_identity_goes(self):
         raw = self.build(docker_context())
-        out = self.build(docker_context(sanitizer=sanitizer(policy_bytes())))
+        out = self.build(docker_context(sanitizer=sanitizer(KEPT_POLICY)))
         for text in strings(out):
             self.assertNotIn("Alice Example", text)
             self.assertNotIn("alice@corp.example", text)
@@ -254,24 +304,64 @@ class BuildVerifiedBundleTest(unittest.TestCase):
         expected["attributes"]["owner"]["value"]["owner"] = "[redacted:person]"
         # And the scanner names the two sources it reads under a policy.
         expected["attributes"]["owner"]["method"] = "--owner, RAIL_OWNER, first set wins"
+        expected["attributes"]["sanitization"]["value"] = sanitizer(KEPT_POLICY).statement()
         self.assertEqual(stable(out), expected)
 
-    def test_with_the_login_classes_on_the_name_is_in_no_member(self):
-        out = self.build(docker_context(sanitizer=sanitizer()))
+    def test_with_no_setting_only_the_classes_of_the_default_policy_go(self):
+        # The default case: no policy file and no key. What was collected
+        # holds the name only in home paths and in the members set below.
+        # It is built from a folder under no home directory: the builder
+        # quotes the config paths it looked at below the working directory,
+        # and a checkout under one would add a second name to the fixture.
+        here = os.getcwd()
+        with tempfile.TemporaryDirectory() as elsewhere:
+            os.chdir(elsewhere)
+            try:
+                raw = self.build(docker_context())
+                out = self.build(docker_context(sanitizer=default_sanitizer()))
+            finally:
+                os.chdir(here)
         for text in strings(out):
             self.assertNotIn("alice", text.lower())
-        account = sanitize.pseudonym(KEY.encode(), "account", "alice")
-        segment = sanitize.pseudonym(KEY.encode(), "path-user", "alice")
-        attributes = out["attributes"]
-        self.assertEqual(attributes["user"]["value"], account)
-        self.assertEqual(attributes["user_info"]["value"]["home"], f"/home/{segment}")
-        self.assertEqual(
-            [(mount["source"], mount["target"]) for mount in attributes["mounts"]["value"]],
-            [(f"/home/{segment}/project", "/workspace"),
-             (f"/home/{segment}/notes", f"/home/{segment}/notes"),
-             ("/var/run/docker.sock", "/var/run/docker.sock")],
-        )
-        self.assertEqual(attributes["agent_instance"]["value"]["process"]["cwd"], f"/home/{segment}/project")
+        account = sanitize.pseudonym(sanitize.DEFAULT_KEY, "account", "alice")
+        segment = sanitize.pseudonym(sanitize.DEFAULT_KEY, "path-user", "alice")
+        # `/home/node` is one of the config roots the scanner says it looked
+        # in: the user of OpenClaw's image is a user segment like any other.
+        node = sanitize.pseudonym(sanitize.DEFAULT_KEY, "path-user", "node")
+        expected = json.loads(
+            json.dumps(stable(raw))
+            .replace("/home/alice", f"/home/{segment}")
+            .replace("/home/node", f"/home/{node}"))
+        attributes = expected["attributes"]
+        attributes["user_info"]["value"].update(
+            username=account, container_username=account,
+            git_user_name="[redacted:person]", git_user_email="[redacted:person]", owner="[redacted:person]")
+        attributes["owner"]["value"]["owner"] = "[redacted:person]"
+        attributes["owner"]["method"] = "--owner, RAIL_OWNER, first set wins"
+        attributes["user"]["value"] = account
+        attributes["sanitization"]["value"] = default_sanitizer().statement()
+        self.assertEqual(stable(out), expected)
+
+    def test_with_the_login_classes_replaced_the_name_is_in_no_member(self):
+        for name, key, loaded in (("a key of the host's own", KEY.encode(), sanitizer()),
+                                  ("the default key", sanitize.DEFAULT_KEY, default_sanitizer())):
+            with self.subTest(name):
+                out = self.build(docker_context(sanitizer=loaded))
+                for text in strings(out):
+                    self.assertNotIn("alice", text.lower())
+                account = sanitize.pseudonym(key, "account", "alice")
+                segment = sanitize.pseudonym(key, "path-user", "alice")
+                attributes = out["attributes"]
+                self.assertEqual(attributes["user"]["value"], account)
+                self.assertEqual(attributes["user_info"]["value"]["home"], f"/home/{segment}")
+                self.assertEqual(
+                    [(mount["source"], mount["target"]) for mount in attributes["mounts"]["value"]],
+                    [(f"/home/{segment}/project", "/workspace"),
+                     (f"/home/{segment}/notes", f"/home/{segment}/notes"),
+                     ("/var/run/docker.sock", "/var/run/docker.sock")],
+                )
+                self.assertEqual(attributes["agent_instance"]["value"]["process"]["cwd"],
+                                 f"/home/{segment}/project")
 
     def test_the_file_a_tool_schema_was_read_from_passes_the_path_rule(self):
         def tool_schemas(context: dict) -> dict:
@@ -280,8 +370,8 @@ class BuildVerifiedBundleTest(unittest.TestCase):
 
         raw = tool_schemas(docker_context())
         self.assertEqual(raw["value"][0]["source"], "/home/alice/project/.mcp.json")
-        # By default nothing of it changes.
-        self.assertEqual(tool_schemas(docker_context(sanitizer=sanitizer(policy_bytes()))), raw)
+        # Where login names are kept nothing of it changes.
+        self.assertEqual(tool_schemas(docker_context(sanitizer=sanitizer(KEPT_POLICY))), raw)
         out = tool_schemas(docker_context(sanitizer=sanitizer()))
         segment = sanitize.pseudonym(KEY.encode(), "path-user", "alice")
         self.assertEqual(out["value"][0]["source"], f"/home/{segment}/project/.mcp.json")
@@ -302,8 +392,8 @@ class BuildVerifiedBundleTest(unittest.TestCase):
     def test_the_sanitized_bundle_keeps_the_contract(self):
         # `build_verified_bundle` checked it; said again against the schema's
         # own check, since this is what RailDash and rail-center validate.
-        for data in (policy_bytes(), LOGIN_POLICY):
-            out = self.build(docker_context(sanitizer=sanitizer(data)))
+        for loaded in (sanitizer(KEPT_POLICY), sanitizer(), default_sanitizer()):
+            out = self.build(docker_context(sanitizer=loaded))
             self.assertEqual(evidence_bundle.contract_problems(out), [])
 
     def test_sanitizing_what_was_built_again_changes_nothing(self):
@@ -329,8 +419,9 @@ class BuildVerifiedBundleTest(unittest.TestCase):
 
 
 def raw_source() -> dict:
-    """A version 1 bundle as the builder makes it, with no policy applied."""
-    return evidence_bundle.build_evidence_bundle(build_args(), docker_context(), payload(), identity())
+    """A version 1 bundle as a scan writes it with sanitization off:
+    nothing in it is sanitized, and it says so."""
+    return evidence_bundle.build_verified_bundle(build_args(), docker_context(), payload(), identity())
 
 
 def raw_collection() -> dict:
@@ -343,7 +434,7 @@ class V2CollectionTest(unittest.TestCase):
     """A version 2 collection has a sandbox scope and one scope for each
     agent. Each is under the rules of a version 1 bundle."""
 
-    def test_without_a_policy_the_collection_is_returned_as_it_is(self):
+    def test_with_sanitization_off_the_collection_is_returned_as_it_is(self):
         collection = raw_collection()
         self.assertIs(evidence_bundle.sanitized(collection, None), collection)
 
@@ -354,9 +445,9 @@ class V2CollectionTest(unittest.TestCase):
         for agent in collection["agents"]:
             self.assertEqual(agent["attributes"]["user_info"]["value"]["username"], "alice")
 
-    def test_under_the_default_policy_only_a_persons_identity_goes_from_each_scope(self):
+    def test_where_login_names_are_kept_only_a_persons_identity_goes_from_each_scope(self):
         raw = raw_collection()
-        out = evidence_bundle.sanitized(copy.deepcopy(raw), sanitizer(policy_bytes()))
+        out = evidence_bundle.sanitized(copy.deepcopy(raw), sanitizer(KEPT_POLICY))
         for text in strings(out):
             self.assertNotIn("Alice Example", text)
             self.assertNotIn("alice@corp.example", text)
@@ -366,24 +457,42 @@ class V2CollectionTest(unittest.TestCase):
                 git_user_name="[redacted:person]", git_user_email="[redacted:person]",
                 owner="[redacted:person]")
             agent["attributes"]["owner"]["value"]["owner"] = "[redacted:person]"
+        expected["sandbox"]["attributes"]["sanitization"]["value"] = sanitizer(KEPT_POLICY).statement()
         self.assertEqual(out, expected)
 
-    def test_with_the_login_classes_on_the_name_is_in_no_scope(self):
-        out = evidence_bundle.sanitized(raw_collection(), sanitizer())
-        for text in strings(out):
-            self.assertNotIn("alice", text.lower())
-        segment = sanitize.pseudonym(KEY.encode(), "path-user", "alice")
-        self.assertEqual(
-            [(mount["source"], mount["target"]) for mount in out["sandbox"]["attributes"]["mounts"]["value"]],
-            [(f"/home/{segment}/project", "/workspace"),
-             (f"/home/{segment}/notes", f"/home/{segment}/notes"),
-             ("/var/run/docker.sock", "/var/run/docker.sock")],
-        )
-        account = sanitize.pseudonym(KEY.encode(), "account", "alice")
+    def test_the_collection_says_once_for_the_sandbox_which_policy_it_passed(self):
+        raw = raw_collection()
+        self.assertEqual(raw["sandbox"]["attributes"]["sanitization"]["value"], {"mode": "none"})
+        out = evidence_bundle.sanitized(raw, sanitizer())
+        self.assertEqual(out["sandbox"]["attributes"]["sanitization"]["value"], sanitizer().statement())
         for agent in out["agents"]:
-            with self.subTest(agent["agent_key"]):
-                self.assertEqual(agent["attributes"]["user_info"]["value"]["username"], account)
-                self.assertEqual(agent["attributes"]["user_info"]["value"]["home"], f"/home/{segment}")
+            self.assertNotIn("sanitization", agent["attributes"])
+
+    def test_a_collection_that_passed_another_policy_is_not_passed_through_this_one(self):
+        other = evidence_bundle.sanitized(raw_collection(), sanitizer(KEPT_POLICY))
+        with self.assertRaises(scanner.ScannerError) as refused:
+            evidence_bundle.sanitized(other, sanitizer())
+        self.assertIn("another sanitization policy", str(refused.exception))
+
+    def test_with_the_login_classes_replaced_the_name_is_in_no_scope(self):
+        for name, key, loaded in (("a key of the host's own", KEY.encode(), sanitizer()),
+                                  ("the default key", sanitize.DEFAULT_KEY, default_sanitizer())):
+            with self.subTest(name):
+                out = evidence_bundle.sanitized(raw_collection(), loaded)
+                for text in strings(out):
+                    self.assertNotIn("alice", text.lower())
+                segment = sanitize.pseudonym(key, "path-user", "alice")
+                self.assertEqual(
+                    [(mount["source"], mount["target"])
+                     for mount in out["sandbox"]["attributes"]["mounts"]["value"]],
+                    [(f"/home/{segment}/project", "/workspace"),
+                     (f"/home/{segment}/notes", f"/home/{segment}/notes"),
+                     ("/var/run/docker.sock", "/var/run/docker.sock")],
+                )
+                account = sanitize.pseudonym(key, "account", "alice")
+                for agent in out["agents"]:
+                    self.assertEqual(agent["attributes"]["user_info"]["value"]["username"], account)
+                    self.assertEqual(agent["attributes"]["user_info"]["value"]["home"], f"/home/{segment}")
 
     def test_the_labels_and_the_shape_stay_and_the_contract_holds(self):
         raw = raw_collection()
@@ -438,17 +547,19 @@ class DeliverV2CollectionTest(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()):
             return scanner._deliver_v2_collection(args, source, entries)
 
-    def test_without_a_policy_what_is_written_is_what_was_collected(self):
+    def test_with_sanitization_off_what_is_written_is_what_was_collected(self):
         self.assertEqual(self.deliver(lambda: None)[0], 0)
         written = json.loads(self.bundle.read_text(encoding="utf-8"))
         self.assertEqual(written["agents"][0]["attributes"]["user_info"]["value"]["username"], "alice")
+        self.assertEqual(written["sandbox"]["attributes"]["sanitization"]["value"], {"mode": "none"})
 
-    def test_under_a_policy_what_is_written_has_passed_it(self):
+    def test_under_a_policy_what_is_written_has_passed_it_and_says_so(self):
         self.assertEqual(self.deliver(sanitizer)[0], 0)
         written = json.loads(self.bundle.read_text(encoding="utf-8"))
         self.assertEqual(written["bundle_version"], 2)
         for text in strings(written):
             self.assertNotIn("alice", text.lower())
+        self.assertEqual(written["sandbox"]["attributes"]["sanitization"]["value"], sanitizer().statement())
 
     def test_a_policy_that_cannot_be_used_stops_the_collection_with_nothing_written(self):
         def refuse():
@@ -460,7 +571,7 @@ class DeliverV2CollectionTest(unittest.TestCase):
 
 class ComposeCommandTest(unittest.TestCase):
     """compose_evidence_bundle_v2.py run as a script, on bundles written
-    before the host had a policy."""
+    with sanitization off."""
 
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()
@@ -484,14 +595,48 @@ class ComposeCommandTest(unittest.TestCase):
         policy.write_bytes(LOGIN_POLICY)
         result = self.compose(RAIL_SANITIZE_POLICY_FILE=str(policy))
         self.assertEqual(result.returncode, 0, result.stderr)
-        for text in strings(json.loads(self.output.read_text(encoding="utf-8"))):
+        collection = json.loads(self.output.read_text(encoding="utf-8"))
+        for text in strings(collection):
             self.assertNotIn("alice", text.lower())
+        self.assertEqual(collection["sandbox"]["attributes"]["sanitization"]["value"], sanitizer().statement())
 
-    def test_with_no_policy_it_composes_what_it_was_given(self):
-        result = self.compose()
+    def test_with_no_setting_what_is_composed_passes_the_default_policy(self):
+        result = self.compose(RAIL_SANITIZE_KEY="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        collection = json.loads(self.output.read_text(encoding="utf-8"))
+        for text in strings(collection):
+            self.assertNotIn("alice", text.lower())
+        self.assertEqual(collection["sandbox"]["attributes"]["sanitization"]["value"],
+                         default_sanitizer().statement())
+        self.assertIn(f"sanitization is on; policy: the default policy; "
+                      f"key: the default key, which is public (key_id {DEFAULT_KEY_ID})", result.stderr)
+
+    def test_with_sanitization_off_it_composes_what_it_was_given(self):
+        result = self.compose(RAIL_SANITIZE="off")
         self.assertEqual(result.returncode, 0, result.stderr)
         collection = json.loads(self.output.read_text(encoding="utf-8"))
         self.assertEqual(collection["agents"][0]["attributes"]["user_info"]["value"]["username"], "alice")
+        self.assertEqual(collection["sandbox"]["attributes"]["sanitization"]["value"], {"mode": "none"})
+        self.assertIn("sanitization is off (RAIL_SANITIZE=off)", result.stderr)
+
+    def test_a_switch_that_is_neither_on_nor_off_stops_it_with_nothing_written(self):
+        result = self.compose(RAIL_SANITIZE="disabled")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("RAIL_SANITIZE must be on, off or not set", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_sources_that_passed_another_policy_are_refused_with_nothing_written(self):
+        # Written where login names are kept, composed where they are
+        # replaced: the sources' statement is not this policy's.
+        for key in ("executor", "planner"):
+            source = sanitizer(KEPT_POLICY).bundle(raw_source())
+            (self.dir / f"{key}.json").write_text(json.dumps(source), encoding="utf-8")
+        policy = self.dir / "sanitize.json"
+        policy.write_bytes(LOGIN_POLICY)
+        result = self.compose(RAIL_SANITIZE_POLICY_FILE=str(policy))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("another sanitization policy", result.stderr)
+        self.assertFalse(self.output.exists())
 
     def test_a_named_policy_file_that_is_missing_stops_it_with_nothing_written(self):
         result = self.compose(RAIL_SANITIZE_POLICY_FILE=str(self.dir / "typo.json"))
@@ -503,11 +648,11 @@ class ComposeCommandTest(unittest.TestCase):
 class OwnerTest(unittest.TestCase):
     ENV = {"GIT_AUTHOR_EMAIL": "alice@corp.example", "USER": "alice", "LOGNAME": "alice"}
 
-    def test_without_a_policy_the_owner_falls_back_as_before(self):
+    def test_with_sanitization_off_the_owner_falls_back_as_before(self):
         with mock.patch.object(scanner, "git_config_value", return_value=None):
             self.assertEqual(scanner.detect_owner(dict(self.ENV)), ("alice@corp.example", "GIT_AUTHOR_EMAIL"))
 
-    def test_under_a_policy_only_what_the_operator_set_is_read(self):
+    def test_with_sanitization_on_only_what_the_operator_set_is_read(self):
         with mock.patch.object(scanner, "git_config_value", return_value="alice@corp.example"):
             self.assertEqual(scanner.detect_owner(dict(self.ENV), sanitized=True), ("unknown", "fallback"))
             self.assertEqual(
@@ -520,7 +665,7 @@ class OwnerTest(unittest.TestCase):
             )
 
 
-    def test_under_a_policy_the_attribute_names_only_the_sources_that_are_read(self):
+    def test_with_sanitization_on_the_attribute_names_only_the_sources_that_are_read(self):
         for owner in ("platform-team", "unknown"):
             with self.subTest(owner):
                 plain = evidence_bundle.registration_attributes(payload(owner, "RAIL_OWNER"))["owner"]
@@ -560,12 +705,14 @@ class PathRoomTest(unittest.TestCase):
     def room(self) -> int:
         return scanner.FILE_PATH_MAX - scanner.path_growth({"sanitizer": sanitizer()})
 
-    def test_the_room_is_the_policys_and_none_without_one(self):
+    def test_the_room_is_the_policys_and_none_with_sanitization_off(self):
         self.assertEqual(scanner.path_growth({}), 0)
         self.assertEqual(scanner.path_growth({"sanitizer": None}), 0)
-        # The default policy keeps a path as it is.
-        self.assertEqual(scanner.path_growth({"sanitizer": sanitizer(policy_bytes())}), 0)
+        # Where login names are kept a path is as it was.
+        self.assertEqual(scanner.path_growth({"sanitizer": sanitizer(KEPT_POLICY)}), 0)
         self.assertEqual(scanner.path_growth({"sanitizer": sanitizer()}), len(AL) - 1)
+        # The default policy replaces the segment, by a marker as long.
+        self.assertEqual(scanner.path_growth({"sanitizer": default_sanitizer()}), len(AL) - 1)
 
     def test_a_path_too_long_once_sanitized_is_counted_and_not_listed(self):
         self.assertEqual(len(LONG_PATH), 1004)
@@ -679,8 +826,10 @@ class CollectionRunTest(unittest.TestCase):
 
 
 class LoadSanitizerTest(unittest.TestCase):
-    def test_no_policy_is_no_sanitizer(self):
+    def test_sanitization_off_is_no_sanitizer(self):
         with mock.patch.object(sanitize, "load_policy", return_value=None):
+            self.assertIsNone(scanner.load_sanitizer())
+        with mock.patch.dict(os.environ, {"RAIL_SANITIZE": "off"}):
             self.assertIsNone(scanner.load_sanitizer())
 
     def test_a_policy_is_a_sanitizer_holding_it(self):
@@ -701,6 +850,12 @@ class LoadSanitizerTest(unittest.TestCase):
             with self.assertRaises(scanner.ScannerError) as refused:
                 scanner.load_sanitizer()
         self.assertIn("classes.credential", str(refused.exception))
+
+    def test_a_switch_that_is_neither_on_nor_off_stops_the_scan(self):
+        with mock.patch.dict(os.environ, {"RAIL_SANITIZE": "disabled"}):
+            with self.assertRaises(scanner.ScannerError) as refused:
+                scanner.load_sanitizer()
+        self.assertIn("RAIL_SANITIZE must be on, off or not set", str(refused.exception))
 
 
 class ScanProcessTest(unittest.TestCase):
@@ -737,6 +892,74 @@ class ScanProcessTest(unittest.TestCase):
     def read_bundle(self) -> dict:
         return json.loads(self.bundle.read_text(encoding="utf-8"))
 
+    def statement(self) -> dict:
+        return self.read_bundle()["attributes"]["sanitization"]["value"]
+
+    def test_a_scan_says_which_policy_its_bundle_passed(self):
+        result = self.scan("--host-id", "h-1", RAIL_SANITIZE_KEY="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.statement(), default_sanitizer().statement())
+        result = self.scan("--host-id", "h-1", RAIL_SANITIZE="off")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.statement(), {"mode": "none"})
+        result = self.scan("--host-id", "h-1", policy=LOGIN_POLICY)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.statement(), sanitizer().statement())
+
+    def test_the_key_in_force_is_named_by_its_id(self):
+        # No key set, and the empty value a compose file passes for one.
+        for name, env in (("no key", {"RAIL_SANITIZE_KEY": ""}), ("a key of the host's own", {})):
+            with self.subTest(name):
+                result = self.scan("--host-id", "h-1", **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = sanitize.key_id(KEY.encode()) if not env else DEFAULT_KEY_ID
+                self.assertEqual(self.statement()["key_id"], expected)
+
+    def test_a_scan_with_no_setting_writes_no_login_name_and_no_git_identity(self):
+        result = self.scan("--host-id", "h-1", RAIL_SANITIZE_KEY="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        bundle = self.read_bundle()
+        for text in strings(bundle):
+            self.assertNotIn("alice", text.lower())
+        value = bundle["attributes"]["user_info"]["value"]
+        self.assertEqual(value["username"], sanitize.pseudonym(sanitize.DEFAULT_KEY, "account", "alice"))
+        self.assertEqual(value["home"], "/home/[pseudonym:path-user:5d775e7106e50641]")
+        for member in ("git_user_name", "git_user_email"):
+            self.assertIn(value.get(member), (None, "[redacted:person]"))
+        # The owner would have been the git email. That fallback is not read.
+        self.assertEqual(bundle["attributes"]["owner"]["status"], "ABSENT")
+
+    def test_a_scan_says_once_as_it_starts_what_it_runs_under(self):
+        result = self.scan("--host-id", "h-1", RAIL_SANITIZE_KEY="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        said = [line for line in result.stderr.splitlines() if "sanitization is" in line]
+        self.assertEqual(said, [
+            "agent-environment-scanner: sanitization is on; policy: the default policy; "
+            f"key: the default key, which is public (key_id {DEFAULT_KEY_ID})"])
+
+    def test_no_output_of_a_scan_holds_the_key(self):
+        result = self.scan("--host-id", "h-1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"the one in RAIL_SANITIZE_KEY (key_id {sanitize.key_id(KEY.encode())})", result.stderr)
+        written = [path.read_text(encoding="utf-8") for path in self.dir.iterdir() if path.is_file()]
+        self.assertGreaterEqual(len(written), 2)
+        for text in (result.stdout, result.stderr, *written):
+            self.assertNotIn(KEY, text)
+
+    def test_off_is_taken_as_written_with_a_policy_file_that_could_not_be_used(self):
+        result = self.scan("--host-id", "h-1", policy=policy_bytes(classes={"credential": "keep"}),
+                           RAIL_SANITIZE="off")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.statement(), {"mode": "none"})
+        self.assertIn(f"the policy file {self.dir / 'sanitize.json'} is not in force", result.stderr)
+
+    def test_a_switch_that_is_neither_on_nor_off_stops_the_scan_with_nothing_written(self):
+        result = self.scan("--host-id", "h-1", RAIL_SANITIZE="disabled")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("RAIL_SANITIZE must be on, off or not set", result.stderr)
+        self.assertFalse(self.bundle.exists())
+        self.assertFalse((self.dir / "payload.json").exists())
+
     def test_a_scan_with_the_login_classes_on_writes_no_login_name(self):
         result = self.scan("--host-id", "h-1", policy=LOGIN_POLICY)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -750,8 +973,8 @@ class ScanProcessTest(unittest.TestCase):
         self.assertEqual(bundle["attributes"]["owner"]["status"], "ABSENT")
         self.assertEqual((bundle["host_id"], bundle["sandbox_name"]), ("h-1", "agent-1"))
 
-    def test_a_scan_without_a_policy_writes_what_it_always_wrote(self):
-        result = self.scan("--host-id", "h-1")
+    def test_a_scan_with_sanitization_off_writes_what_it_always_wrote(self):
+        result = self.scan("--host-id", "h-1", RAIL_SANITIZE="off")
         self.assertEqual(result.returncode, 0, result.stderr)
         bundle = self.read_bundle()
         value = bundle["attributes"]["user_info"]["value"]
@@ -816,7 +1039,7 @@ class ScanProcessTest(unittest.TestCase):
     def test_a_path_too_long_once_sanitized_is_a_gap_and_the_scan_still_writes_its_bundle(self):
         files = self.dir / "files.jsonl"
         files.write_text("\n".join([FILES_START, opened(LONG_PATH), opened(SHORT_PATH)]) + "\n", encoding="utf-8")
-        result = self.scan("--host-id", "h-1", "--files-file", str(files))
+        result = self.scan("--host-id", "h-1", "--files-file", str(files), RAIL_SANITIZE="off")
         self.assertEqual(result.returncode, 0, result.stderr)
         field = self.read_bundle()["attributes"]["observed_file_access"]
         self.assertEqual((field["status"], [entry["path"] for entry in field["value"]]),
