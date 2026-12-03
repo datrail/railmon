@@ -1183,8 +1183,9 @@ class ObservedListenersBundleTest(unittest.TestCase):
         # takes several config paths (RC-549); pack 19 reads an agent's own
         # restart as no gap (DR-320) and spells hosts without a trailing dot
         # (DR-295); pack 20 adds served_fields and content_read to written
-        # files with RAIL_FILE_CONTENT on (DR-337).
-        self.assertEqual(self.bundle(None)["rule_pack_version"], 20)
+        # files with RAIL_FILE_CONTENT on (DR-337); pack 21 reads a docker
+        # container's harness config (DR-324).
+        self.assertEqual(self.bundle(None)["rule_pack_version"], 21)
 
     def test_the_method_and_notes_name_the_probe_that_wrote_the_file(self):
         # DR-170: `railmon listen` writes "probe": "agentsight" in its start

@@ -26,7 +26,9 @@ reads the fields that need no profile; see [The generic reader](#the-generic-rea
 
 Where files come from is the caller's: a `Sources` object reads a path as the
 agent sees it. `LocalSources` reads this machine's files; pod mode reads the
-agent's container (`harness_sources.py`). The reader imports nothing of
+agent's container (`harness_sources.py`), and so does a docker-mode scan, for
+`mcp_servers_declared` and `inference_endpoint` only (DR-324), through the
+container's root. The reader imports nothing of
 railmon's and runs nothing.
 
 Each field comes back as one of:
