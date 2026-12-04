@@ -70,3 +70,39 @@ vulnerability here means.
 - **`--mode raw` is not a redacted mode.** It forwards analyzer events directly.
   Credential header lines in raw wire text are scrubbed, but this mode exists
   for debugging and should not be pointed at a shared sink.
+- **A sanitization policy covers the scanner's evidence bundle, and in it a
+  person's name and email and, where the policy turns them on, login names.**
+  With a policy file ([`tools/scan/README.md`](tools/scan/README.md#sanitization-policy-optional))
+  the git name and email are removed from a bundle, `owner` is no longer read
+  from a git email or a login, and with the `account` and `path-user` classes
+  on a login name and the user segment of a home path are replaced by a keyed
+  pseudonym. **If one of those values is in a bundle the policy was applied
+  to, that is a vulnerability — report it.** The policy does not cover:
+  - *The capture.* Interaction records, the capture file and what `forward`
+    sends are not changed by the policy. The bullets above are all that
+    protects them.
+  - *Internal names.* A bundle keeps the machine's hostname, container names
+    and ids, image references, network names, destinations and every path
+    outside the user segment, with or without a policy, because the readers
+    of a bundle match on them. A sanitized bundle still describes the
+    environment by name. Without the two login classes it carries the login
+    name too.
+  - *A home directory under another root.* The user segment is read where a
+    path begins with `/home/` or `/Users/`. A path that holds a home
+    directory further in keeps the name: a bind source Docker Desktop on
+    Windows reports as `/run/desktop/mnt/host/c/Users/<user>/…`, or a
+    Windows path (`C:\Users\<user>\…`).
+  - *What gke-scan adds.* The central GKE service applies no policy to the
+    bundle it merges. What a pod's sidecar reported has passed the sidecar's
+    policy, where it has one; what gke-scan reads from the cluster has
+    passed none.
+  - *A host with no policy file.* Nothing is sanitized there, and a bundle
+    does not say whether it passed a policy.
+
+  The key a pseudonym is made with, and the lookup file where the policy
+  names one, undo the policy for whoever reads them: with the key, a tag can
+  be matched against guessed values, and the lookup file holds each value
+  beside its tag. The scanner creates the lookup file `0600` and stops
+  rather than write to one with another mode, another owner or a second
+  name (a hard link). Keep both on the agent
+  host and out of anything shared.

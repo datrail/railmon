@@ -47,6 +47,9 @@ What pod mode refuses to guess:
   `NO_SOURCE_ACCESS`, as are `agent_instance` and `deployment` without the
   downward API. The scan still runs if it has its key, and logs which downward
   API variables or labels file were missing (names only).
+  A [sanitization policy](../../README.md#sanitization-policy-optional) adds
+  no label requirement here: pod mode reads no owner fallback and writes no
+  bundle without `host_id` as it is.
 - **`sandbox_type`** is `kubernetes` unless `--sandbox-type` or
   `RAIL_SANDBOX_TYPE` says more (for example `gvisor`).
 
