@@ -600,7 +600,9 @@ def _parameters(document: dict[str, Any], item: dict[str, Any], operation: dict[
     operation's own winning on the same name and location), each `$ref`
     into the spec resolved: `name`, `in`, `required` (a path parameter is
     always required) and its `schema` (`shape`: `_schema`, or
-    `_schema_present` past the spec's budget). A Swagger 2 `body`
+    `_schema_present` past the spec's budget); an OpenAPI 3 parameter
+    without `schema` gives it under `content`, read as a request body's
+    (`_preferred_media`). A Swagger 2 `body`
     parameter is the request body instead, returned second. Schemas are
     resolved only for the parameters kept, the first
     HTTP_OPERATION_PARAMETERS_MAX, and the body parameter that wins."""
@@ -623,8 +625,10 @@ def _parameters(document: dict[str, Any], item: dict[str, Any], operation: dict[
         if swagger:  # Swagger 2 keeps a parameter's type on the parameter itself
             schema = shape(document, {key: parameter[key] for key in ("type", "format", "enum", "items")
                                       if key in parameter})
-        else:
+        elif "schema" in parameter:
             schema = shape(document, parameter.get("schema"))
+        else:  # OpenAPI 3 lets a parameter give its type under `content` instead
+            schema = shape(document, _preferred_media(parameter.get("content"))[1])
         entry: dict[str, Any] = {"name": _spec_text(name) or "", "in": where,
                                  "required": where == "path" or parameter.get("required") is True}
         if schema:

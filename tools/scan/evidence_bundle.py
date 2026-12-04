@@ -191,6 +191,8 @@ BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # request body and responses (each status code), with their schemas by
 # shape only, `$ref`s into the same spec resolved; past the field's 128 KiB
 # the schemas go first, then the rest, before any operation is left out.
+# Also pack 22 (DR-347, before any tag carried 22): an OpenAPI 3 parameter
+# that gives its type under `content` keeps that schema.
 RULE_PACK_VERSION = 22
 
 # The value shape of observed_file_access (DR-154), published in the v1
