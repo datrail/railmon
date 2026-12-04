@@ -129,7 +129,8 @@ def workload_name(pod_name: str | None, labels: dict[str, str]) -> tuple[str | N
       pod; ReplicaSets are run through Deployments.)
 
     Where Kubernetes has cut the pod name so the workload's name can't be
-    read back exactly, no name is guessed: the webhook passes --sandbox-name.
+    read back exactly, no name is guessed: the pod's spec passes
+    --sandbox-name (the webhook doesn't set it).
     The caller passes labels only when the labels file was read.
     """
     pod_name = _first(pod_name)
