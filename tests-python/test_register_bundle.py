@@ -380,9 +380,9 @@ class InProcessTest(unittest.TestCase):
                 with mock.patch.object(scanner, "post_registration", return_value=answer) as post:
                     self.assertTrue(scanner.register_bundle(given, b"{}", payload))
                 self.assertEqual(post.call_args.kwargs.get("agent_key"), center)
-        os.environ["RAIL_AGENT_KEY"] = "executor"
-        self.assertEqual(scanner.center_agent_key(args()), "executor")
-        self.assertEqual(scanner.configured_agent_key(args()), "executor")
+        with mock.patch.dict(os.environ, {"RAIL_AGENT_KEY": "executor"}):
+            self.assertEqual(scanner.center_agent_key(args()), "executor")
+            self.assertEqual(scanner.configured_agent_key(args()), "executor")
 
     def test_a_bundle_that_fails_to_build_fails_registration_without_sending(self):
         with mock.patch.object(evidence_bundle, "try_build_verified_bundle", return_value=None), \
