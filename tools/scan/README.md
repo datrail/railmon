@@ -435,7 +435,7 @@ bundle leaves with:
 The scanner writes one line as it starts, which says what it runs under:
 
 ```text
-agent-environment-scanner: sanitization is on; policy: the default policy; key: the default key, which is public (key_id ca36eea6)
+agent-environment-scanner: sanitization is on; policy: the default policy
 ```
 
 ### Settings
@@ -444,10 +444,10 @@ agent-environment-scanner: sanitization is on; policy: the default policy; key: 
 | --- | --- | --- |
 | `RAIL_SANITIZE` | on | `off` turns sanitization off: a bundle is as collected and says `mode: none`, and a policy file of your own is not read. Anything but `on`, `off` or nothing stops the scan. |
 | `RAIL_SANITIZE_POLICY_FILE`, else `/etc/rail/sanitize.json` if a file is there | the default policy alone | A policy file of your own, laid over the default policy. |
-| `RAIL_SANITIZE_KEY` | the default key | The key every pseudonym is made with. |
 
-An empty value counts as not set for all three: a compose file passes one
-for a variable its `.env` leaves out.
+An empty value counts as not set for both: a compose file passes one for a
+variable its `.env` leaves out. There is no setting for a key: a pseudonym
+is made with none (see [The pseudonym](#the-pseudonym)).
 
 ### The default policy and a file of your own
 
@@ -477,8 +477,8 @@ nothing else:
 { "schema_version": "1.0", "classes": { "account": "keep", "path-user": "keep" } }
 ```
 
-`classes` gives an action to a kind of value. The scanner acts on `classes`,
-`key_ref` and `lookup_file`; the other members are for RailMon's capture.
+`classes` gives an action to a kind of value. The scanner acts on `classes`
+and `lookup_file`; the other members are for RailMon's capture.
 
 | Class | What it is in a bundle | Default | A file may set |
 | --- | --- | --- | --- |
@@ -489,8 +489,8 @@ nothing else:
 | `path-user` | The user segment of a home path (`/home/<user>/…`, `/Users/<user>/…`) in every member that holds a path, a harness rule that writes one with two slashes included (`Read(//home/<user>/**)`). `/root` stays. | pseudonym | keep, pseudonym, remove |
 
 A removed value is `[redacted:<class>]`. A replaced one is
-`[pseudonym:<class>:<16 hex>]`: the same value gives the same tag under the
-same key, so two scans still compare.
+`[pseudonym:<class>:<16 hex>]`: the same value gives the same tag, so two
+scans still compare.
 
 A marker is longer than a short login name, and the schema bounds a path at
 1024 characters in the bundle that leaves. So with `path-user` replaced the
@@ -508,9 +508,9 @@ which one is numbered does not depend on their order in the file.
 
 Why the defaults are what they are:
 
-- **A person's name and email are removed, never replaced.** Whoever holds
-  the key can try every likely value of one, so a pseudonym would hide
-  nothing from that reader. The loader refuses `"person": "pseudonym"`.
+- **A person's name and email are removed, never replaced.** Anyone can try
+  every likely value of one against its tag, so a pseudonym would hide
+  nothing. The loader refuses `"person": "pseudonym"`.
 - **The login name is replaced, neither kept nor removed.** It repeats as
   the user segment of the home, working-directory, mount and file-access
   paths. Replaced, the same name gives the same tag, so a path that did not
@@ -536,32 +536,31 @@ and is `ABSENT` without them (pod mode reads only those two as it is): the
 git email and the login name are the fallbacks that would carry a person's
 identity off the host. The attribute's `method` then names those two alone.
 
-### The key
+### The pseudonym
 
-The key is read only where a class is `pseudonym`, in this order:
-
-1. The variable a file of your own names in `key_ref` (`env:<NAME>`). If
-   that variable is not set, or is empty, the scan stops: a key you named is
-   never replaced by another.
-2. `RAIL_SANITIZE_KEY`, when it is set and not empty.
-3. The default key, the text `DATRAIL`.
-
-**The default key is public.** It is in RailMon's source and the same on
-every install; its `key_id` is `ca36eea6`. A pseudonym made with it keeps
-scans comparable and keeps a login name out of plain sight. It does not
-protect the name: anyone can hash a list of likely names with the same key
-and find the one a tag stands for. For pseudonyms only the holders of your
-key can link to a name, give the scanner a key of your own:
+A pseudonym's tag is the first 16 hexadecimal characters of the SHA-256 of
+the class, a zero byte and the value as UTF-8. For the login name `alice`
+this prints a digest that begins `f704007241b286f2`, the tag in
+`[pseudonym:account:f704007241b286f2]`:
 
 ```bash
-echo "RAIL_SANITIZE_KEY=$(openssl rand -hex 32)" >> .env
+printf 'account\000alice' | openssl dgst -sha256
 ```
 
-A misspelt variable name leaves the default key in force without an error.
-The line the scanner writes as it starts, and `key_id` in the bundle, show
-which key was used. The key is never in a policy file and never in any
-output. Another key gives every value another tag, so changing it is a
-reason to lock a new baseline.
+The class is part of what is hashed, so one name read as an `account` and
+as a `path-user` has two tags.
+
+**No key goes into a pseudonym.** The same name has the same pseudonym on
+every host and in every install. A pseudonym keeps scans comparable and
+keeps a login name out of plain sight. It does not protect the name: anyone
+can hash a list of likely names and find the one a tag stands for. Where a
+login name must not be found that way, have the two login classes removed
+(`"account": "remove", "path-user": "remove"`). The name is then gone from
+the bundle, and two users' paths read alike.
+
+RailMon reads no key, from the environment or from a policy file. A policy
+file that has a `key_ref` member stops the scan: to go on would leave
+whoever wrote it believing a key of theirs keeps the names behind the tags.
 
 ### What a bundle says of its policy
 
@@ -571,7 +570,7 @@ From rule pack 23 every bundle says which policy it passed, in its
 ```json
 "sanitization": {
   "status": "ANSWERED", "tier": "declared", "authored_by": "platform",
-  "value": {"mode": "policy", "policy_version": "4964fc581ae4", "key_id": "ca36eea6"}
+  "value": {"mode": "policy", "policy_version": "4964fc581ae4"}
 }
 ```
 
@@ -582,17 +581,16 @@ From rule pack 23 every bundle says which policy it passed, in its
   each class, once a file of your own is laid over the default policy. A
   file that restates a default and one that leaves it out give the same
   version. An edit to anything else in a file leaves it as it was.
-- `key_id` names the key without showing it, and is there only when a class
-  is `pseudonym`. Two hosts with the same key have the same id, and
-  `ca36eea6` says the pseudonyms were made with the default key.
+- It names no key: none goes into a pseudonym.
 
-In a multi-agent collection it is said once, in `sandbox.attributes`.
+In a multi-agent collection it is said once, in `sandbox.attributes`, also
+where the sandbox's own scan failed and its scope holds nothing else.
 
-Two bundles with the same statement can be compared. Under another key, or
-other `classes`, the same value has another marker in each, and comparing
-them attribute by attribute would read every one as a change. So a reader
-compares the statements first, and turning sanitization off or on, or
-changing a class's action or the key, is a reason to lock a new baseline.
+Two bundles with the same statement can be compared. Under other `classes`
+the same value is written another way in each, and comparing them attribute
+by attribute would read every one as a change. So a reader compares the
+statements first, and turning sanitization off or on, or changing a class's
+action, is a reason to lock a new baseline.
 
 The sanitizer writes the statement as it sanitizes, and refuses a bundle that
 says it passed another policy: its markers are that policy's.
@@ -600,7 +598,7 @@ says it passed another policy: its markers are that policy's.
 A setting or a policy that cannot be used stops the scan, exit 2, with no
 bundle written or sent: `RAIL_SANITIZE` set to anything but `on` or `off`, a
 file `RAIL_SANITIZE_POLICY_FILE` names that is not there, a file that is not
-valid, a `key_ref` variable that is not set, a default policy that is
+valid, a file that names a key (`key_ref`), a default policy that is
 missing from the install or broken, or an attribute `sanitize.py`'s `RULES`
 has no rule for. There is no falling back to a bundle that is not
 sanitized. A member of a policy file this RailMon does not know is warned
@@ -645,7 +643,7 @@ railmon lookup '[pseudonym:account:0123456789abcdef]'
 
 It prints the value, or exits 1 when the file does not hold the tag. The 16
 hex characters alone work too. It reads the policy file for the path and
-needs no key. A character that does not print, a newline or a terminal
+for nothing else. A character that does not print, a newline or a terminal
 escape, is printed as its escape (`\n`, `\x1b`).
 
 The file is created `0600` and holds raw values, so it is as sensitive as
@@ -655,8 +653,7 @@ second name (a hard link); if not, the scan stops, exit 2, and no bundle
 leaves. Keep it out of the directories
 bundles and captures are written to, and out of bug reports. RailDash and
 Rail Center never read it. Without `lookup_file` a pseudonym can be
-compared, and what it stands for is found only by hashing guesses with the
-key.
+compared, and what it stands for is found by hashing guesses.
 
 ## RailDash delivery
 

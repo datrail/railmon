@@ -194,11 +194,11 @@ BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # Pack 23 (DR-345): every bundle carries `sanitization`, the statement of the
 # sanitization policy it passed (tools/scan/sanitize.py), and a bundle is
 # sanitized unless RAIL_SANITIZE=off. `mode` is "policy" with the policy's
-# `policy_version` and, where a class is replaced by a pseudonym, the
-# `key_id` of the key; it is "none" only with RAIL_SANITIZE=off. A reader
-# compares two bundles' statements before their attributes, so another key
-# or another policy is one mismatch and not a change in every value it
-# touches. The rules of DR-342 ship with this pack.
+# `policy_version`; it is "none" only with RAIL_SANITIZE=off. A pseudonym is
+# a SHA-256 with no key, so a statement names no key. A reader compares two
+# bundles' statements before their attributes, so another policy is one
+# mismatch and not a change in every value it touches. The rules of DR-342
+# ship with this pack.
 RULE_PACK_VERSION = 23
 
 # The value shape of observed_file_access (DR-154), published in the v1

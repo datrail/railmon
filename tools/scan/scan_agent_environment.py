@@ -4008,10 +4008,10 @@ def load_sanitizer() -> Any:
     """The sanitizer this scan's evidence bundle passes, or None where
     sanitization is off: RAIL_SANITIZE=off (tools/scan/sanitize.py).
 
-    The switch, the policy and its key are read from the scanner's own
-    filesystem and environment, never from the scanned process's: what an
-    agent could set, it could turn off. A setting or a policy that cannot be
-    used stops the scan."""
+    The switch and the policy are read from the scanner's own filesystem
+    and environment, never from the scanned process's: what an agent could
+    set, it could turn off. A setting or a policy that cannot be used stops
+    the scan."""
     import evidence_bundle  # lazy: breaks the import cycle
 
     sanitize = evidence_bundle._sibling("sanitize")
@@ -4024,9 +4024,9 @@ def load_sanitizer() -> Any:
 
 def sanitization_start_line() -> str:
     """The line the scanner writes once as it starts: whether sanitization
-    is on, where the policy in force came from, and which key is in use, by
-    its id (`sanitize.start_line`). Each scan reads the settings again for
-    itself, so this says what the first one runs under."""
+    is on, and where the policy in force came from (`sanitize.start_line`).
+    Each scan reads the settings again for itself, so this says what the
+    first one runs under."""
     import evidence_bundle  # lazy: breaks the import cycle
 
     sanitize = evidence_bundle._sibling("sanitize")
@@ -4959,7 +4959,11 @@ def _collect(
                     "sandbox_name": sandbox_name,
                     "rule_pack_version": evidence_bundle.RULE_PACK_VERSION,
                     "inputs_attempted": evidence_bundle.failed_inputs("PARSE_FAILED"),
-                    "attributes": {},
+                    # No scan built this scope, so nothing has said which
+                    # sanitization policy it passed. It is built saying
+                    # none, as a scan's bundle is, and the collection's
+                    # pass through the policy writes the statement.
+                    "attributes": {"sanitization": evidence_bundle.sanitization_attribute()},
                     "attestations": [],
                 }
                 print(

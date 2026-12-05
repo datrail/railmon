@@ -3,9 +3,10 @@ it writes in its place.
 
 A removed value becomes `[redacted:<word>]`: it is gone and cannot be
 compared. A replaced value becomes `[pseudonym:<class>:<tag>]`: the same
-value gives the same tag under the same key, so two scans can still be
-compared for change, and without the key the tag says nothing about the
-value. The word says what kind of value stood there, so a reader can tell a
+value gives the same tag, on this host and on every other, so two scans can
+still be compared for change. The tag is a hash with no key. It keeps a
+value out of plain sight, and whoever hashes guesses at a login name finds
+it. The word says what kind of value stood there, so a reader can tell a
 credential from a query string without seeing either.
 
 A policy says which classes of value are removed, replaced or kept: the
@@ -17,11 +18,10 @@ of some class. All of this runs unless `RAIL_SANITIZE=off`; with that, a
 bundle's values leave as collected, and its `sanitization` attribute says
 `mode: none`.
 
-`key_id`, `policy_version` and `rules_version` name the key and the policy a
-run used, so two hosts, or two runs, can tell whether they used the same
-ones. A bundle carries the first two in its `sanitization` attribute
-(`Sanitizer.statement`), which a reader compares before it compares anything
-else in two bundles.
+`policy_version` and `rules_version` name the policy a run used, so two
+hosts, or two runs, can tell whether they used the same one. A bundle
+carries the first in its `sanitization` attribute (`Sanitizer.statement`),
+which a reader compares before it compares anything else in two bundles.
 
 Where the policy names a lookup file, each pseudonym written is also written
 there beside its value, for the file's owner alone, and `lookup` reads it
@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import hmac
 import json
 import os
 import re
@@ -62,14 +61,11 @@ CLASSES = frozenset(
 # where it carries no class. Nothing is ever replaced under one of them.
 REASONS = frozenset({"detected", "unscanned", "undeclared", "body"})
 
-# A tag keeps the first 16 hexadecimal characters of the HMAC, 64 bits: two
-# values of one class share a tag only by chance, among billions of values.
+# A tag keeps the first 16 hexadecimal characters of the SHA-256, 64 bits:
+# two values of one class share a tag only by chance, among billions of
+# values.
 TAG_HEX = 16
 
-# What `key_id` hashes in place of a value. It holds no zero byte and every
-# message `pseudonym` hashes holds one, so the two never hash the same thing.
-KEY_ID_CONTEXT = b"rail-sanitize-key-id-v1"
-KEY_ID_HEX = 8
 POLICY_VERSION_HEX = 12
 RULES_VERSION_HEX = 12
 
@@ -103,29 +99,21 @@ def removed(word: str) -> str:
     return f"[redacted:{word}]"
 
 
-def pseudonym(key: bytes, cls: str, value: str) -> str:
+def pseudonym(cls: str, value: str) -> str:
     """The marker for a value that was replaced. The same value gives the
-    same marker under the same key; another key, or another class, gives
-    another. The value is hashed exactly as read: a login or a path segment
-    in another case is another login or segment."""
+    same marker on every host, and another class gives another. The value
+    is hashed exactly as read: a login or a path segment in another case is
+    another login or segment.
+
+    The tag is a SHA-256 with no key. Two scans compare by it, and it keeps
+    a value out of plain sight; it does not keep a login name from whoever
+    hashes a list of likely ones."""
     _require_class(cls)
-    if not key:
-        # An HMAC with no key is a plain hash, and a plain hash of a login
-        # name is undone by hashing guesses.
-        raise ValueError("a pseudonym needs a key")
     # The class is hashed in front of the value and ended by a zero byte, so
     # one string in two classes gives two tags.
     message = f"{cls}\0{value}".encode("utf-8")
-    tag = hmac.new(key, message, hashlib.sha256).hexdigest()[:TAG_HEX]
+    tag = hashlib.sha256(message).hexdigest()[:TAG_HEX]
     return f"[pseudonym:{cls}:{tag}]"
-
-
-def key_id(key: bytes) -> str:
-    """A short name for `key`. Two hosts that hold the same key get the same
-    id, so comparing ids tells them so without either showing its key."""
-    if not key:
-        raise ValueError("a key id needs a key")
-    return hmac.new(key, KEY_ID_CONTEXT, hashlib.sha256).hexdigest()[:KEY_ID_HEX]
 
 
 def rules_version(data: bytes) -> str:
@@ -186,14 +174,6 @@ DEFAULT_SOURCE = "the default policy"
 OPERATOR_POLICY_PATH = "/etc/rail/sanitize.json"
 POLICY_ENV = "RAIL_SANITIZE_POLICY_FILE"
 
-# The key a pseudonym is made with where the operator has set none. It is
-# public: it stands here, and it is the same on every host. A pseudonym made
-# with it still compares across scans, and hides a login name from a casual
-# reader only: anyone can hash a list of names with it and find the one a tag
-# stands for. `RAIL_SANITIZE_KEY` replaces it with a key of the host's own.
-KEY_ENV = "RAIL_SANITIZE_KEY"
-DEFAULT_KEY = b"DATRAIL"
-
 KEEP = "keep"
 REMOVE = "remove"
 PSEUDONYM = "pseudonym"
@@ -205,9 +185,9 @@ MODE_NONE = "none"
 MODE_POLICY = "policy"
 
 # What a file may set each class to. A credential is always removed. A
-# person's name, email, number or date is never replaced: whoever holds the
-# key can try every possible value of one, so a pseudonym of it hides
-# nothing from that reader. A query string can hold such a value too.
+# person's name, email, number or date is never replaced: anyone can try
+# every possible value of one against its tag, so a pseudonym of it hides
+# nothing. A query string can hold such a value too.
 ALLOWED_ACTIONS: Mapping[str, frozenset[str]] = {
     "credential": frozenset({REMOVE}),
     "person": frozenset({REMOVE, KEEP}),
@@ -217,12 +197,11 @@ ALLOWED_ACTIONS: Mapping[str, frozenset[str]] = {
 }
 
 # The members a policy file has. All are checked for being known; the
-# scanner acts on `schema_version`, `key_ref`, `classes` and `lookup_file`,
-# and the rest are for RailMon's capture and its forwarder.
+# scanner acts on `schema_version`, `classes` and `lookup_file`, and the rest
+# are for RailMon's capture and its forwarder.
 POLICY_KEYS = frozenset(
     {
         "schema_version",
-        "key_ref",
         "classes",
         "headers",
         "fields",
@@ -232,8 +211,11 @@ POLICY_KEYS = frozenset(
     }
 )
 
+# The member a policy file names a key of the operator's own in. A file that
+# has it is refused (`_names_no_key`).
+KEY_MEMBER = "key_ref"
+
 _SCHEMA_VERSION = re.compile(r"1\.\d+")
-_KEY_REF = re.compile(r"env:([A-Za-z_][A-Za-z0-9_]*)")
 
 
 class PolicyError(ValueError):
@@ -242,19 +224,15 @@ class PolicyError(ValueError):
 
 
 class Policy(NamedTuple):
-    """One loaded policy: the action of every class, the key where a class
-    is replaced, the two versions that name it, the lookup file where the
-    operator's file names one, where the policy came from, and the variable
-    the key was read from. That last one is None for the default key, and
-    where no class is replaced."""
+    """One loaded policy: the action of every class, the two versions that
+    name it, the lookup file where the operator's file names one, and where
+    the policy came from."""
 
     actions: Mapping[str, str]
-    key: bytes | None
     policy_version: str
     rules_version: str
     lookup_file: str | None = None
     source: str = DEFAULT_SOURCE
-    key_source: str | None = None
 
 
 def _warn(message: str) -> None:
@@ -271,7 +249,8 @@ def switched_on(env: Mapping[str, str]) -> bool:
         return True
     if value == OFF:
         return False
-    # The value is not repeated: set by mistake, it may be the key.
+    # The value is not repeated: set by mistake, it may be a secret meant
+    # for another variable.
     raise PolicyError(f"{SWITCH_ENV} must be {ON}, {OFF} or not set")
 
 
@@ -317,6 +296,17 @@ def _login_classes_together(actions: Mapping[str, str]) -> None:
         raise PolicyError("classes: account and path-user are kept together or not at all")
 
 
+def _names_no_key(document: Mapping[str, Any]) -> None:
+    if KEY_MEMBER in document:
+        # Not ignored like a member this RailMon does not know: a pseudonym
+        # is made with no key, and whoever wrote this one would go on
+        # believing theirs keeps the names behind the tags.
+        raise PolicyError(
+            f"{KEY_MEMBER}: this RailMon reads no key, and a pseudonym is a hash made without one; "
+            "take the member out of the file"
+        )
+
+
 def default_policy(path: str = SHIPPED_POLICY_PATH) -> tuple[dict[str, Any], bytes]:
     """The default policy, as a document and as the file's bytes. It has to
     name an action for every class, under the rules an operator's file is
@@ -331,6 +321,7 @@ def default_policy(path: str = SHIPPED_POLICY_PATH) -> tuple[dict[str, Any], byt
         ) from exc
     try:
         document = _object(data)
+        _names_no_key(document)
         _schema_version(document)
         actions = _class_actions(document)
         missing = sorted(CLASSES - set(actions))
@@ -342,36 +333,16 @@ def default_policy(path: str = SHIPPED_POLICY_PATH) -> tuple[dict[str, Any], byt
     return document, data
 
 
-def _key(key_ref: Any, env: Mapping[str, str]) -> tuple[bytes, str | None]:
-    """The key pseudonyms are made with, and the variable it was read from,
-    which is None for the default key. A variable's text is the key, as
-    UTF-8."""
-    if key_ref is not None:
-        match = _KEY_REF.fullmatch(key_ref) if isinstance(key_ref, str) else None
-        if match is None:
-            raise PolicyError("key_ref must be \"env:<NAME>\"")
-        name = match.group(1)
-        key = (env.get(name) or "").strip().encode("utf-8")
-        if not key:
-            # The operator named a key of their own. The public one must
-            # never stand in for it.
-            raise PolicyError(f"key_ref: the variable {name} is not set")
-        return key, name
-    # Empty counts as not set, as it does for the switch.
-    key = (env.get(KEY_ENV) or "").strip().encode("utf-8")
-    return (key, KEY_ENV) if key else (DEFAULT_KEY, None)
-
-
 def _policy(
     shipped: tuple[dict[str, Any], bytes],
     data: bytes | None,
-    env: Mapping[str, str],
     warn: Callable[[str], None],
 ) -> Policy:
     document, shipped_data = dict(shipped[0]), shipped[1]
     actions = _class_actions(document)
     if data is not None:
         operator = _object(data)
+        _names_no_key(operator)
         for name in sorted(set(operator) - POLICY_KEYS):
             # A newer file on an older RailMon. Stopping here would take a
             # host's sanitization down over a member that does not concern
@@ -384,11 +355,6 @@ def _policy(
         document.update(operator)
     _login_classes_together(actions)
 
-    key: bytes | None = None
-    key_source: str | None = None
-    if PSEUDONYM in actions.values():
-        key, key_source = _key(document.get("key_ref"), env)
-
     lookup_file = document.get("lookup_file")
     if lookup_file is not None and not (isinstance(lookup_file, str) and os.path.isabs(lookup_file)):
         # A relative path would be another file from every working directory.
@@ -396,27 +362,23 @@ def _policy(
 
     return Policy(
         actions=actions,
-        key=key,
         policy_version=policy_version(document["schema_version"], actions),
         # Of the operator's file where there is one, and else of the
         # default policy. No record carries it yet.
         rules_version=rules_version(shipped_data if data is None else data),
         lookup_file=lookup_file,
-        key_source=key_source,
     )
 
 
 def parse_policy(
     data: bytes | None,
-    env: Mapping[str, str],
     warn: Callable[[str], None] = _warn,
     shipped_path: str = SHIPPED_POLICY_PATH,
 ) -> Policy:
     """The policy in force: the default policy, with an operator's file laid
-    over it where `data` holds one, checked. `env` is where the key is read.
-    Raises `PolicyError`; a message names a member or a variable and never
-    repeats a key."""
-    return _policy(default_policy(shipped_path), data, env, warn)
+    over it where `data` holds one, checked. Raises `PolicyError`, with a
+    message that names the member at fault."""
+    return _policy(default_policy(shipped_path), data, warn)
 
 
 def load_policy(
@@ -441,10 +403,10 @@ def load_policy(
     shipped = default_policy(shipped_path)
     found = _policy_file(env, operator_path)
     if found is None:
-        return _policy(shipped, None, env, warn)
+        return _policy(shipped, None, warn)
     path, data = found
     try:
-        return _policy(shipped, data, env, warn)._replace(source=f"{path}, over {DEFAULT_SOURCE}")
+        return _policy(shipped, data, warn)._replace(source=f"{path}, over {DEFAULT_SOURCE}")
     except PolicyError as exc:
         raise PolicyError(f"{path}: {exc}") from exc
 
@@ -469,20 +431,15 @@ def start_line(
     operator_path: str = OPERATOR_POLICY_PATH,
 ) -> str:
     """What a process says once as it starts, for `policy` as `load_policy`
-    returned it: whether sanitization is on, where the policy in force came
-    from, and which key pseudonyms are made with, by its id. It is how an
-    operator sees that a misspelt variable left the default key in force.
-    The key itself is never in it."""
+    returned it: whether sanitization is on, and where the policy in force
+    came from. With sanitization off it names an operator's policy file that
+    is there and not in force."""
     if policy is None:
         env = os.environ if env is None else env
         line = f"sanitization is off ({SWITCH_ENV}={OFF}): evidence bundles leave as collected"
         path = (env.get(POLICY_ENV) or "").strip() or (operator_path if os.path.lexists(operator_path) else "")
         return f"{line}; the policy file {path} is not in force" if path else line
-    line = f"sanitization is on; policy: {policy.source}"
-    if policy.key is None:
-        return f"{line}; no class is replaced by a pseudonym, so no key is in use"
-    which = "the default key, which is public" if policy.key == DEFAULT_KEY else f"the one in {policy.key_source}"
-    return f"{line}; key: {which} (key_id {key_id(policy.key)})"
+    return f"sanitization is on; policy: {policy.source}"
 
 
 # ── the rules for an evidence bundle ────────────────────────────────────────
@@ -745,14 +702,11 @@ class Sanitizer:
 
     def statement(self) -> dict[str, str]:
         """What a bundle says of the policy it passed: the version of the
-        rules that decide a bundle's content and, where a class is replaced,
-        the id of the key. Two bundles with one statement can be compared.
-        Under another, the same value has another marker in each, and a
-        comparison would read every one of them as a change."""
-        value = {"mode": MODE_POLICY, "policy_version": self.policy.policy_version}
-        if self.policy.key is not None:
-            value["key_id"] = key_id(self.policy.key)
-        return value
+        rules that decide a bundle's content. Two bundles with one statement
+        can be compared. Under another, the same value is written another
+        way in each, and a comparison would read every one of them as a
+        change."""
+        return {"mode": MODE_POLICY, "policy_version": self.policy.policy_version}
 
     # ── a value of one class ──
 
@@ -763,8 +717,7 @@ class Sanitizer:
             return value
         if action == REMOVE:
             return removed(cls)
-        assert self.policy.key is not None  # `_policy` reads one for a pseudonym
-        marker = pseudonym(self.policy.key, cls, value)
+        marker = pseudonym(cls, value)
         self._replaced[marker] = value
         return marker
 
@@ -788,8 +741,7 @@ class Sanitizer:
             return 0
         if action == REMOVE:
             return len(removed(PATH)) - 1
-        assert self.policy.key is not None  # `_policy` reads one for a pseudonym
-        return len(pseudonym(self.policy.key, PATH, "x")) - 1
+        return len(pseudonym(PATH, "x")) - 1
 
     def path(self, path: Any) -> Any:
         """A path with its user segment as the policy leaves one; the rest
@@ -983,8 +935,7 @@ def _shown(value: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     """`railmon lookup <tag>`: prints what a pseudonym stands for, from the
     lookup file the policy names, one value to a line (`_shown`). The policy
-    file is read for that path and nothing else, so the key does not have to
-    be set where this runs."""
+    file is read for that path and nothing else."""
     import argparse
 
     parser = argparse.ArgumentParser(

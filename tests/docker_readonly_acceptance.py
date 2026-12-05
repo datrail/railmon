@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import hmac
 import http.client
 import json
 import os
@@ -204,15 +203,16 @@ def main() -> int:
             checks["the container's os-release"] = system.get("os_release", {}).get("id") == "debian"
             user = b.get("user_info", {}).get("value", {})
             # The scan ran with no sanitization setting, so the name is a
-            # pseudonym under the default key (tools/scan/sanitize.py). A
-            # uid is no login name and stays.
-            nobody = hmac.new(b"DATRAIL", b"account\0nobody", hashlib.sha256).hexdigest()[:16]
+            # pseudonym as the default policy leaves one: a SHA-256 with no
+            # key (tools/scan/sanitize.py). A uid is no login name and stays.
+            nobody = hashlib.sha256(b"account\0nobody").hexdigest()[:16]
             checks["the exec user, from the container's passwd, its name as the default policy leaves one"] = (
                 user.get("container_username"), user.get("container_uid")
             ) == (f"[pseudonym:account:{nobody}]", "65534")
             statement = b.get("sanitization", {}).get("value") or {}
-            checks["the bundle passed the default policy the image ships, under the default key"] = (
-                statement.get("mode"), statement.get("key_id")) == ("policy", "ca36eea6")
+            # `4964fc581ae4` is the default policy's `policy_version`.
+            checks["the bundle passed the default policy the image ships, and its statement names no key"] = (
+                statement == {"mode": "policy", "policy_version": "4964fc581ae4"})
             checks["HOME and HOSTNAME are in the environment, as docker exec gave them"] = (
                 {"HOME", "HOSTNAME"} <= set(system.get("environment_keys") or []))
     finally:

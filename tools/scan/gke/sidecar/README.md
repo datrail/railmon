@@ -51,8 +51,7 @@ What pod mode refuses to guess:
   `RAIL_SANITIZE=off` is in the sidecar's environment, adds no label
   requirement here: pod mode reads no owner fallback and writes no bundle
   without `host_id` as it is. The sidecar image ships the default policy,
-  and the chart's `sidecar.extraEnv` is where `RAIL_SANITIZE` or a
-  `RAIL_SANITIZE_KEY` of your own is set.
+  and the chart's `sidecar.extraEnv` is where `RAIL_SANITIZE` is set.
 - **`sandbox_type`** is `kubernetes` unless `--sandbox-type` or
   `RAIL_SANDBOX_TYPE` says more (for example `gvisor`).
 

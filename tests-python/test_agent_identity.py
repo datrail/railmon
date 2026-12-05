@@ -3252,7 +3252,10 @@ class RunOneCollectionTest(unittest.TestCase):
         sandbox = delivered["sandbox"]
         self.assertEqual(sandbox["host_id"], "host-01")
         self.assertEqual(sandbox["sandbox_name"], "shared-agents")
-        self.assertEqual(sandbox["attributes"], {})
+        # It holds no attribute but the statement of the sanitization policy
+        # it passed, which is none until the collection passes one.
+        self.assertEqual(sorted(sandbox["attributes"]), ["sanitization"])
+        self.assertEqual(sandbox["attributes"]["sanitization"]["value"], {"mode": "none"})
         for source in sandbox["inputs_attempted"].values():
             self.assertTrue(source["attempted"])
             self.assertFalse(source["reached"])

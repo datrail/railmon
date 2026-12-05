@@ -2,19 +2,18 @@
 //!
 //! A removed value becomes `[redacted:<class>]`: it is gone and cannot be
 //! compared. A replaced value becomes `[pseudonym:<class>:<tag>]`: the same
-//! value gives the same tag under the same key, so two records can still be
-//! compared for change, and without the key the tag says nothing about the
-//! value. The class says what kind of value stood there, so a reader can tell
-//! a credential from a query string without seeing either.
+//! value gives the same tag, on this host and on every other, so two records
+//! can still be compared for change. The tag is a hash with no key. It keeps
+//! a value out of plain sight, and whoever hashes guesses at a login name
+//! finds it. The class says what kind of value stood there, so a reader can
+//! tell a credential from a query string without seeing either.
 //!
-//! The scanner writes the same markers from `tools/scan/sanitize.py`. One key
-//! and one value give one tag on both sides, so a login in a bundle and the
-//! same login in a record are one pseudonym:
-//! `tests/fixtures/sanitize-vectors-v1.json` holds both to that.
+//! The scanner writes the same markers from `tools/scan/sanitize.py`. One
+//! value gives one tag on both sides, so a login in a bundle and the same
+//! login in a record are one pseudonym:
+//! `tests/fixtures/sanitize-vectors-v2.json` holds both to that.
 
-use anyhow::{bail, Result};
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 /// The kinds of value a marker can name, the scanner's `CLASSES`. A type and
 /// not a string, because whatever stands in the class position is written to
@@ -57,14 +56,10 @@ impl Class {
     }
 }
 
-/// A tag keeps the first 8 bytes of the HMAC, 16 hexadecimal characters: two
-/// values of one class share a tag only by chance, among billions of values.
+/// A tag keeps the first 8 bytes of the SHA-256, 16 hexadecimal characters:
+/// two values of one class share a tag only by chance, among billions of
+/// values.
 const TAG_BYTES: usize = 8;
-
-/// What `key_id` hashes in place of a value. It holds no zero byte and every
-/// message `pseudonym` hashes holds one, so the two never hash the same thing.
-const KEY_ID_CONTEXT: &[u8] = b"rail-sanitize-key-id-v1";
-const KEY_ID_BYTES: usize = 4;
 
 /// The marker for a value that was removed and cannot be compared.
 pub fn removed(class: Class) -> String {
@@ -72,48 +67,28 @@ pub fn removed(class: Class) -> String {
 }
 
 /// The marker for a value that was replaced. The same value gives the same
-/// marker under the same key; another key, or another class, gives another.
-/// The value is hashed exactly as read: a login in another case is another
-/// login.
-// No record carries a pseudonym yet, so only the vector test calls this and
-// `key_id`: it holds the tag equal to the scanner's before one does.
+/// marker on every host, and another class gives another. The value is
+/// hashed exactly as read: a login in another case is another login.
+///
+/// The tag is a SHA-256 with no key. Two records compare by it, and it keeps
+/// a value out of plain sight; it does not keep a login name from whoever
+/// hashes a list of likely ones.
+// No record carries a pseudonym yet, so only the vector test calls this: it
+// holds the tag equal to the scanner's before one does.
 #[cfg_attr(not(test), allow(dead_code))]
-pub fn pseudonym(key: &[u8], class: Class, value: &str) -> Result<String> {
-    if key.is_empty() {
-        // An HMAC with no key is a plain hash, and a plain hash of a login
-        // name is undone by hashing guesses.
-        bail!("a pseudonym needs a key");
-    }
+pub fn pseudonym(class: Class, value: &str) -> String {
     // The class is hashed in front of the value and ended by a zero byte, so
     // one string in two classes gives two tags.
-    let digest = mac(key, &[class.as_str().as_bytes(), &[0], value.as_bytes()])?;
-    Ok(format!(
+    let mut hash = Sha256::new();
+    hash.update(class.as_str().as_bytes());
+    hash.update([0u8]);
+    hash.update(value.as_bytes());
+    let digest = hash.finalize();
+    format!(
         "[pseudonym:{}:{}]",
         class.as_str(),
         hex(&digest[..TAG_BYTES])
-    ))
-}
-
-/// A short name for `key`. Two hosts that hold the same key get the same id,
-/// so comparing ids tells them so without either showing its key.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn key_id(key: &[u8]) -> Result<String> {
-    if key.is_empty() {
-        bail!("a key id needs a key");
-    }
-    Ok(hex(&mac(key, &[KEY_ID_CONTEXT])?[..KEY_ID_BYTES]))
-}
-
-/// HMAC-SHA-256 under `key` of the parts, one after another.
-fn mac(key: &[u8], parts: &[&[u8]]) -> Result<Vec<u8>> {
-    // HMAC takes a key of any length, so this fails for no key a caller can
-    // pass; the error is returned all the same, not unwrapped.
-    let mut mac = Hmac::<Sha256>::new_from_slice(key)
-        .map_err(|_| anyhow::anyhow!("the sanitization key cannot key an HMAC"))?;
-    for part in parts {
-        mac.update(part);
-    }
-    Ok(mac.finalize().into_bytes().to_vec())
+    )
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -126,35 +101,21 @@ mod tests {
     use serde_json::Value;
 
     fn vectors() -> Value {
-        serde_json::from_str(include_str!("../tests/fixtures/sanitize-vectors-v1.json")).unwrap()
-    }
-
-    fn unhex(text: &str) -> Vec<u8> {
-        assert_eq!(text.len() % 2, 0, "{text}");
-        (0..text.len())
-            .step_by(2)
-            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
-            .collect()
+        serde_json::from_str(include_str!("../tests/fixtures/sanitize-vectors-v2.json")).unwrap()
     }
 
     #[test]
-    fn tags_and_key_ids_are_the_shared_vectors() {
+    fn tags_are_the_shared_vectors() {
         let file = vectors();
         let cases = file["vectors"].as_array().unwrap();
         assert!(!cases.is_empty());
         for case in cases {
             let name = &case["name"];
-            let key = unhex(case["key_hex"].as_str().unwrap());
             let class = Class::parse(case["class"].as_str().unwrap()).unwrap();
             let value = case["value"].as_str().unwrap();
             assert_eq!(
-                pseudonym(&key, class, value).unwrap(),
+                pseudonym(class, value),
                 case["marker"].as_str().unwrap(),
-                "{name}"
-            );
-            assert_eq!(
-                key_id(&key).unwrap(),
-                case["key_id"].as_str().unwrap(),
                 "{name}"
             );
         }
@@ -189,22 +150,11 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_hashed_without_a_key() {
-        assert!(pseudonym(b"", Class::Account, "alice").is_err());
-        assert!(key_id(b"").is_err());
-    }
-
-    #[test]
-    fn the_same_value_and_key_give_the_same_marker_and_another_gives_another() {
-        let key = b"rail-sanitize-test-key";
-        let alice = pseudonym(key, Class::Account, "alice").unwrap();
-        assert_eq!(alice, pseudonym(key, Class::Account, "alice").unwrap());
-        assert_ne!(alice, pseudonym(key, Class::Account, "bob").unwrap());
-        assert_ne!(alice, pseudonym(key, Class::PathUser, "alice").unwrap());
-        assert_ne!(
-            alice,
-            pseudonym(b"another-key", Class::Account, "alice").unwrap()
-        );
+    fn the_same_value_gives_the_same_marker_and_another_gives_another() {
+        let alice = pseudonym(Class::Account, "alice");
+        assert_eq!(alice, pseudonym(Class::Account, "alice"));
+        assert_ne!(alice, pseudonym(Class::Account, "bob"));
+        assert_ne!(alice, pseudonym(Class::PathUser, "alice"));
         // The value never appears in what replaces it.
         assert!(!alice.contains("alice"), "{alice}");
         assert_eq!(alice.len(), "[pseudonym:account:]".len() + 16);
