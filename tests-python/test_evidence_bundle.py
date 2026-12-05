@@ -1185,8 +1185,10 @@ class ObservedListenersBundleTest(unittest.TestCase):
         # (DR-295); pack 20 adds served_fields and content_read to written
         # files with RAIL_FILE_CONTENT on (DR-337); pack 21 reads a docker
         # container's harness config (DR-324); pack 22 keeps each
-        # operation's parameters, request body and responses (RC-588).
-        self.assertEqual(self.bundle(None)["rule_pack_version"], 22)
+        # operation's parameters, request body and responses (RC-588); pack 23
+        # has every bundle state the sanitization policy it passed, and
+        # sanitizes it by default (DR-345).
+        self.assertEqual(self.bundle(None)["rule_pack_version"], 23)
 
     def test_the_method_and_notes_name_the_probe_that_wrote_the_file(self):
         # DR-170: `railmon listen` writes "probe": "agentsight" in its start
@@ -2402,7 +2404,10 @@ class RegistrationParityTest(unittest.TestCase):
              "--feature-output", f"{tmp}/features.json",
              "--evidence-bundle-output", f"{tmp}/bundle.json"],
             cwd=tmp, capture_output=True, text=True, timeout=120,
-            env={k: v for k, v in os.environ.items() if not k.startswith("RAIL_")},
+            # Sanitization is off: the payload is a local file and is not
+            # sanitized, so with it on the bundle's user_info differs from
+            # the payload's by design (test_sanitize_bundle.py holds that).
+            env={**{k: v for k, v in os.environ.items() if not k.startswith("RAIL_")}, "RAIL_SANITIZE": "off"},
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return (json.loads(Path(tmp, "payload.json").read_text()),

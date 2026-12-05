@@ -191,7 +191,15 @@ BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # request body and responses (each status code), with their schemas by
 # shape only, `$ref`s into the same spec resolved; past the field's 128 KiB
 # the schemas go first, then the rest, before any operation is left out.
-RULE_PACK_VERSION = 22
+# Pack 23 (DR-345): every bundle carries `sanitization`, the statement of the
+# sanitization policy it passed (tools/scan/sanitize.py), and a bundle is
+# sanitized unless RAIL_SANITIZE=off. `mode` is "policy" with the policy's
+# `policy_version`; it is "none" only with RAIL_SANITIZE=off. A pseudonym is
+# a SHA-256 with no key, so a statement names no key. A reader compares two
+# bundles' statements before their attributes, so another policy is one
+# mismatch and not a change in every value it touches. The rules of DR-342
+# ship with this pack.
+RULE_PACK_VERSION = 23
 
 # The value shape of observed_file_access (DR-154), published in the v1
 # schema as `$defs.file_access_value`, which the v1 walk applies to an
@@ -1932,8 +1940,8 @@ def _split_system_info(system_info: dict[str, Any]) -> tuple[dict[str, Any], dic
 
 def registration_attributes(payload: dict[str, Any], sanitized: bool = False) -> dict[str, Any]:
     """The registration payload's fields that no other attribute carries.
-    `sanitized` says a sanitization policy is in force: `owner` then names
-    the two sources `detect_owner` reads under one."""
+    `sanitized` says sanitization is on: `owner` then names the two
+    sources `detect_owner` reads when it is."""
     environment = payload.get("environment") or {}
     user_info = environment.get("user_info") or {}
     attributes: dict[str, Any] = {}
@@ -2087,23 +2095,49 @@ def build_verified_bundle(
     calling `build_evidence_bundle` again. May raise `ScannerError` from
     `verify_bundle`; callers decide whether that is fatal.
 
-    With a sanitization policy loaded (`context["sanitizer"]`) the bundle is
-    sanitized here, before the contract check and before any consumer sees
-    it: the file, RailDash and rail-center get the same sanitized bytes, the
-    check reads what leaves the host, and an unchanged scan is recognised by
-    its sanitized content. A bundle that cannot be sanitized is a
-    `ScannerError` too, and nothing is written or sent.
+    With a sanitizer loaded (`context["sanitizer"]`), which a scan has
+    unless RAIL_SANITIZE=off, the bundle is sanitized here, before the
+    contract check and before any consumer sees it: the file, RailDash and
+    rail-center get the same sanitized bytes, the check reads what leaves
+    the host, and an unchanged scan is recognised by its sanitized content.
+    A bundle that cannot be sanitized is a `ScannerError` too, and nothing
+    is written or sent.
+
+    Every bundle says which policy it passed, in `sanitization`. It is
+    built saying it passed none, and the sanitizer writes its own statement
+    as it sanitizes, so what a bundle says is what was done to it.
     """
-    bundle = sanitized(build_evidence_bundle(args, context, payload, identity), context.get("sanitizer"))
+    bundle = build_evidence_bundle(args, context, payload, identity)
+    bundle["attributes"]["sanitization"] = sanitization_attribute()
+    bundle = sanitized(bundle, context.get("sanitizer"))
     verify_bundle(bundle)
     return bundle
 
 
+# The mode a bundle states where it has passed no sanitization policy,
+# which a scan's bundle has only with RAIL_SANITIZE=off. The other mode and
+# its members are `Sanitizer.statement`'s (tools/scan/sanitize.py), which
+# this module does not import to build a bundle.
+SANITIZATION_NONE = "none"
+
+
+def sanitization_attribute() -> dict[str, Any]:
+    """The `sanitization` attribute of a bundle no policy has been applied
+    to. With it a bundle that passed none is known for one, and a reader
+    compares two bundles only where both say the same."""
+    return _answered(
+        {"mode": SANITIZATION_NONE}, "declared", authored_by="platform",
+        method="RAIL_SANITIZE and the sanitization policy in force for the scan: the default policy "
+               "(tools/scan/sanitize.default.json), with RAIL_SANITIZE_POLICY_FILE, else /etc/rail/sanitize.json, "
+               "laid over it",
+    )
+
+
 def sanitized(bundle: dict[str, Any], sanitizer: Any) -> dict[str, Any]:
     """`bundle`, version 1 or 2, as the policy leaves it; the bundle itself
-    where no policy is in force (`sanitizer` is None). A bundle that cannot
-    be sanitized is a `SanitizationError`, which is a `ScannerError`: with a
-    policy asked for, nothing leaves as it was."""
+    where sanitization is off (`sanitizer` is None). A bundle that cannot be
+    sanitized is a `SanitizationError`, which is a `ScannerError`: with
+    sanitization on, nothing leaves as it was."""
     if sanitizer is None:
         return bundle
     from scan_agent_environment import SanitizationError  # lazy: no cycle at load
