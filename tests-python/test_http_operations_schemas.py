@@ -163,6 +163,23 @@ class ParametersTest(unittest.TestCase):
             {"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}},
             {"name": "trace", "in": "header", "required": False, "schema": {"type": "string"}}])
 
+    def test_an_openapi_3_parameter_given_under_content_keeps_its_schema(self):
+        spec = {"openapi": "3.0.3",
+                "components": {"schemas": {"Filter": {"type": "object",
+                                                      "properties": {"owner": {"type": "string"}}}}},
+                "paths": {"/a": {"get": {"operationId": "a", "parameters": [
+                    {"name": "filter", "in": "query", "content": {
+                        "text/plain": {"schema": {"type": "string"}},
+                        "application/json": {"schema": {"$ref": "#/components/schemas/Filter"}}}},
+                    {"name": "both", "in": "query", "schema": {"type": "integer"},
+                     "content": {"application/json": {"schema": {"type": "string"}}}},
+                    {"name": "none", "in": "query", "content": {"application/json": {}}}]}}}}
+        self.assertEqual(operations(spec)["a"]["parameters"], [
+            {"name": "filter", "in": "query", "required": False,
+             "schema": {"type": "object", "properties": {"owner": {"type": "string"}}}},
+            {"name": "both", "in": "query", "required": False, "schema": {"type": "integer"}},
+            {"name": "none", "in": "query", "required": False}])
+
     def test_a_key_in_a_name_or_an_enum_is_redacted(self):
         spec = {"openapi": "3.0.3", "paths": {"/a": {"get": {"operationId": "a", "parameters": [
             {"name": f"x_{KEY}", "in": "query", "schema": {"type": "string", "enum": [KEY, "plain"]}}]}}}}
