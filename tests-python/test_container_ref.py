@@ -284,6 +284,15 @@ class AgentKeyTest(unittest.TestCase):
         self.assertIsNone(self.key(container="openshell:" + "a" * 65))
         self.assertIsNone(self.key(container="openshell:default"))
 
+    def test_rail_center_gets_no_sandbox_default(self):
+        """DR-349: the sandbox's name is RailDash's default key only; Rail
+        Center files a sandbox's agent as `default` (no key sent)."""
+        defaults = {"mode": "docker", "container": "openshell:my-agent", "agent_key": None}
+        with mock.patch.dict(os.environ, {"RAIL_AGENT_KEY": ""}):
+            self.assertIsNone(self.scanner.center_agent_key(argparse.Namespace(**defaults)))
+            self.assertEqual(
+                self.scanner.center_agent_key(argparse.Namespace(**{**defaults, "agent_key": "other"})), "other")
+
     def test_the_key_rule_is_the_multi_agent_one(self):
         composer = _load("compose_evidence_bundle_v2", "tools/scan/compose_evidence_bundle_v2.py")
         self.assertEqual(container_ref.AGENT_KEY.pattern, composer.KEY.pattern)
