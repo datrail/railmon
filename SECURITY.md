@@ -79,13 +79,14 @@ vulnerability here means.
   login name. **If one of those values is in a bundle that says it passed a
   policy which removes or replaces it, that is a vulnerability — report
   it.** Sanitization does not cover:
-  - *A login name under the default key.* With no `RAIL_SANITIZE_KEY`, a
-    pseudonym is made with a key that is public: it is in RailMon's source,
-    the same on every install, and named in a bundle by `key_id`
-    `ca36eea6`. Such a pseudonym keeps the name out of plain sight and
-    keeps scans comparable. It is not protection: anyone who has the bundle
-    can hash a list of likely names and find the one a tag stands for. Set
-    a key of your own where a login name must not be found that way.
+  - *A login name behind a pseudonym.* A pseudonym is a SHA-256 of the
+    class and the name with no key, so one name has one pseudonym on every
+    install. It keeps the name out of plain sight and keeps scans
+    comparable. It is not protection: anyone who has the bundle can hash a
+    list of likely names and find the one a tag stands for. Where a login
+    name must not be found that way, have the two login classes removed in
+    a policy file of your own
+    ([`tools/scan/README.md`](tools/scan/README.md#the-pseudonym)).
   - *The capture.* Interaction records, the capture file and what `forward`
     sends are not changed by the policy. The bullets above are all that
     protects them.
@@ -115,10 +116,8 @@ vulnerability here means.
   - *A host with `RAIL_SANITIZE=off`.* Nothing is sanitized there, and its
     bundles say so: `sanitization` is `mode: none`.
 
-  A key of your own, and the lookup file where a policy file names one, undo
-  the policy for whoever reads them: with the key, a tag can be matched
-  against guessed values, and the lookup file holds each value beside its
-  tag. The key is never written to a bundle, a log or a policy file. The scanner creates the lookup file `0600` and stops
-  rather than write to one with another mode, another owner or a second
-  name (a hard link). Keep both on the agent
+  The lookup file, where a policy file names one, undoes the policy for
+  whoever reads it: it holds each value beside its tag. The scanner creates
+  the lookup file `0600` and stops rather than write to one with another
+  mode, another owner or a second name (a hard link). Keep it on the agent
   host and out of anything shared.
