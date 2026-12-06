@@ -127,8 +127,12 @@ running container labelled `openshell.ai/sandbox-name=<sandbox>` and
 While none runs, the supervisors wait and a scan fails, and the next interval
 tries again. Several running containers are logged as an error, and none of
 them is attached to; `collect` keeps an attach it already has. A scan's
-agent key and `sandbox_name` default to the sandbox's name, which a recreate
-keeps (a sandbox name that isn't a valid agent key gets no default key). The
+`sandbox_name` defaults to the sandbox's name, which a recreate keeps. So does
+the agent key sent to RailDash (a sandbox name that isn't a valid agent key gets
+no default key), since RailDash keys an OpenShell agent by its key alone. With
+`--register`, Rail Center gets no key unless `--agent-key` or `RAIL_AGENT_KEY`
+names one, and files the agent as `default` under the sandbox's
+`sandbox_name`, the key a proxy that sends none asks for. The
 bundle is otherwise the one a scan of that container's name gives.
 
 Its log names the process and file it chose. A collector that keeps exiting
@@ -471,7 +475,7 @@ The ones you are most likely to set:
 | Variable | Read by | Default | What it does |
 | --- | --- | --- | --- |
 | `RAIL_HOST_ID` | `scan` (`--host-id`), collector heartbeat | none | Names the host in the evidence bundle and the registration; the same value RailProxy and the other Rail components on the host use. No fallback is invented: unset, the bundle fails its contract and `scan` exits 2 unless `--no-evidence-bundle` is given and no RailDash URL is set. The collector's heartbeat `collector_id` is it (else the hostname), `:`, and the collector's PID. |
-| `RAIL_AGENT_KEY` | `scan` (`--agent-key`) | none | The agent's key in RailDash, sent as `?agent_key=` with the bundle. With `--register` a single scan also sends it to Rail Center as `?agent_key=`, since a v1 bundle names no key; there it must match `^[a-z0-9][a-z0-9._-]{0,63}$`. RailDash needs it when the bundle carries no deployment pair (`RAIL_DEPLOYMENT` plus `RAIL_NAMESPACE`, or a Compose project and service). |
+| `RAIL_AGENT_KEY` | `scan` (`--agent-key`) | none | The agent's key in RailDash, sent as `?agent_key=` with the bundle. With `--register` a single scan also sends it to Rail Center as `?agent_key=`, since a v1 bundle names no key (an OpenShell sandbox's name, the RailDash default for `openshell:<sandbox>`, is not sent there); there it must match `^[a-z0-9][a-z0-9._-]{0,63}$`. RailDash needs it when the bundle carries no deployment pair (`RAIL_DEPLOYMENT` plus `RAIL_NAMESPACE`, or a Compose project and service). |
 | `RAIL_RAILDASH_URL` | `scan`, `openshell` (`--raildash-url`) | none | RailDash's base URL. For `scan`, setting it is the request to deliver each evidence bundle to RailDash's `/v1/evidence-bundles`; `openshell` posts under `/v1/openshell/sandboxes/`. |
 | `RAIL_RAILDASH_TOKEN` | `scan`, collector `--webhook`, `openshell` | none | RailDash's local write token (`X-RailDash-Token`): the `RAILDASH_TOKEN` RailDash runs with, or else the contents of its persisted `<db path>.token`. Stable across RailDash restarts, except that an in-memory RailDash database without `RAILDASH_TOKEN` gets a new one on every start; RailDash never prints it. The collector sends it on every webhook batch and heartbeat (see [Architecture](#architecture)). |
 | `RAIL_RAILDASH_TOKEN_FILE` | collector `--webhook`, `openshell` | none | A file holding that token instead, re-read on every batch and heartbeat. Not with `RAIL_RAILDASH_TOKEN`. |

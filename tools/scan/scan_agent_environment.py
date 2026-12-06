@@ -4175,7 +4175,7 @@ def build_registration_payload(
         # None (the unkeyed compatibility path) is dropped below by
         # drop_none, so an invocation that never names an agent key sends
         # exactly the payload it always has.
-        "agent_key": configured_agent_key(args),
+        "agent_key": center_agent_key(args),
         "environment": {
             "sandbox_type": detect_sandbox_type(context, args.sandbox_type),
             "llm_provider": detect_provider(env, llm_model, args.llm_provider),
@@ -4518,12 +4518,26 @@ def resolve_container(ref: str) -> str:
 
 
 def configured_agent_key(args: argparse.Namespace) -> str | None:
-    """--agent-key, else RAIL_AGENT_KEY, else for `--container
-    openshell:<sandbox>` the sandbox's name, which stays the same across a
-    recreate while its container's name doesn't (DR-247)."""
+    """The key RailDash files a scan under: --agent-key, else
+    RAIL_AGENT_KEY, else for `--container openshell:<sandbox>` the
+    sandbox's name, which stays the same across a recreate while its
+    container's name doesn't (DR-247). RailDash keys an OpenShell agent by
+    this key alone, so the sandbox's name keeps two sandboxes apart there.
+    Rail Center gets `center_agent_key` instead."""
     sandbox = (_container_ref().default_agent_key(getattr(args, "container", None))
                if getattr(args, "mode", None) == "docker" else None)
-    return first_nonempty(args.agent_key, os.environ.get("RAIL_AGENT_KEY"), sandbox)
+    return first_nonempty(center_agent_key(args), sandbox)
+
+
+def center_agent_key(args: argparse.Namespace) -> str | None:
+    """The key Rail Center files a v1 scan under: --agent-key, else
+    RAIL_AGENT_KEY, else none, which Rail Center files as `default`.
+
+    An OpenShell sandbox's name is no default here (DR-349; railxia/docs
+    #210, M3). Rail Center names an agent by `(host_id, sandbox_name,
+    agent_key)`, and the sandbox's name is already `sandbox_name`, so the
+    agent in it is `default`, the key a proxy that sends none asks for."""
+    return first_nonempty(args.agent_key, os.environ.get("RAIL_AGENT_KEY"))
 
 
 def resolve_listen_file(args: argparse.Namespace) -> str | None:
@@ -5506,7 +5520,7 @@ def register_bundle(args: argparse.Namespace, data: bytes | None, payload: dict[
     try:
         if data is None:
             raise ScannerError("rail-center registration failed: no verified evidence bundle to send")
-        agent_key = configured_agent_key(args)
+        agent_key = center_agent_key(args)
         if agent_key is not None:
             import compose_evidence_bundle_v2 as composer  # lazy: breaks the import cycle
 

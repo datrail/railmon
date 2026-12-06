@@ -356,6 +356,34 @@ class InProcessTest(unittest.TestCase):
         self.assertIn("bundle=duplicate", log)
         self.assertIs(json.loads(Path(self.tmp, "registration.json").read_text())["duplicate"], True)
 
+    def test_an_openshell_sandbox_registers_as_default_and_keeps_its_name_for_raildash(self):
+        """DR-349 (railxia/docs#210 M3): Rail Center names the agent by
+        `(host_id, sandbox_name, agent_key)`, and the sandbox's name is
+        already `sandbox_name`, so the agent in it is `default` (no
+        `?agent_key=`), the key a proxy that sends none asks for. RailDash
+        keys an OpenShell agent by its key alone and keeps the sandbox's
+        name, so two sandboxes don't merge there."""
+        def args(*extra: str) -> argparse.Namespace:
+            return scanner.make_parser().parse_args(
+                ["--mode", "docker", "--container", "openshell:my-agent", "--register",
+                 "--center-url", "https://rail-center.internal",
+                 "--registration-output", f"{self.tmp}/registration.json", "--compact", *extra]
+            )
+
+        answer = {"status": 201, "body": v1_answer()}
+        payload = {"host_id": "host-01", "sandbox_name": "my-agent"}
+        for given, center, raildash in ((args(), None, "my-agent"),
+                                        (args("--agent-key", "planner"), "planner", "planner")):
+            with self.subTest(center=center):
+                self.assertEqual(scanner.center_agent_key(given), center)
+                self.assertEqual(scanner.configured_agent_key(given), raildash)
+                with mock.patch.object(scanner, "post_registration", return_value=answer) as post:
+                    self.assertTrue(scanner.register_bundle(given, b"{}", payload))
+                self.assertEqual(post.call_args.kwargs.get("agent_key"), center)
+        with mock.patch.dict(os.environ, {"RAIL_AGENT_KEY": "executor"}):
+            self.assertEqual(scanner.center_agent_key(args()), "executor")
+            self.assertEqual(scanner.configured_agent_key(args()), "executor")
+
     def test_a_bundle_that_fails_to_build_fails_registration_without_sending(self):
         with mock.patch.object(evidence_bundle, "try_build_verified_bundle", return_value=None), \
                 mock.patch.object(scanner, "post_registration") as post:
