@@ -271,6 +271,19 @@ def main() -> int:
             parser.error("each --agent must be a unique KEY=V1_JSON")
         sources[key] = json.loads(Path(filename).read_text(encoding="utf-8"), parse_constant=_refuse_constant, parse_float=_finite_float)
     output = compose(args.host_id, args.sandbox_name, sources)
+    # A source is a bundle a scan wrote, sanitized there if a policy was in
+    # force. Where one is in force here, what is composed passes it too, so
+    # no bundle is written on this host under another rule than a scan's.
+    import os
+
+    import sanitize  # beside this file, which a script run puts on sys.path
+
+    try:
+        policy = sanitize.load_policy(os.environ)
+        if policy is not None:
+            output = sanitize.Sanitizer(policy).bundle(output)
+    except (sanitize.PolicyError, sanitize.SanitizeError) as exc:
+        parser.exit(2, f"compose_evidence_bundle_v2: sanitization: {exc}\n")
     Path(args.output).write_text(json.dumps(output, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return 0
 
