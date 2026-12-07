@@ -70,23 +70,37 @@ vulnerability here means.
 - **`--mode raw` is not a redacted mode.** It forwards analyzer events directly.
   Credential header lines in raw wire text are scrubbed, but this mode exists
   for debugging and should not be pointed at a shared sink.
-- **A sanitization policy covers the scanner's evidence bundle, and in it a
-  person's name and email and, where the policy turns them on, login names.**
-  With a policy file ([`tools/scan/README.md`](tools/scan/README.md#sanitization-policy-optional))
-  the git name and email are removed from a bundle, `owner` is no longer read
-  from a git email or a login, and with the `account` and `path-user` classes
-  on a login name and the user segment of a home path are replaced by a keyed
-  pseudonym. **If one of those values is in a bundle the policy was applied
-  to, that is a vulnerability — report it.** The policy does not cover:
+- **Sanitization covers the scanner's evidence bundle, and in it a person's
+  name and email and login names.** It is on unless `RAIL_SANITIZE=off`
+  ([`tools/scan/README.md`](tools/scan/README.md#sanitization)): the git
+  name and email are removed from a bundle, `owner` is not read from a git
+  email or a login, and a login name and the user segment of a home path are
+  replaced by a pseudonym. A policy file of your own can keep or remove the
+  login name. **If one of those values is in a bundle that says it passed a
+  policy which removes or replaces it, that is a vulnerability — report
+  it.** Sanitization does not cover:
+  - *A login name behind a pseudonym.* A pseudonym is a SHA-256 of the
+    class and the name with no key, so one name has one pseudonym on every
+    install. It keeps the name out of plain sight and keeps scans
+    comparable. It is not protection: anyone who has the bundle can hash a
+    list of likely names and find the one a tag stands for. Where a login
+    name must not be found that way, have the two login classes removed in
+    a policy file of your own
+    ([`tools/scan/README.md`](tools/scan/README.md#the-pseudonym)).
   - *The capture.* Interaction records, the capture file and what `forward`
     sends are not changed by the policy. The bullets above are all that
     protects them.
+  - *The scanner's local outputs.* The registration payload and the
+    feature file (`--feature-output`) are written as collected, and RailMon
+    sends neither. Without `--output` and without `--register` the payload
+    is printed to standard output, so it is in whatever collects the
+    scanner's log.
   - *Internal names.* A bundle keeps the machine's hostname, container names
     and ids, image references, network names, destinations and every path
-    outside the user segment, with or without a policy, because the readers
-    of a bundle match on them. A sanitized bundle still describes the
-    environment by name. Without the two login classes it carries the login
-    name too.
+    outside the user segment, with sanitization on or off, because the
+    readers of a bundle match on them. A sanitized bundle still describes
+    the environment by name. Where a policy file keeps the two login classes
+    it carries the login name too.
   - *A home directory under another root.* The user segment is read where a
     path begins with `/home/` or `/Users/`. A path that holds a home
     directory further in keeps the name: a bind source Docker Desktop on
@@ -94,15 +108,16 @@ vulnerability here means.
     Windows path (`C:\Users\<user>\…`).
   - *What gke-scan adds.* The central GKE service applies no policy to the
     bundle it merges. What a pod's sidecar reported has passed the sidecar's
-    policy, where it has one; what gke-scan reads from the cluster has
-    passed none.
-  - *A host with no policy file.* Nothing is sanitized there, and a bundle
-    does not say whether it passed a policy.
+    policy; what gke-scan reads from the cluster has passed none. The merged
+    bundle's `sanitization` is the sidecar's, so it is a statement about the
+    sidecar's attributes only. Where the sidecar's report holds none, a
+    sidecar image whose RailMon writes no statement, the merged bundle's
+    `sanitization` is `BLIND`: what its attributes passed is not known.
+  - *A host with `RAIL_SANITIZE=off`.* Nothing is sanitized there, and its
+    bundles say so: `sanitization` is `mode: none`.
 
-  The key a pseudonym is made with, and the lookup file where the policy
-  names one, undo the policy for whoever reads them: with the key, a tag can
-  be matched against guessed values, and the lookup file holds each value
-  beside its tag. The scanner creates the lookup file `0600` and stops
-  rather than write to one with another mode, another owner or a second
-  name (a hard link). Keep both on the agent
+  The lookup file, where a policy file names one, undoes the policy for
+  whoever reads it: it holds each value beside its tag. The scanner creates
+  the lookup file `0600` and stops rather than write to one with another
+  mode, another owner or a second name (a hard link). Keep it on the agent
   host and out of anything shared.

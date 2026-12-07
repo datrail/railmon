@@ -106,7 +106,7 @@ IN_POD_ATTRIBUTES = (
     "deployment", "egress_proxy_declared", "framework_identity", "harness_identity", "inference_endpoint",
     "llm_provider", "mcp_servers_declared", "mcp_servers_observed", "model_name", "observed_destinations",
     "observed_file_access", "observed_ingress_peers", "observed_listeners", "owner", "sandbox_type",
-    "skills_inventory", "system_info", "system_prompt_present", "system_prompt_text", "tool_allow_deny",
+    "sanitization", "skills_inventory", "system_info", "system_prompt_present", "system_prompt_text", "tool_allow_deny",
     "tool_names", "tool_schemas", "undeclared_destinations", "user_info",
 )
 EXTERNAL_ATTRIBUTES = frozenset({"http_operations", "tool_capability_envelope"})
@@ -115,6 +115,8 @@ HTTP_OPERATIONS_METHOD = (
     "MCP servers' Services and their upstreams, without credentials or redirects, merged by destination"
 )
 NO_SIDECAR_NOTE = "no scan sidecar in this workload's pods: read only by the sidecar"
+NO_STATEMENT_NOTE = ("the scan sidecar's report holds no sanitization statement: its RailMon writes none, "
+                     "so what its attributes passed is not known")
 INSTANCE_METHOD = "the Kubernetes API: the workload's pods, their nodes, revisions, readiness and containers"
 
 
@@ -522,6 +524,12 @@ class BundleBuilder:
             for name, attribute in (source.get("attributes") or {}).items():
                 if name not in REPORT_IGNORED and isinstance(attribute, dict):
                     attributes[name] = copy.deepcopy(attribute)
+            if "sanitization" not in attributes:
+                # Every bundle says which sanitization policy it passed. A
+                # report can come from a sidecar whose RailMon writes no
+                # statement, while the pack on the merged bundle is
+                # gke-scan's own, so the merged bundle says it is not known.
+                attributes["sanitization"] = b["blind"]("NOT_COLLECTED_BY_PACK", "declared", note=NO_STATEMENT_NOTE)
             for name, notes in differing(view).items():
                 if name in attributes:
                     _add_note(attributes[name], f"differs on {', '.join(sorted(notes))} of this revision "

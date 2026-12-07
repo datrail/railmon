@@ -409,7 +409,9 @@ class PodModeScanTest(unittest.TestCase):
         self.assertNotIn("git_user_name", user_info)
 
     def test_self_mode_still_falls_back_to_the_login_user(self):
-        env = self.env(USER="ops-user")
+        # With sanitization off. On, no mode reads the fallbacks
+        # (test_sanitize_bundle.OwnerTest).
+        env = self.env(USER="ops-user", RAIL_SANITIZE="off")
         proc = subprocess.run(
             [sys.executable, str(SCANNER), "--mode", "self", "--host-id", "h-1",
              "--feature-output", str(self.tmp / "features.json"),
