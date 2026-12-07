@@ -14,6 +14,7 @@ mod http1_decode;
 mod http1_guard;
 mod identity;
 mod interaction;
+mod model_api;
 mod observed;
 mod pipeline;
 mod process_tree;
@@ -298,9 +299,37 @@ impl PairingReport {
     }
 }
 
+/// The sanitizer's record step for this run, with every rule built, or
+/// `None` where sanitization or the step is off. A rule that cannot be built
+/// is an error: the step never runs without one of its rules.
+///
+/// Raw mode does not run while the step is on. `--mode raw` writes each
+/// captured event as it is, before a request is paired with its reply. The
+/// step reads a pair to tell a conversation with a model from other traffic,
+/// so it would read no raw event, and each would leave as captured under a
+/// start line that says records are sanitized. The error names the two
+/// settings that turn the step off.
+fn record_step(
+    mode: Mode,
+    sanitization: Option<&sanitize::Policy>,
+) -> Result<Option<sanitize::TextSanitizer>> {
+    let Some(policy) = sanitization.filter(|policy| policy.record_step) else {
+        return Ok(None);
+    };
+    if matches!(mode, Mode::Raw) {
+        anyhow::bail!("{}", sanitize::raw_mode_refusal());
+    }
+    let step = sanitize::TextSanitizer::new(policy).context("sanitization")?;
+    Ok(Some(step))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // Before anything is read: what a panic inside the sanitizer's record
+    // step says can quote captured text, and it is written when the panic
+    // happens, not where it is caught.
+    sanitize::keep_step_failures_out_of_the_log();
     let args = Args::parse();
 
     let target_manifest = if let Some(path) = args.target_manifest.as_deref() {
@@ -327,6 +356,25 @@ async fn main() -> Result<()> {
         );
         return Ok(());
     }
+
+    // The sanitization settings are read before anything is captured or
+    // sent: a setting or a policy file that cannot be used stops the
+    // collector here, and never turns into records that leave as captured.
+    let environment = |name: &str| std::env::var_os(name);
+    let operator_policy = std::path::Path::new(sanitize::OPERATOR_POLICY_PATH);
+    let sanitization =
+        sanitize::Policy::load(environment, operator_policy).context("sanitization")?;
+    for member in sanitization.iter().flat_map(|policy| &policy.ignored) {
+        log::warn!("sanitization policy: unknown member {member:?} is ignored");
+    }
+    log::info!(
+        "{}",
+        sanitize::start_line(sanitization.as_ref(), environment, operator_policy)
+    );
+    // The record step's rules are built here too, before a process is
+    // attached to: a rule that cannot be built stops the collector, and
+    // never leaves a step that says it is on and finds nothing.
+    let text_sanitizer = record_step(args.mode, sanitization.as_ref())?;
 
     // The webhook's credential is checked, and a first one produced, before
     // anything is captured: a collector that cannot authenticate would
@@ -400,6 +448,9 @@ async fn main() -> Result<()> {
         raildash_token.clone(),
         heartbeat::interval_from_lookup(|name| std::env::var(name).ok()),
     )?;
+    if let Some(step) = text_sanitizer {
+        sink = sink.with_text_sanitizer(step);
+    }
     if let (Some(token), Some(heartbeat)) = (raildash_token.as_ref(), sink.heartbeat_settings()) {
         log::info!(
             "webhook carries RailDash's write token ({}); heartbeat as {} to {} every {}s while a tap is attached",
@@ -1743,5 +1794,38 @@ agents:
             DiscoveryOutcome::NotFound("gone".into()),
         ];
         assert!(plan_shared_taps(&manifest(), &outcomes, None).is_empty());
+    }
+
+    #[test]
+    fn raw_mode_does_not_start_while_the_record_step_is_on() {
+        let unset = |_: &str| None;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sanitize.json");
+
+        // No setting at all: the default policy, with the record step on.
+        let on = sanitize::Policy::load(unset, &file).unwrap();
+        assert!(on.as_ref().is_some_and(|policy| policy.record_step));
+        let refused = record_step(Mode::Raw, on.as_ref())
+            .err()
+            .expect("raw mode with the step on")
+            .to_string();
+        assert!(refused.contains("--mode raw"), "{refused}");
+        assert!(refused.contains("free_text_detection.enabled"), "{refused}");
+        assert!(refused.contains("RAIL_SANITIZE=off"), "{refused}");
+        assert!(record_step(Mode::Http, on.as_ref()).unwrap().is_some());
+
+        // Each of the two settings the error names lets raw mode start, and
+        // leaves no step.
+        std::fs::write(
+            &file,
+            r#"{"schema_version": "1.0", "free_text_detection": {"enabled": false}}"#,
+        )
+        .unwrap();
+        let step_off = sanitize::Policy::load(unset, &file).unwrap();
+        assert!(step_off.as_ref().is_some_and(|policy| !policy.record_step));
+        for mode in [Mode::Raw, Mode::Http] {
+            assert!(record_step(mode, step_off.as_ref()).unwrap().is_none());
+            assert!(record_step(mode, None).unwrap().is_none());
+        }
     }
 }

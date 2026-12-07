@@ -42,6 +42,10 @@ zstd = { version = "0.14", default-features = false }
 # Already built for reqwest's IDNA handling, so nothing new is downloaded.
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 icu_properties = "2"
+# The sanitizer's text rules (src/sanitize.rs). Already built for env_logger,
+# with these features, so nothing new is compiled. The rules read ASCII and
+# name their characters one by one, so the Unicode tables stay out.
+regex = { version = "1", default-features = false, features = ["std", "perf"] }
 
 [dev-dependencies]
 tempfile = "3"

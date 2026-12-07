@@ -479,6 +479,14 @@ nothing else:
 
 `classes` gives an action to a kind of value. The scanner acts on `classes`
 and `lookup_file`; the other members are for RailMon's capture.
+`free_text_detection` is one of those: `"enabled": false` turns off the step
+that sanitizes the text of a model conversation in each record
+([Sanitized conversation text](../../README.md#sanitized-conversation-text)),
+and the `person` class, where a file keeps it, has that step leave the four
+personal kinds as it has the scanner leave the git name and email. The
+scanner checks `free_text_detection` as the capture does, so that a file
+which stops one of the two stops the other: it is an object, and its
+`enabled`, where it has one, is `true` or `false`.
 
 | Class | What it is in a bundle | Default | A file may set |
 | --- | --- | --- | --- |
@@ -615,8 +623,12 @@ others.
 
 ### What is not sanitized
 
-- The records `railmon collect` captures and `forward` sends. This policy
-  changes evidence bundles only.
+- The records `railmon collect` captures and `forward` sends, but for the
+  text of a model conversation, which the capture sanitizes on its own
+  ([Sanitized conversation text](../../README.md#sanitized-conversation-text)).
+  Of this policy the capture reads `classes.person` and
+  `free_text_detection.enabled`, and no other class changes a record.
+  `forward` sends a capture file's records as the file holds them.
 - The scanner's two local outputs, the registration payload and the
   feature file (`--feature-output`). RailMon sends neither. The payload
   goes to the file `--output` names; without `--output` and without

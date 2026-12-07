@@ -1,0 +1,527 @@
+{
+  "about": "Cases for RailMon's sanitization settings and policy files. The scanner's loader (tools/scan/sanitize.py) and the capture's (src/sanitize.rs) are both tested against this file. A case gives RAIL_SANITIZE under switch where it is set, and an operator's policy file under file, as a JSON value, or under file_text, as its text. where says how the file is found: at the operator's path, or named by RAIL_SANITIZE_POLICY_FILE (named); missing is a named path with no file behind it. A case then says what a loader makes of it: policy, with the action in force for each class, the policy_version, whether the capture's record step is on, and under ignored the members it says it does not know; or off, where sanitization is off and no file is read; or stops, with words the error has to carry. Each was written by hand.",
+  "computed_with": [
+    "policy_version: printf '%s' '{\"classes\":{<each class, in the order of the names>:<its action>},\"schema_version\":<it>}' | openssl dgst -sha256, the first 12 hex characters"
+  ],
+  "cases": [
+    {
+      "name": "no setting and no file: the default policy alone",
+      "policy": {
+        "actions": {
+          "credential": "remove",
+          "person": "remove",
+          "query": "remove",
+          "account": "pseudonym",
+          "path-user": "pseudonym"
+        },
+        "policy_version": "4964fc581ae4",
+        "record_step": true
+      }
+    },
+    {
+      "name": "RAIL_SANITIZE=on",
+      "switch": "on",
+      "policy": {
+        "actions": {
+          "credential": "remove",
+          "person": "remove",
+          "query": "remove",
+          "account": "pseudonym",
+          "path-user": "pseudonym"
+        },
+        "policy_version": "4964fc581ae4",
+        "record_step": true
+      }
+    },
+    {
+      "name": "an empty RAIL_SANITIZE is one that is not set",
+      "switch": "",
+      "policy": {
+        "actions": {
+          "credential": "remove",
+          "person": "remove",
+          "query": "remove",
+          "account": "pseudonym",
+          "path-user": "pseudonym"
+        },
+        "policy_version": "4964fc581ae4",
+        "record_step": true
+      }
+    },
+    {
+      "name": "spaces around the setting are not part of it",
+      "switch": " on\n",
+      "policy": {
+        "actions": {
+          "credential": "remove",
+          "person": "remove",
+          "query": "remove",
+          "account": "pseudonym",
+          "path-user": "pseudonym"
+        },
+        "policy_version": "4964fc581ae4",
+        "record_step": true
+      }
+    },
+    {
+      "name": "a file at the operator's path that keeps login names",
+      "file": {
+        "schema_version": "1.0",
+        "classes": {
+          "account": "keep",
+          "path-user": "keep"
+        }
+      },
+      "policy": {
+        "actions": {
+          "credential": "remove",
+          "person": "remove",
+          "query": "remove",
+          "account": "keep",
+          "path-user": "keep"
+        },
+        "policy_version": "fe8be080faa5",
+        "record_step": true
+      }
+    },
+    {
+      "name": "the same file, named by RAIL_SANITIZE_POLICY_FILE",
+      "file": {
+        "schema_version": "1.0",
+        "classes": {
+          "account": "keep",
+          "path-user": "keep"
+        }
+      },
+      "where": "named",
+      "policy": {
+        "actions": {
+          "credential": "remove",
+          "person": "remove",
+          "query": "remove",
+          "account": "keep",
+          "path-user": "keep"
+        },
+        "policy_version": "fe8be080faa5",
+        "record_step": true
+      }
+    },
+    {
+      "name": "a file that restates the default policy is the default policy",
+      "file": {
+        "schema_version": "1.0",
+        "classes": {
+          "credential": "remove",
+          "person": "remove",
+          "query": "remove",
+          "account": "pseudonym",
+          "path-user": "pseudonym"
+        },
+        "free_text_detection": {
+          "enabled": true
+        }
+      },
+      "policy": {
+        "actions": {
+          "credential": "remove",
+          "person": "remove",
+          "query": "remove",
+          "account": "pseudonym",
+          "path-user": "pseudonym"
+        },
+        "policy_version": "4964fc581ae4",
+        "record_step": true
+      }
+    },
+    {
+      "name": "a file that names no class leaves every class as the default policy has it",
+      "file": {
+        "schema_version": "1.0"
+      },
+      "policy": {
+        "actions": {
+          "credential": "remove",
+          "person": "remove",
+          "query": "remove",
+          "account": "pseudonym",
+          "path-user": "pseudonym"
+        },
+        "policy_version": "4964fc581ae4",
+        "record_step": true
+      }
+    },
+    {
+      "name": "a later schema_version is another policy",
+      "file": {
+        "schema_version": "1.7"
+      },
+      "policy": {
+        "actions": {
+          "credential": "remove",
+          "person": "remove",
+          "query": "remove",
+          "account": "pseudonym",
+          "path-user": "pseudonym"
+        },
+        "policy_version": "6cf36ed09131",
+        "record_step": true
+      }
+    },
+    {
+      "name": "a person's values kept",
+      "file": {
+        "schema_version": "1.0",
+        "classes": {
+          "person": "keep"
+        }
+      },
+      "policy": {
+        "actions": {
+          "credential": "remove",
+          "person": "keep",
+          "query": "remove",
+          "account": "pseudonym",
+          "path-user": "pseudonym"
+        },
+        "policy_version": "222151781374",
+        "record_step": true
+      }
+    },
+    {
+      "name": "query strings kept and login names removed",
+      "file": {
+        "schema_version": "1.0",
+        "classes": {
+          "query": "keep",
+          "account": "remove",
+          "path-user": "remove"
+        }
+      },
+      "policy": {
+        "actions": {
+          "credential": "remove",
+          "person": "remove",
+          "query": "keep",
+          "account": "remove",
+          "path-user": "remove"
+        },
+        "policy_version": "051946fd577a",
+        "record_step": true
+      }
+    },
+    {
+      "name": "the record step turned off: the policy_version is the default policy's",
+      "file": {
+        "schema_version": "1.0",
+        "free_text_detection": {
+          "enabled": false
+        }
+      },
+      "policy": {
+        "actions": {
+          "credential": "remove",
+          "person": "remove",
+          "query": "remove",
+          "account": "pseudonym",
+          "path-user": "pseudonym"
+        },
+        "policy_version": "4964fc581ae4",
+        "record_step": false
+      }
+    },
+    {
+      "name": "free_text_detection without its setting leaves the record step on",
+      "file": {
+        "schema_version": "1.0",
+        "free_text_detection": {}
+      },
+      "policy": {
+        "actions": {
+          "credential": "remove",
+          "person": "remove",
+          "query": "remove",
+          "account": "pseudonym",
+          "path-user": "pseudonym"
+        },
+        "policy_version": "4964fc581ae4",
+        "record_step": true
+      }
+    },
+    {
+      "name": "a member this RailMon does not know is ignored, and said to be",
+      "file": {
+        "schema_version": "1.0",
+        "future": {
+          "x": 1
+        },
+        "classes": {
+          "person": "keep"
+        }
+      },
+      "policy": {
+        "actions": {
+          "credential": "remove",
+          "person": "keep",
+          "query": "remove",
+          "account": "pseudonym",
+          "path-user": "pseudonym"
+        },
+        "policy_version": "222151781374",
+        "record_step": true,
+        "ignored": [
+          "future"
+        ]
+      }
+    },
+    {
+      "name": "the members of a policy file that this version does not act on",
+      "file": {
+        "schema_version": "1.0",
+        "headers": {
+          "keep": [
+            "host"
+          ]
+        },
+        "fields": [],
+        "bodies": {
+          "max_bytes": 1024
+        },
+        "lookup_file": "/var/lib/rail/lookup.jsonl"
+      },
+      "policy": {
+        "actions": {
+          "credential": "remove",
+          "person": "remove",
+          "query": "remove",
+          "account": "pseudonym",
+          "path-user": "pseudonym"
+        },
+        "policy_version": "4964fc581ae4",
+        "record_step": true
+      }
+    },
+    {
+      "name": "a lookup_file of null is one that is not set",
+      "file": {
+        "schema_version": "1.0",
+        "lookup_file": null
+      },
+      "policy": {
+        "actions": {
+          "credential": "remove",
+          "person": "remove",
+          "query": "remove",
+          "account": "pseudonym",
+          "path-user": "pseudonym"
+        },
+        "policy_version": "4964fc581ae4",
+        "record_step": true
+      }
+    },
+    {
+      "name": "RAIL_SANITIZE=off: no policy",
+      "switch": "off",
+      "off": true
+    },
+    {
+      "name": "spaces around off are not part of it",
+      "switch": " off ",
+      "off": true
+    },
+    {
+      "name": "off, with a policy file that would stop RailMon: the file is not read",
+      "switch": "off",
+      "file_text": "{",
+      "off": true
+    },
+    {
+      "name": "off, with a named file that is not there",
+      "switch": "off",
+      "where": "named",
+      "missing": true,
+      "off": true
+    },
+    {
+      "name": "a setting that is not on or off",
+      "switch": "OFF",
+      "stops": "RAIL_SANITIZE"
+    },
+    {
+      "name": "another",
+      "switch": "false",
+      "stops": "RAIL_SANITIZE"
+    },
+    {
+      "name": "a named file that is not there",
+      "where": "named",
+      "missing": true,
+      "stops": "cannot be read"
+    },
+    {
+      "name": "a file that is not JSON",
+      "file_text": "{",
+      "stops": "not JSON"
+    },
+    {
+      "name": "a file that is not one object",
+      "file_text": "[]",
+      "stops": "one JSON object"
+    },
+    {
+      "name": "no schema_version",
+      "file": {},
+      "stops": "schema_version"
+    },
+    {
+      "name": "a schema_version this RailMon does not read",
+      "file": {
+        "schema_version": "2.0"
+      },
+      "stops": "schema_version"
+    },
+    {
+      "name": "a schema_version that is a number",
+      "file": {
+        "schema_version": 1.0
+      },
+      "stops": "schema_version"
+    },
+    {
+      "name": "a schema_version with a digit outside ASCII",
+      "file": {
+        "schema_version": "1.\u0663"
+      },
+      "stops": "schema_version"
+    },
+    {
+      "name": "classes that is not an object",
+      "file": {
+        "schema_version": "1.0",
+        "classes": []
+      },
+      "stops": "classes"
+    },
+    {
+      "name": "a class this RailMon does not act on",
+      "file": {
+        "schema_version": "1.0",
+        "classes": {
+          "host": "remove"
+        }
+      },
+      "stops": "host"
+    },
+    {
+      "name": "a credential kept",
+      "file": {
+        "schema_version": "1.0",
+        "classes": {
+          "credential": "keep"
+        }
+      },
+      "stops": "classes.credential"
+    },
+    {
+      "name": "a person's values replaced",
+      "file": {
+        "schema_version": "1.0",
+        "classes": {
+          "person": "pseudonym"
+        }
+      },
+      "stops": "classes.person"
+    },
+    {
+      "name": "a query string replaced",
+      "file": {
+        "schema_version": "1.0",
+        "classes": {
+          "query": "pseudonym"
+        }
+      },
+      "stops": "classes.query"
+    },
+    {
+      "name": "an action that is not a string",
+      "file": {
+        "schema_version": "1.0",
+        "classes": {
+          "person": true
+        }
+      },
+      "stops": "classes.person"
+    },
+    {
+      "name": "login names kept and home paths not",
+      "file": {
+        "schema_version": "1.0",
+        "classes": {
+          "account": "keep"
+        }
+      },
+      "stops": "kept together"
+    },
+    {
+      "name": "home paths kept and login names not",
+      "file": {
+        "schema_version": "1.0",
+        "classes": {
+          "path-user": "keep"
+        }
+      },
+      "stops": "kept together"
+    },
+    {
+      "name": "a file that names a key",
+      "file": {
+        "schema_version": "1.0",
+        "key_ref": "env:TEAM_KEY"
+      },
+      "stops": "key_ref"
+    },
+    {
+      "name": "a lookup_file that is not an absolute path",
+      "file": {
+        "schema_version": "1.0",
+        "lookup_file": "lookup.jsonl"
+      },
+      "stops": "lookup_file"
+    },
+    {
+      "name": "a lookup_file that is not a string",
+      "file": {
+        "schema_version": "1.0",
+        "lookup_file": 7
+      },
+      "stops": "lookup_file"
+    },
+    {
+      "name": "free_text_detection that is not an object",
+      "file": {
+        "schema_version": "1.0",
+        "free_text_detection": true
+      },
+      "stops": "free_text_detection"
+    },
+    {
+      "name": "a record step setting that is not true or false",
+      "file": {
+        "schema_version": "1.0",
+        "free_text_detection": {
+          "enabled": "no"
+        }
+      },
+      "stops": "free_text_detection.enabled"
+    },
+    {
+      "name": "a record step setting of 0",
+      "file": {
+        "schema_version": "1.0",
+        "free_text_detection": {
+          "enabled": 0
+        }
+      },
+      "stops": "free_text_detection.enabled"
+    }
+  ]
+}
