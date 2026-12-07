@@ -1,0 +1,39 @@
+# railmon-gke on kind, for the e2e suite (scan_kind_e2e.py). up.sh installs it
+# with this file; the test upgrades it with --set for the auth cases.
+clusterName: kind-e2e
+enrolledNamespaces: [agents]
+
+# Built by up.sh and loaded with kind load: never pulled.
+image:
+  repository: scan-sidecar
+  tag: e2e
+  pullPolicy: Never
+
+sidecar:
+  # The stub agent's config home (agent-config.yaml).
+  configPath: /home/agent/.openclaw
+  # Short, so registrations and replacements show within the test's waits.
+  intervalSeconds: 20
+
+gkeScan:
+  # WireMock, standing in for Rail Center (wiremock.yaml).
+  centerUrl: http://wiremock.rail-test.svc:8080
+  authMode: bearer
+  authToken:
+    secretName: rail-center-token
+  # At least 150: gke-scan builds nothing while its copy of a namespace is
+  # older than two intervals, and the copy is listed again only when a watch
+  # ends, every 300 seconds (kube.py's WATCH_TIMEOUT_SECONDS). The sidecars'
+  # reports still trigger a build within seconds.
+  intervalSeconds: 180
+  # kind-loaded images aren't in a registry, so there is nothing to read.
+  registryAccess: "false"
+
+webhook:
+  replicas: 1
+
+networkPolicy:
+  # Needs Rail Center's and the API server's addresses as CIDRs; kind's
+  # network plugin doesn't enforce NetworkPolicy anyway.
+  railSystem:
+    enabled: false

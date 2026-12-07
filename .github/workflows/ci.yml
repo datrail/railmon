@@ -300,7 +300,7 @@ jobs:
           - arch: arm64
             runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
 
@@ -329,6 +329,28 @@ jobs:
       - name: Image size
         run: |
           docker image inspect scan-sidecar:ci --format 'image size: {{.Size}} bytes'
+
+      # DR-343 E1's scanner half and E3's (RC-558's kind suite): the five
+      # workload cases registering under their keys with WireMock as Rail
+      # Center, the webhook's sidecar matching the hand-written one, and
+      # gke-scan's bearer token. amd64 only: one run says what kind shows.
+      - uses: azure/setup-helm@v5
+        if: matrix.arch == 'amd64'
+        with:
+          version: v3.19.0
+
+      - uses: helm/kind-action@v1
+        if: matrix.arch == 'amd64'
+        with:
+          cluster_name: railmon-e2e
+          config: tests/e2e/kind/kind-config.yaml
+
+      - name: e2e on kind
+        if: matrix.arch == 'amd64'
+        timeout-minutes: 20
+        run: |
+          tests/e2e/kind/up.sh scan-sidecar:ci
+          python3 tests/e2e/kind/scan_kind_e2e.py
 
   # RC-518: the chart renders and lints, and the webhook's patch tests run
   # again against the sidecar spec the chart really renders, not only the

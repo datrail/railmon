@@ -1,0 +1,23 @@
+# The stub agents' OpenClaw config: tests-python/fixtures/openclaw/openclaw.json,
+# as scan_sidecar_acceptance.py uses it. Its apiKey is a fixture placeholder.
+# agents-main-keep makes agents/main/, which OpenClaw makes at its start (workloads.py).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openclaw-config
+  namespace: agents
+data:
+  openclaw.json: "{\n  \"models\": {\n    \"mode\": \"merge\",\n    \"providers\": {\n      \"external\"\
+    : {\n        \"baseUrl\": \"https://generativelanguage.googleapis.com/v1beta/openai\",\n        \"\
+    apiKey\": \"fixture-placeholder-not-a-key\",\n        \"api\": \"openai-completions\",\n        \"\
+    models\": [\n          {\n            \"id\": \"gemini-flash-latest\",\n            \"name\": \"gemini-flash-latest\"\
+    ,\n            \"maxTokens\": 8192\n          }\n        ]\n      }\n    }\n  },\n  \"meta\": {\n\
+    \    \"migrations\": {\n      \"modelPolicyAllowlist\": true\n    },\n    \"lastTouchedVersion\":\
+    \ \"2026.9.2\"\n  },\n  \"agents\": {\n    \"defaults\": {\n      \"model\": {\n        \"primary\"\
+    : \"external/gemini-flash-latest\"\n      }\n    }\n  },\n  \"plugins\": {\n    \"entries\": {\n \
+    \     \"bonjour\": {\n        \"enabled\": false\n      }\n    }\n  },\n  \"mcp\": {\n    \"servers\"\
+    : {\n      \"finretail\": {\n        \"url\": \"http://finretail-mcp-server:23004/mcp\",\n       \
+    \ \"transport\": \"streamable-http\"\n      }\n    }\n  },\n  \"tools\": {\n    \"deny\": [\n    \
+    \  \"browser\"\n    ],\n    \"exec\": {\n      \"host\": \"gateway\",\n      \"mode\": \"ask\"\n \
+    \   }\n  }\n}\n"
+  agents-main-keep: ''

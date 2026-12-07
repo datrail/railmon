@@ -1,0 +1,180 @@
+# DR-343 E1: rs, with the scan sidecar written out by hand: the chart's sidecar
+# spec (sidecar-spec.json) and the per-pod parts, as the chart README's
+# "Without the webhook" says. Written by render_manual.py; regenerate, don't edit.
+apiVersion: apps/v1
+kind: ReplicaSet
+metadata:
+  name: agent-rs-m
+  namespace: agents
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: agent-rs-m
+  template:
+    metadata:
+      labels:
+        app: agent-rs-m
+        rail.datrail.io/scan: 'true'
+        rail.datrail.io/owner: e2e
+      annotations:
+        rail.datrail.io/scan-config-path: /home/agent/.openclaw
+    spec:
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+      containers:
+      - name: agent
+        image: scan-sidecar:e2e
+        imagePullPolicy: Never
+        command:
+        - python3
+        - -c
+        - import os; os.execvp('sleep', ['openclaw-gateway', 'infinity'])
+        env:
+        - name: HOME
+          value: /home/agent
+        - name: AGENT_LLM_API_KEY
+          value: e2e-agent-key-not-real-5d21
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: openclaw-config
+          mountPath: /home/agent/.openclaw
+          readOnly: true
+      volumes:
+      - name: openclaw-config
+        configMap:
+          name: openclaw-config
+          items:
+          - key: openclaw.json
+            path: openclaw.json
+          - key: agents-main-keep
+            path: agents/main/.keep
+      - downwardAPI:
+          items:
+          - fieldRef:
+              fieldPath: metadata.labels
+            path: labels
+        name: rail-scan-podinfo
+      - name: rail-scan-token
+        projected:
+          sources:
+          - serviceAccountToken:
+              audience: gke-scan
+              expirationSeconds: 3600
+              path: token
+      - configMap:
+          name: rail-scan-ca
+        name: rail-scan-ca
+      - emptyDir:
+          sizeLimit: 64Mi
+        name: rail-scan-tmp
+      shareProcessNamespace: true
+      initContainers:
+      - args:
+        - scan
+        - --mode
+        - pod
+        - --register
+        - --no-feature-file
+        - --config-path
+        - /home/agent/.openclaw
+        env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: POD_UID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.uid
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        - name: RAIL_OWNER
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.labels['rail.datrail.io/owner']
+        - name: RAIL_POD_INFO_DIR
+          value: /etc/podinfo
+        - name: RAIL_HOST_ID
+          value: kind-e2e
+        - name: RAIL_CENTER_URL
+          value: https://gke-scan.rail-system.svc
+        - name: RAIL_CENTER_CA_FILE
+          value: /etc/rail/ca/ca.crt
+        - name: RAIL_AUTH_MODE
+          value: bearer
+        - name: RAIL_AUTH_TOKEN_FILE
+          value: /var/run/rail/token
+        - name: RAIL_SCAN_INTERVAL_IN_SECONDS
+          value: '20'
+        - name: RAIL_EVIDENCE_BUNDLE_OUTPUT
+          value: /tmp/evidence-bundle.json
+        - name: RAIL_REGISTRATION_OUTPUT
+          value: /tmp/registration.json
+        - name: RAIL_HEALTH_FILE
+          value: /tmp/railmon-health.json
+        - name: HOME
+          value: /tmp
+        - name: RAIL_SANDBOX_TYPE
+          value: kubernetes
+        image: scan-sidecar:e2e
+        imagePullPolicy: Never
+        livenessProbe:
+          exec:
+            command:
+            - railmon
+            - scan
+            - --health-check
+          failureThreshold: 1
+          periodSeconds: 60
+          timeoutSeconds: 10
+        resources:
+          limits:
+            ephemeral-storage: 64Mi
+            memory: 256Mi
+          requests:
+            cpu: 50m
+            ephemeral-storage: 64Mi
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
+          runAsUser: 1000
+          runAsGroup: 1000
+          runAsNonRoot: true
+        volumeMounts:
+        - mountPath: /etc/podinfo
+          name: rail-scan-podinfo
+          readOnly: true
+        - mountPath: /var/run/rail
+          name: rail-scan-token
+          readOnly: true
+        - mountPath: /etc/rail/ca
+          name: rail-scan-ca
+          readOnly: true
+        - mountPath: /tmp
+          name: rail-scan-tmp
+        - name: openclaw-config
+          mountPath: /home/agent/.openclaw
+          readOnly: true
+        workingDir: /tmp
+        name: rail-scan
+        restartPolicy: Always

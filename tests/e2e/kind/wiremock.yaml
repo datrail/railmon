@@ -1,0 +1,58 @@
+# WireMock standing in for Rail Center. POST /v1/agents/register is accepted
+# only with the test token (test-token) as a bearer token, and refused with
+# 401 otherwise; the test reads what came in from the request journal
+# (/__admin/requests).
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: wiremock-mappings, namespace: rail-test}
+data:
+  register-accepted.json: |
+    {
+      "priority": 1,
+      "request": {
+        "method": "POST",
+        "urlPath": "/v1/agents/register",
+        "headers": {"Authorization": {"equalTo": "Bearer e2e-not-a-real-rail-center-token-7f3a9c"}}
+      },
+      "response": {
+        "status": 200,
+        "headers": {"Content-Type": "application/json"},
+        "jsonBody": {"status": "accepted"}
+      }
+    }
+  register-refused.json: |
+    {
+      "priority": 5,
+      "request": {"method": "POST", "urlPath": "/v1/agents/register"},
+      "response": {"status": 401}
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: wiremock, namespace: rail-test}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: wiremock}}
+  template:
+    metadata: {labels: {app: wiremock}}
+    spec:
+      containers:
+        - name: wiremock
+          image: wiremock/wiremock:3.9.1
+          args: ["--port", "8080", "--disable-banner"]
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /__admin/health, port: 8080}
+            periodSeconds: 3
+          volumeMounts:
+            - {name: mappings, mountPath: /home/wiremock/mappings}
+      volumes:
+        - name: mappings
+          configMap: {name: wiremock-mappings}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: wiremock, namespace: rail-test}
+spec:
+  selector: {app: wiremock}
+  ports: [{port: 8080, targetPort: 8080}]
