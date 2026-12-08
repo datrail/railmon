@@ -238,6 +238,15 @@ fn letter_before(bytes: &[u8], index: usize) -> bool {
     index > 0 && bytes[index - 1].is_ascii_alphabetic()
 }
 
+/// Whether the digits at `index` are the fraction of a decimal number: a `.`
+/// stands right before them, and right before that a digit or nothing. A
+/// text is read in the pieces its markers cut it into, so nothing stands
+/// before a `.` that follows a marker. A number that was replaced there
+/// leaves its fraction a fraction, and the text reads the same again.
+fn fraction_at(bytes: &[u8], index: usize) -> bool {
+    index >= 1 && bytes[index - 1] == b'.' && (index == 1 || bytes[index - 2].is_ascii_digit())
+}
+
 /// The rules that find a value in free text, built once. A record's strings
 /// then go through `sanitize_text` one by one.
 pub struct TextRules {
@@ -606,7 +615,9 @@ fn card_start(digits: &[u8]) -> bool {
 /// A card number is 13 to 19 digits, bare or in groups with one space or one
 /// dash between them, that pass the check and begin as a card's do. A group
 /// is a whole run of digits, and the number touches no letter: the digits
-/// inside an identifier or a hash are not a number anyone wrote. Where more
+/// inside an identifier or a hash are not a number anyone wrote. Nor is the
+/// fraction of a decimal number, which `card_places` leaves out: a float is
+/// printed with 16 or 17 digits there. Where more
 /// groups follow than a card has digits, the number is the longest run of
 /// groups that is one: an expiry date or a security code is often written
 /// right after it.
@@ -657,7 +668,7 @@ fn card_places(text: &str) -> Vec<Place> {
             continue;
         }
         // A run of digits starts here.
-        let found = if letter_before(bytes, index) {
+        let found = if letter_before(bytes, index) || fraction_at(bytes, index) {
             None
         } else {
             card_here(&bytes[index..])
@@ -1495,16 +1506,21 @@ fn body_mut<'a>(pair: &'a mut Value, message: &str) -> Option<&'a mut Value> {
 }
 
 /// Whether a pair is a conversation with a model. It is one where any of
-/// three things is true (`model_api`): its request has a model request's
+/// four things is true (`model_api`): its request has a model request's
 /// shape; its request went to a model provider's host; its request went to a
-/// model API's path and its reply has a model's shape.
+/// model API's path and carries a conversation; its request went to a model
+/// API's path and its reply has a model's shape.
 ///
-/// The last two are `model_api::model_provider`, the test served values
-/// leave model traffic out by. The first is here because the last waits for
-/// a reply. An agent behind a gateway, or with a model host of its own,
-/// talks to a host that is not listed, and its request can end with an error
-/// for a reply or with none: by the other two alone it would leave as
-/// captured, with the whole history in it.
+/// The second and the last are `model_api::model_provider`, the test served
+/// values leave model traffic out by. The first and the third are here
+/// because the last waits for a reply. An agent behind a gateway, or with a
+/// model host of its own, talks to a host that is not listed, and its
+/// request can end with an error for a reply or with none: by
+/// `model_provider` alone it would leave as captured, with the whole
+/// history in it. The third is for a request the first does not name, one
+/// with no `model` member: Gemini's and an Azure OpenAI deployment's name
+/// the model in the path, and a request the capture cut short can have lost
+/// the member.
 ///
 /// A pair with no request is one where its reply has a model's shape. The
 /// pipeline drops a request it has no method or path for
@@ -1528,10 +1544,13 @@ fn model_conversation(pair: &Value) -> bool {
     if model_api::model_host(&host) {
         return true;
     }
-    // The reply is parsed only for a path that asks, or where there is no
-    // request: it can be a long event stream, and most records are not a
-    // model's.
-    model_api::model_path(&path) && model_reply()
+    if !model_api::model_path(&path) {
+        return false;
+    }
+    // The reply is parsed only for a path that asks and a request that does
+    // not say, or where there is no request: it can be a long event stream,
+    // and most records are not a model's.
+    model_api::conversation_body(request.get("body")) || model_reply()
 }
 
 fn text_member(name: &str) -> bool {
@@ -2208,7 +2227,7 @@ mod tests {
     }
 
     #[test]
-    fn each_of_the_three_tests_names_a_model_conversation() {
+    fn each_of_the_four_tests_names_a_model_conversation() {
         let step = step();
         let gemini = serde_json::json!({"contents": [{"parts": [{"text": planted()}]}]});
         let gemini_reply = serde_json::json!({
@@ -2217,6 +2236,13 @@ mod tests {
         let failed = serde_json::json!({"error": {"message": "upstream timed out"}});
         let cut = serde_json::json!({
             "raw": format!(r#"{{"model":"m-1","messages":[{{"role":"user","content":"{}"#, planted()),
+        });
+        // A conversation that names no model, whole and cut short.
+        let unnamed = serde_json::json!({
+            "messages": [{"role": "user", "content": planted()}],
+        });
+        let cut_unnamed = serde_json::json!({
+            "raw": format!(r#"{{"messages":[{{"role":"user","content":"{}"#, planted()),
         });
         let cases = [
             // A provider's host, whatever the request and the reply are.
@@ -2238,6 +2264,37 @@ mod tests {
                     gemini.clone(),
                     Some(gemini_reply),
                 ),
+            ),
+            // A model API's path on another host, from a request that
+            // carries a conversation and names no model: Gemini on Vertex
+            // AI with an error for a reply, a deployment's chat completions
+            // with none, and a request the capture cut before its `model`.
+            (
+                "path and conversation, error reply",
+                pair(
+                    "us-central1-aiplatform.googleapis.com",
+                    "/v1/projects/p/locations/us-central1/publishers/google/models/g:generateContent",
+                    gemini.clone(),
+                    Some(failed.clone()),
+                ),
+            ),
+            (
+                "path and conversation, no reply",
+                pair(
+                    "gateway.internal",
+                    "/openai/deployments/d/chat/completions",
+                    unnamed,
+                    None,
+                ),
+            ),
+            (
+                "path and cut conversation, error reply",
+                cut_short(pair(
+                    "gateway.internal",
+                    "/v1/chat/completions",
+                    cut_unnamed,
+                    Some(failed.clone()),
+                )),
             ),
             // A model request to a host and a path that are not listed: with
             // a model's reply, with an error for a reply, and with none.
@@ -2393,6 +2450,9 @@ mod tests {
         let stream = serde_json::json!({
             "raw": format!("data: {{\"delta\": \"{}\"}}\n\n", planted()),
         });
+        let unnamed = serde_json::json!({
+            "messages": [{"role": "user", "content": planted()}],
+        });
         let rows = [
             // Mail is served from a path that ends as a model API's does.
             pair(
@@ -2431,6 +2491,30 @@ mod tests {
                 serde_json::json!({"params": chat(&planted())}),
                 None,
             ),
+            // Mail sent to a path that ends as a model API's does: its body
+            // carries no conversation.
+            pair(
+                "graph.microsoft.com",
+                "/v1.0/me/messages",
+                serde_json::json!({"subject": "s", "body": {"content": planted()}}),
+                None,
+            ),
+            // A conversation that names no model, to a path that is no
+            // model API's: with no reply, and with an error for one.
+            pair("crm.example", "/x", unnamed.clone(), None),
+            pair(
+                "us-central1-aiplatform.googleapis.com",
+                "/v1/projects/p/locations/us-central1/publishers/anthropic/models/c:rawPredict",
+                unnamed.clone(),
+                Some(serde_json::json!({"error": {"message": "quota exceeded"}})),
+            ),
+            // At a model API's path, the same members one level down.
+            pair(
+                "llm.local",
+                "/v1/chat/completions",
+                serde_json::json!({"params": unnamed.clone()}),
+                None,
+            ),
         ];
         for row in rows {
             for (shape, row) in row_shapes(&row) {
@@ -2453,7 +2537,7 @@ mod tests {
     }
 
     #[test]
-    fn a_model_conversation_is_what_served_values_skip_or_a_model_request() {
+    fn a_model_conversation_is_what_one_of_the_four_tests_names() {
         let step = step();
         let bodies = [
             serde_json::json!({}),
@@ -2462,6 +2546,10 @@ mod tests {
             serde_json::json!({"prompt": "hello"}),
             serde_json::json!({"raw": r#"{"model":"m-1","messages":[{"role":"us"#}),
             serde_json::json!({"raw": "a=1&b=2"}),
+            // A conversation that names no model: parsed, and cut short.
+            serde_json::json!({"messages": [{"role": "user", "content": "hello"}]}),
+            serde_json::json!({"contents": [{"parts": [{"text": "hello"}]}]}),
+            serde_json::json!({"raw": r#"{"messages":[{"role":"us"#}),
         ];
         let replies = [
             None,
@@ -2493,7 +2581,9 @@ mod tests {
                             crate::observed::normalize_host(&destination).unwrap_or_default();
                         let documents = model_api::body_documents(reply.as_ref());
                         let wanted = model_api::model_provider(&host, &path, &documents)
-                            || model_api::model_request(Some(body));
+                            || model_api::model_request(Some(body))
+                            || (model_api::model_path(&path)
+                                && model_api::conversation_body(Some(body)));
                         assert_eq!(step.changed(&row).is_some(), wanted, "{row}");
                         named += usize::from(wanted);
                         left += usize::from(!wanted);

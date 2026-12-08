@@ -108,13 +108,18 @@ streamed:
 [`python/rail_sanitize`](python/rail_sanitize/README.md#the-text-rules) says
 how each of the five has to be written to be found, and what is not.
 
-A record is a model conversation when one of three things holds: its request
+A record is a model conversation when one of four things holds: its request
 went to a model provider's host; it went to a model API's path and its reply
-has a model's shape; or the request has a model request's shape, a JSON
-object with a `model` member and a `messages` or an `input` member. The third
-needs no reply, so a request to a gateway, or to a model host of your own, is
-sanitized where its reply was an error or never came. Every other record
-leaves as captured, an API call and an MCP call among them.
+has a model's shape; the request has a model request's shape, a JSON object
+with a `model` member and a `messages` or an `input` member; or it went to a
+model API's path and carries a conversation, a JSON object with a
+`messages`, an `input` or a `contents` member. The last two need no reply,
+so a request to a gateway, or to a model host of your own, is sanitized
+where its reply was an error or never came. The fourth needs no `model`
+member either: a request to Gemini or to an Azure OpenAI deployment names
+its model in the path, and a request the capture cut can have lost the
+member. Every other record leaves as captured, an API call and an MCP call
+among them.
 
 A reply can be recorded with no request. The collector drops a request whose
 headers it could not decode, which happens on an HTTP/2 connection that was

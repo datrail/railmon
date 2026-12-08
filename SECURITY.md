@@ -77,11 +77,12 @@ vulnerability here means.
     token in a JSON payload. So does a model conversation the step does not
     recognise: one to a host that is not a listed provider's, whose request
     does not have a model request's shape, and whose path is not a model
-    API's or whose reply was an error or never arrived. And so does a reply
-    recorded with no request (the collector drops a request whose headers
-    it could not decode, on an HTTP/2 connection open before it attached)
-    unless that reply has a model's shape: an error from a model API is
-    then left as captured.
+    API's. At a model API's path it is one whose request has no `messages`,
+    `input` or `contents` member and whose reply was an error or never
+    arrived. And so does a reply recorded with no request (the collector
+    drops a request whose headers it could not decode, on an HTTP/2
+    connection open before it attached) unless that reply has a model's
+    shape: an error from a model API is then left as captured.
   - *A streamed reply, or a reply that did not parse.* All of it is left as
     captured. What a streamed reply said is read when it comes back in the
     history of the agent's next request, and not before.
@@ -102,8 +103,9 @@ vulnerability here means.
     quoted name. A phone number written as bare digits, in three groups with
     only spaces between them, or in a national form outside North America
     with no `+`. A social security number without its dashes. A card number
-    with other separators, or of a network whose numbers begin otherwise. An
-    identity number of another country.
+    with other separators, of a network whose numbers begin otherwise, or
+    right after a digit and a `.`, where it is read as the fraction of a
+    decimal number. An identity number of another country.
   - *Encoded data.* A string over 256 characters made only of the characters
     base64 uses, or a `data:` URL of one, is not read.
   - *A value with a JSON escape inside it, in a request the capture cut.* A

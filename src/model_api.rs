@@ -1,15 +1,17 @@
 //! What tells a model API's traffic from any other.
 //!
-//! Three tests: the request went to a model provider's host; it went to a
+//! Four tests: the request went to a model provider's host; it went to a
 //! model API's path and its reply has a model's shape; its body has a model
-//! request's shape.
+//! request's shape; it went to a model API's path and its body carries a
+//! conversation.
 //!
 //! Two readers ask. Served values (`served.rs`) leave a model's replies out,
 //! since what a model wrote is not a value an API served the agent: they ask
 //! `model_provider`, the first two tests. The sanitizer's record step
 //! (`sanitize.rs`) changes the text of a model conversation and of no other
-//! record: it asks all three, since the second waits for a reply and a
-//! request can leave without one. Each test is written once, here, so the two
+//! record: it asks all four, since the second waits for a reply and a
+//! request can leave without one, and the third asks for a `model` member a
+//! request can leave out. Each test is written once, here, so the two
 //! readers cannot come to mean two things by a model provider.
 
 use serde_json::Value;
@@ -156,6 +158,45 @@ pub(crate) fn model_request(body: Option<&Value>) -> bool {
     body.as_object().is_some_and(|members| {
         members.contains_key("model")
             && (members.contains_key("messages") || members.contains_key("input"))
+    })
+}
+
+/// The members a model API's request carries its conversation in, each
+/// with the name as a JSON text spells it: `messages` (Anthropic, chat
+/// completions), `input` (Responses) and `contents` (Gemini).
+const CONVERSATION_MEMBERS: [(&str, &str); 3] = [
+    ("messages", "\"messages\""),
+    ("input", "\"input\""),
+    ("contents", "\"contents\""),
+];
+
+/// Whether a request body carries a conversation as a model API's does: a
+/// JSON object with a `messages`, an `input` or a `contents` member.
+///
+/// It asks for no `model` member, so alone it says less than
+/// `model_request`: it is for a request that went to a model API's path
+/// (`model_path`), where the path says the rest. Such a request can name
+/// its model in the path and not in the body, as Gemini's does and an Azure
+/// OpenAI deployment's.
+///
+/// A body carried as text is one where the text begins with `{` and holds
+/// one of those names in its quotes. That is a request the capture cut
+/// short, and its `model` member can stand past the cut: the OpenAI and
+/// Anthropic SDKs write `messages` first.
+pub(crate) fn conversation_body(body: Option<&Value>) -> bool {
+    let Some(body) = body else {
+        return false;
+    };
+    if let Some(text) = body_text(body) {
+        return text.starts_with('{')
+            && CONVERSATION_MEMBERS
+                .iter()
+                .any(|(_, spelled)| text.contains(*spelled));
+    }
+    body.as_object().is_some_and(|members| {
+        CONVERSATION_MEMBERS
+            .iter()
+            .any(|(name, _)| members.contains_key(*name))
     })
 }
 
@@ -327,6 +368,68 @@ mod tests {
             r#"{"models":["m"],"messages_sent":3,"inputs":["#,
         ] {
             assert!(!model_request(Some(&json!({ "raw": text }))), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_body_carries_a_conversation_in_messages_an_input_or_contents() {
+        for body in [
+            json!({"messages": []}),
+            json!({"input": "hello"}),
+            json!({"contents": [{"role": "user", "parts": [{"text": "hello"}]}]}),
+            json!({"anthropic_version": "vertex-2023-10-16", "messages": [], "max_tokens": 8}),
+            // With a `model` too: a model request is one of these.
+            json!({"model": "m", "messages": []}),
+            // The members are asked for, not what they hold.
+            json!({"messages": null}),
+        ] {
+            assert!(conversation_body(Some(&body)), "{body}");
+        }
+        for body in [
+            json!({}),
+            json!({"model": "m"}),
+            json!({"prompt": "hello"}),
+            json!({"content": "hello"}),
+            json!({"message": "hello", "inputs": [], "Messages": []}),
+            // Mail, as Microsoft Graph takes one at `/me/messages`.
+            json!({"subject": "s", "body": {"content": "hello"}, "toRecipients": []}),
+            // One level down, or in a list.
+            json!({"params": {"messages": []}}),
+            json!([{"messages": []}]),
+            json!(null),
+        ] {
+            assert!(!conversation_body(Some(&body)), "{body}");
+        }
+        assert!(!conversation_body(None));
+    }
+
+    #[test]
+    fn a_cut_body_carries_a_conversation_by_a_name_left_in_its_text() {
+        for text in [
+            // `model` stood past the cut.
+            r#"{"messages":[{"role":"user","content":"a long hist"#,
+            r#"{"max_tokens":1024,"input":[{"role":"user","content":"a long hist"#,
+            r#"{ "contents" : [{"parts":[{"text":"a long hist"#,
+            r#"{"model":"m","messages":["#,
+        ] {
+            assert!(conversation_body(Some(&json!({ "raw": text }))), "{text}");
+            assert!(conversation_body(Some(&json!(text))), "{text}");
+        }
+        for text in [
+            "",
+            // No `{` in front: an event stream, a form, an array.
+            r#"data: {"messages":[]}"#,
+            r#"[{"messages":[]}]"#,
+            r#" {"messages":["#,
+            "messages=hello&input=hello",
+            // No name, or a name without its quotes, or inside a string,
+            // where its quotes are escaped.
+            r#"{"model":"m","prompt":"a long prom"#,
+            r#"{"note":"it reads its messages, its input and its contents"#,
+            r#"{"note":"the \"messages\" member","text":"a long te"#,
+            r#"{"messages_sent":3,"inputs":[],"content":"a lo"#,
+        ] {
+            assert!(!conversation_body(Some(&json!({ "raw": text }))), "{text}");
         }
     }
 

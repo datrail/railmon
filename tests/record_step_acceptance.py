@@ -54,6 +54,15 @@ LISTED = ("api.anthropic.com", "/v1/messages")
 # Neither a model provider's host nor a model API's path: a request to it is
 # a model conversation by its own shape alone.
 GATEWAY = ("gateway.internal", "/api/chat")
+# A model API's path on a host that is no provider's. A request to it that
+# names no model is a model conversation by its path and by what it carries:
+# Gemini on Vertex AI names its model in the path, and a request the capture
+# cut can have lost the member.
+VERTEX = ("us-central1-aiplatform.googleapis.com", "/v1/projects/p/locations/us-central1/publishers/google/models/gemini-test:generateContent")
+CHAT_PATH = ("gateway.internal", "/v1/chat/completions")
+# A float as Python prints one. Its fraction is sixteen digits that begin as
+# a card number does and pass its check.
+FLOAT = "0.4532015112830366"
 
 SETTINGS = {
     # The captured rows: nothing is sanitized.
@@ -94,9 +103,12 @@ def request_text(case: str, where: tuple[str, str], body: str) -> str:
     )
 
 
+REASONS = {200: "OK", 400: "Bad Request", 429: "Too Many Requests", 500: "Internal Server Error"}
+
+
 def reply_text(status: int, body: str) -> str:
     return (
-        f"HTTP/1.1 {status} {'OK' if status == 200 else 'Internal Server Error'}\r\n"
+        f"HTTP/1.1 {status} {REASONS[status]}\r\n"
         f"Content-Type: application/json\r\nContent-Length: {len(body.encode())}\r\n\r\n{body}"
     )
 
@@ -167,18 +179,27 @@ def chat() -> dict:
     return {"model": "local-test", "messages": [{"role": "user", "content": PLANTED}]}
 
 
-def long_request() -> str:
-    """A request past the 1 MiB the capture keeps of a message: the planted
-    values come first, so they are in the part that is kept."""
-    body = {
-        "model": "claude-test",
-        "messages": [
-            {"role": "user", "content": PLANTED},
-            {"role": "user", "content": f"the key is on the next line\n{KEY}"},
-            {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "send_email", "input": {"to": EMAIL}}]},
-            {"role": "user", "content": "lorem ipsum dolor sit amet " * 46_000},
-        ],
+def gemini() -> dict:
+    """A Gemini request: its conversation is under `contents`, and it names
+    no model."""
+    return {
+        "contents": [{"role": "user", "parts": [{"text": PLANTED}, {"text": f"the score was {FLOAT}"}]}],
+        "generationConfig": {"temperature": 0.2},
     }
+
+
+def long_request(model_last: bool = False) -> str:
+    """A request past the 1 MiB the capture keeps of a message: the planted
+    values come first, so they are in the part that is kept. With
+    `model_last` it names its model after its messages, as the OpenAI and
+    Anthropic SDKs write a request, so the name is past the cut."""
+    messages = [
+        {"role": "user", "content": PLANTED},
+        {"role": "user", "content": f"the key is on the next line\n{KEY}"},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "send_email", "input": {"to": EMAIL}}]},
+        {"role": "user", "content": "lorem ipsum dolor sit amet " * 46_000},
+    ]
+    body = {"messages": messages, "model": "claude-test"} if model_last else {"model": "claude-test", "messages": messages}
     text = json.dumps(body)
     require(len(text) > 1_150_000, "the long request is not past the capture's limit")
     return text
@@ -219,6 +240,10 @@ def exchanges() -> list[dict]:
         ("gateway-error-reply", GATEWAY, json.dumps(chat()), reply_text(500, json.dumps({"error": {"code": "upstream"}})), ("request", "response"), "parsed"),
         ("gateway-no-reply", GATEWAY, json.dumps(chat()), None, ("request",), "parsed"),
         ("gateway-cut-no-reply", GATEWAY, long, None, ("request",), "cut"),
+        # Known by a model API's path and by the conversation the request
+        # carries: neither names a model, and each got an error for a reply.
+        ("path-error-reply", VERTEX, json.dumps(gemini()), reply_text(429, json.dumps({"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}})), ("request", "response"), "parsed"),
+        ("path-cut-error-reply", CHAT_PATH, long_request(model_last=True), reply_text(400, json.dumps({"error": {"message": "context too long"}})), ("request", "response"), "cut"),
         # Its reply is read, as a model conversation's. Its request is not:
         # RailDash parses the text and reads its tools and its tool call.
         ("whole-as-text", LISTED, unparsed_request(), reply_text(200, json.dumps(model_reply())), ("response",), "text"),
@@ -411,6 +436,18 @@ def check(capture: Capture) -> None:
         pair_of(json.loads(captured["gateway-error-reply"]))["response"]["status_code"] == 500,
         f"{name}: the error reply is not one",
     )
+    # The two requests known by their path name no model in what was kept.
+    unnamed = pair_of(json.loads(captured["path-error-reply"]))["request"]["body"]
+    require("model" not in unnamed and "contents" in unnamed, f"{name}: the Gemini request is not one that names no model")
+    require(
+        '"model"' not in pair_of(json.loads(captured["path-cut-error-reply"]))["request"]["body"]["raw"],
+        f"{name}: the request cut before its model still names it",
+    )
+    for case, status in (("path-error-reply", 429), ("path-cut-error-reply", 400)):
+        require(
+            pair_of(json.loads(captured[case]))["response"]["status_code"] == status,
+            f"{name}: the {case} reply is not the error it was sent as",
+        )
 
     for setting in ("default", "keep"):
         for line in lines[setting]:
@@ -486,9 +523,20 @@ def check(capture: Capture) -> None:
 
     # None of the five is left in a request the capture cut, in a request
     # known only by its shape, or in the reply of one where it parsed.
-    for case in ("cut", "gateway-model-reply", "gateway-error-reply", "gateway-no-reply", "gateway-cut-no-reply"):
+    for case in (
+        "cut",
+        "gateway-model-reply",
+        "gateway-error-reply",
+        "gateway-no-reply",
+        "gateway-cut-no-reply",
+        "path-error-reply",
+        "path-cut-error-reply",
+    ):
         for value in FIVE:
             require(value not in line_of["default"][case], f"{name}: the {case} row holds a planted value")
+    # A decimal number's fraction is not a card number, in text that is read.
+    parts = pair_of(rows["default"]["path-error-reply"])["request"]["body"]["contents"][0]["parts"]
+    require(parts[0]["text"] == CLEAN and parts[1]["text"] == f"the score was {FLOAT}", f"{name}: a float's fraction was read as a card number")
 
     # A whole request carried as text is the captured one, its tool list and
     # its tool call's `to` with it, while its reply is read.

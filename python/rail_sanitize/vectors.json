@@ -671,6 +671,42 @@
       "sanitized": "\uff14\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11"
     },
     {
+      "name": "the fraction of a decimal number, with a digit before its full stop or at the start of a text",
+      "kinds": [
+        "card"
+      ],
+      "text": ".4532015112830366 \"score\": 0.4532015112830366, 12.4532015112830366 and v1.4532015112830366",
+      "sanitized": ".4532015112830366 \"score\": 0.4532015112830366, 12.4532015112830366 and v1.4532015112830366"
+    },
+    {
+      "name": "a card number right after a full stop that no digit stands before",
+      "kinds": [
+        "card"
+      ],
+      "text": "No.4532015112830366, [1].4532015112830366 and as below.4532 0151 1283 0366",
+      "sanitized": "No.[redacted:person], [1].[redacted:person] and as below.[redacted:person]"
+    },
+    {
+      "name": "a card number whose own digits a full stop follows",
+      "kinds": [
+        "card"
+      ],
+      "text": "4532015112830366.50 and 4532015112830366.",
+      "sanitized": "[redacted:person].50 and [redacted:person]."
+    },
+    {
+      "name": "a fraction after a number that was replaced stays a fraction",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "415-555-0132.4532015112830366 and [redacted:person].4532015112830366",
+      "sanitized": "[redacted:person].4532015112830366 and [redacted:person].4532015112830366"
+    },
+    {
       "name": "every kind in one text",
       "kinds": [
         "key",

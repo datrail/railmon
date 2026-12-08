@@ -54,11 +54,16 @@ A rule finds a value by how it is written, and writes a marker over it.
 | `email` | `name@host.tld`: letters, digits and `._%+-` before the `@`, dotted labels after it, and a last label of two letters or more | `[redacted:person]` |
 | `phone` | a North American number in three groups, `415-555-0132` or `(415) 555 0132`: a space, a dash or a dot between the groups, with a dash or a dot in at least one of the two places unless the first group is in brackets; `+1` or `1` in front or not; the first two groups each beginning with 2 to 9. Or `+` and 8 to 15 digits, bare or in groups | `[redacted:person]` |
 | `ssn` | `nnn-nn-nnnn`, with the dashes, outside the ranges that are never issued: a first group of `000`, `666` or `900` to `999`, a second of `00`, a third of `0000` | `[redacted:person]` |
-| `card` | 13 to 19 digits that pass the Luhn check and begin with `3`, `4`, `5`, `6`, or `2221` to `2720`; bare, or in groups joined by a space or a dash where every group but the last has four digits or more; touching no letter | `[redacted:person]` |
+| `card` | 13 to 19 digits that pass the Luhn check and begin with `3`, `4`, `5`, `6`, or `2221` to `2720`; bare, or in groups joined by a space or a dash where every group but the last has four digits or more; touching no letter, and not the fraction of a decimal number | `[redacted:person]` |
 
 - A number is found only where it is not part of a longer run of digits. A
   card number also touches no letter, so the digits inside an identifier or
   a hash are left.
+- A card number is not read as the fraction of a decimal number: right after
+  a `.` that a digit stands before, or that begins the string or follows a
+  marker. A float is printed with 16 or 17 digits after its point, and of
+  those that begin as a card's do, one in ten passes the check. After
+  `No.` it is read.
 - Where a card number or a `+` number is followed by more groups of digits,
   it is read as far as it can be one: an expiry date after a card number is
   left, and so is whatever follows fifteen digits after a `+`.
@@ -76,7 +81,7 @@ postal address; a credential in no vendor's shape; an address with a quoted
 name; a phone number written as bare digits, in three groups with only spaces
 between them, or in a national form outside North America with no `+`; a
 social security number without its dashes; a card number with other
-separators.
+separators, or right after a digit and a `.`.
 
 `key-shapes.json` holds the key shapes as text. They are
 `asp_redaction.SECRET_TOKEN_RES` (`python/asp_spelling`), and RailMon's tests

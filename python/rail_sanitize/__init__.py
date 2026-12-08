@@ -170,6 +170,15 @@ def _letter(text: str, index: int) -> bool:
     return 0 <= index < len(text) and ("A" <= text[index] <= "Z" or "a" <= text[index] <= "z")
 
 
+def _fraction(text: str, index: int) -> bool:
+    """Whether the digits at `index` are the fraction of a decimal number: a
+    `.` stands right before them, and right before that a digit or nothing. A
+    text is read in the pieces its markers cut it into, so nothing stands
+    before a `.` that follows a marker. A number that was replaced there
+    leaves its fraction a fraction, and the text reads the same again."""
+    return index >= 1 and text[index - 1] == "." and (index == 1 or _digit(text, index - 2))
+
+
 def _key_shapes() -> tuple[str, ...]:
     """The shapes a vendor's key is written in, from `key-shapes.json` beside
     this module. The capture builds the same file in, so the two hold one
@@ -385,10 +394,11 @@ def _card_here(text: str, at: int, limit: int) -> int | None:
     A card number is 13 to 19 digits, bare or in groups with one space or one
     dash between them, that pass the check and begin as a card's do. A group
     is a whole run of digits, and the number touches no letter: the digits
-    inside an identifier or a hash are not a number anyone wrote. Where more
-    groups follow than a card has digits, the number is the longest run of
-    groups that is one: an expiry date or a security code is often written
-    right after it."""
+    inside an identifier or a hash are not a number anyone wrote. Nor is the
+    fraction of a decimal number, which `_card_places` leaves out: a float is
+    printed with 16 or 17 digits there. Where more groups follow than a card
+    has digits, the number is the longest run of groups that is one: an
+    expiry date or a security code is often written right after it."""
     least, most = _CARD_DIGITS
     # Every run of groups from this one that a card could be, shortest first,
     # as (where it ends, how many of `digits` it has).
@@ -423,7 +433,7 @@ def _card_places(text: str) -> list[Place]:
     position = 0
     for run in _DIGIT_RUN.finditer(text):
         start = run.start()
-        if start < position or _letter(text, start - 1):
+        if start < position or _letter(text, start - 1) or _fraction(text, start):
             continue
         end = _card_here(text, start, len(text))
         if end is not None:
