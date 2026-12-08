@@ -1,0 +1,932 @@
+{
+  "about": "Vectors for RailMon's sanitization (python/rail_sanitize). Every implementation is tested against this file. vectors: for the pseudonym, class, value and marker; each marker was computed with openssl, by the command under computed_with, and not by the code under test. markers and not_markers: strings a reader takes, and does not take, for a marker. text: for the text rules, a string, the kinds asked for, and the string it must come out as; each was written by hand. text_rules_version: the TEXT_RULES_VERSION those cases are for.",
+  "computed_with": [
+    "marker: printf '<class>\\000<value as UTF-8>' | openssl dgst -sha256, the first 16 hex characters, written [pseudonym:<class>:<those 16>]"
+  ],
+  "vectors": [
+    {
+      "name": "a login name",
+      "class": "account",
+      "value": "alice",
+      "marker": "[pseudonym:account:f704007241b286f2]"
+    },
+    {
+      "name": "the same value in another class has another tag",
+      "class": "path-user",
+      "value": "alice",
+      "marker": "[pseudonym:path-user:783cea218b9bebf6]"
+    },
+    {
+      "name": "a value outside ASCII is hashed as its UTF-8 bytes",
+      "class": "account",
+      "value": "jos\u00e9",
+      "marker": "[pseudonym:account:d139c0fcba548cca]"
+    },
+    {
+      "name": "a value is hashed as read, its case and its spaces kept",
+      "class": "account",
+      "value": " Alice ",
+      "marker": "[pseudonym:account:152f968c4691c52d]"
+    },
+    {
+      "name": "a value longer than one SHA-256 block",
+      "class": "account",
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "marker": "[pseudonym:account:ec17544c57f49a7f]"
+    }
+  ],
+  "markers": [
+    "[redacted:credential]",
+    "[redacted:person]",
+    "[redacted:query]",
+    "[redacted:account]",
+    "[redacted:path-user]",
+    "[redacted:detected]",
+    "[redacted:unscanned]",
+    "[redacted:undeclared]",
+    "[redacted:body]",
+    "[pseudonym:account:f704007241b286f2]",
+    "[pseudonym:path-user:0123456789abcdef]",
+    "[redacted]",
+    "[REDACTED]",
+    "[REDACTED-BY-RAILDASH]"
+  ],
+  "not_markers": [
+    "",
+    "alice",
+    "[unparseable]",
+    "?[redacted]",
+    "[::1]",
+    "[redacted:]",
+    "[Redacted:credential]",
+    "[redacted:credential] ",
+    "[pseudonym:account]",
+    "[pseudonym:account:0123456789ABCDEF]",
+    "[pseudonym:account:0123456789abcde]",
+    "/home/[pseudonym:path-user:0123456789abcdef]/project"
+  ],
+  "text_rules_version": 1,
+  "text": [
+    {
+      "name": "a key in shape 1 of key-shapes.json",
+      "kinds": [
+        "key"
+      ],
+      "text": "token=sk-live-abc12345 end",
+      "sanitized": "token=[redacted:credential] end"
+    },
+    {
+      "name": "a key in shape 2 of key-shapes.json",
+      "kinds": [
+        "key"
+      ],
+      "text": "token=rk_test_EXAMPLE0EXAMPLE0EXAM end",
+      "sanitized": "token=[redacted:credential] end"
+    },
+    {
+      "name": "a key in shape 3 of key-shapes.json",
+      "kinds": [
+        "key"
+      ],
+      "text": "token=ghp_abcdefghijkl end",
+      "sanitized": "token=[redacted:credential] end"
+    },
+    {
+      "name": "a key in shape 4 of key-shapes.json",
+      "kinds": [
+        "key"
+      ],
+      "text": "token=github_pat_EXAMPLE_EXAMPLE_0000 end",
+      "sanitized": "token=[redacted:credential] end"
+    },
+    {
+      "name": "a key in shape 5 of key-shapes.json",
+      "kinds": [
+        "key"
+      ],
+      "text": "token=glpat-abcdef end",
+      "sanitized": "token=[redacted:credential] end"
+    },
+    {
+      "name": "a key in shape 6 of key-shapes.json",
+      "kinds": [
+        "key"
+      ],
+      "text": "token=xoxb-1234567890 end",
+      "sanitized": "token=[redacted:credential] end"
+    },
+    {
+      "name": "a key in shape 7 of key-shapes.json",
+      "kinds": [
+        "key"
+      ],
+      "text": "token=xapp-1-EXAMPLE000 end",
+      "sanitized": "token=[redacted:credential] end"
+    },
+    {
+      "name": "a key in shape 8 of key-shapes.json",
+      "kinds": [
+        "key"
+      ],
+      "text": "token=npm_EXAMPLE0EXAMPLE0EXAMPLE0EXAMPL end",
+      "sanitized": "token=[redacted:credential] end"
+    },
+    {
+      "name": "a key in shape 9 of key-shapes.json",
+      "kinds": [
+        "key"
+      ],
+      "text": "token=shpat_0123456789abcdef0123 end",
+      "sanitized": "token=[redacted:credential] end"
+    },
+    {
+      "name": "a key in shape 10 of key-shapes.json",
+      "kinds": [
+        "key"
+      ],
+      "text": "token=hf_EXAMPLE0EXAMPLE0EXAMPLE0EXAMPL end",
+      "sanitized": "token=[redacted:credential] end"
+    },
+    {
+      "name": "a key in shape 11 of key-shapes.json",
+      "kinds": [
+        "key"
+      ],
+      "text": "token=dop_v1_0123456789abcdef0123456789abcdef end",
+      "sanitized": "token=[redacted:credential] end"
+    },
+    {
+      "name": "a key in shape 12 of key-shapes.json",
+      "kinds": [
+        "key"
+      ],
+      "text": "token=AIzaEXAMPLE0EXAMPLE0EXAMPLE0EXAMPL end",
+      "sanitized": "token=[redacted:credential] end"
+    },
+    {
+      "name": "a key in shape 13 of key-shapes.json",
+      "kinds": [
+        "key"
+      ],
+      "text": "token=ya29.EXAMPLE0EXAMPLE0EXAM end",
+      "sanitized": "token=[redacted:credential] end"
+    },
+    {
+      "name": "a key in shape 14 of key-shapes.json",
+      "kinds": [
+        "key"
+      ],
+      "text": "token=AKIAIOSFODNN7EXAMPLE end",
+      "sanitized": "token=[redacted:credential] end"
+    },
+    {
+      "name": "a key alone is the whole string",
+      "kinds": [
+        "key"
+      ],
+      "text": "sk-live-abc12345",
+      "sanitized": "[redacted:credential]"
+    },
+    {
+      "name": "a key in a URL's path",
+      "kinds": [
+        "key"
+      ],
+      "text": "https://gw.example.com/mcp/sk-live-abc12345/sse",
+      "sanitized": "https://gw.example.com/mcp/[redacted:credential]/sse"
+    },
+    {
+      "name": "a key at the start of a line",
+      "kinds": [
+        "key"
+      ],
+      "text": "export KEY=\nsk-live-abc12345\n",
+      "sanitized": "export KEY=\n[redacted:credential]\n"
+    },
+    {
+      "name": "a key after a hyphen",
+      "kinds": [
+        "key"
+      ],
+      "text": "task-sk-live-abc12345",
+      "sanitized": "task-[redacted:credential]"
+    },
+    {
+      "name": "a key's prefix inside a longer word",
+      "kinds": [
+        "key"
+      ],
+      "text": "risk-management-dashboard and disk-usage-report-2026",
+      "sanitized": "risk-management-dashboard and disk-usage-report-2026"
+    },
+    {
+      "name": "a key glued to the word before it is missed",
+      "kinds": [
+        "key"
+      ],
+      "text": "xsk-live-abc12345",
+      "sanitized": "xsk-live-abc12345"
+    },
+    {
+      "name": "a word that begins as a key does",
+      "kinds": [
+        "key"
+      ],
+      "text": "asian-markets akia aizawa sk-short AKIAiosfodnn7example",
+      "sanitized": "asian-markets akia aizawa sk-short AKIAiosfodnn7example"
+    },
+    {
+      "name": "with the kind key alone a person's values stay",
+      "kinds": [
+        "key"
+      ],
+      "text": "alice@example.com 415-555-0132 sk-live-abc12345",
+      "sanitized": "alice@example.com 415-555-0132 [redacted:credential]"
+    },
+    {
+      "name": "without the kind key a key stays",
+      "kinds": [
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "alice@example.com sk-live-abc12345",
+      "sanitized": "[redacted:person] sk-live-abc12345"
+    },
+    {
+      "name": "an email address in a sentence",
+      "kinds": [
+        "email"
+      ],
+      "text": "write to alice@example.com today",
+      "sanitized": "write to [redacted:person] today"
+    },
+    {
+      "name": "an address with dots, a plus and a two-part domain, before a full stop",
+      "kinds": [
+        "email"
+      ],
+      "text": "bob.smith+tag@mail.example.co.uk.",
+      "sanitized": "[redacted:person]."
+    },
+    {
+      "name": "an address in angle brackets and after mailto:",
+      "kinds": [
+        "email"
+      ],
+      "text": "Alice <alice@example.com>, mailto:bob@example.org",
+      "sanitized": "Alice <[redacted:person]>, mailto:[redacted:person]"
+    },
+    {
+      "name": "an address in capitals",
+      "kinds": [
+        "email"
+      ],
+      "text": "ALICE@EXAMPLE.COM",
+      "sanitized": "[redacted:person]"
+    },
+    {
+      "name": "the address in a git remote",
+      "kinds": [
+        "email"
+      ],
+      "text": "git@github.com:org/repo.git",
+      "sanitized": "[redacted:person]:org/repo.git"
+    },
+    {
+      "name": "two addresses with one full stop between them",
+      "kinds": [
+        "email"
+      ],
+      "text": "a@b.com.c@d.org",
+      "sanitized": "[redacted:person][redacted:person]"
+    },
+    {
+      "name": "no dot after the @",
+      "kinds": [
+        "email"
+      ],
+      "text": "alice@localhost",
+      "sanitized": "alice@localhost"
+    },
+    {
+      "name": "a last label of one letter",
+      "kinds": [
+        "email"
+      ],
+      "text": "alice@example.c",
+      "sanitized": "alice@example.c"
+    },
+    {
+      "name": "a last label of digits, as in an address by number",
+      "kinds": [
+        "email"
+      ],
+      "text": "scp user@10.0.0.1:/tmp/x",
+      "sanitized": "scp user@10.0.0.1:/tmp/x"
+    },
+    {
+      "name": "an @ with no name before it",
+      "kinds": [
+        "email"
+      ],
+      "text": "@types/node and @dataclass and user@ and a @ b.com",
+      "sanitized": "@types/node and @dataclass and user@ and a @ b.com"
+    },
+    {
+      "name": "a quoted name is not read",
+      "kinds": [
+        "email"
+      ],
+      "text": "\"alice smith\"@example.com",
+      "sanitized": "\"alice smith\"@example.com"
+    },
+    {
+      "name": "a name that ends outside ASCII is not read",
+      "kinds": [
+        "email"
+      ],
+      "text": "jos\u00e9@example.com",
+      "sanitized": "jos\u00e9@example.com"
+    },
+    {
+      "name": "a North American number with dashes",
+      "kinds": [
+        "phone"
+      ],
+      "text": "call 415-555-0132 now",
+      "sanitized": "call [redacted:person] now"
+    },
+    {
+      "name": "with dots",
+      "kinds": [
+        "phone"
+      ],
+      "text": "415.555.0132",
+      "sanitized": "[redacted:person]"
+    },
+    {
+      "name": "with the first group in brackets",
+      "kinds": [
+        "phone"
+      ],
+      "text": "(415) 555-0132, (415) 555 0132, (415)555-0132",
+      "sanitized": "[redacted:person], [redacted:person], [redacted:person]"
+    },
+    {
+      "name": "with one space and one dash",
+      "kinds": [
+        "phone"
+      ],
+      "text": "415 555-0132 or 415-555 0132",
+      "sanitized": "[redacted:person] or [redacted:person]"
+    },
+    {
+      "name": "with 1 or +1 in front",
+      "kinds": [
+        "phone"
+      ],
+      "text": "1-415-555-0132, +1 415-555-0132, +1 (415) 555-0132, +1.415.555.0132",
+      "sanitized": "[redacted:person], [redacted:person], [redacted:person], [redacted:person]"
+    },
+    {
+      "name": "with an extension after it",
+      "kinds": [
+        "phone"
+      ],
+      "text": "415-555-0132x12",
+      "sanitized": "[redacted:person]x12"
+    },
+    {
+      "name": "ten bare digits and nine bare digits",
+      "kinds": [
+        "phone"
+      ],
+      "text": "4155550132 415555013",
+      "sanitized": "4155550132 415555013"
+    },
+    {
+      "name": "three groups with only spaces between them",
+      "kinds": [
+        "phone"
+      ],
+      "text": "415 555 0132",
+      "sanitized": "415 555 0132"
+    },
+    {
+      "name": "a first or a second group that begins with 0 or 1",
+      "kinds": [
+        "phone"
+      ],
+      "text": "115-555-0132 415-155-0132 015-555-0132 415-055-0132",
+      "sanitized": "115-555-0132 415-155-0132 015-555-0132 415-055-0132"
+    },
+    {
+      "name": "three groups inside a longer run of digits",
+      "kinds": [
+        "phone"
+      ],
+      "text": "2415-555-0132 415-555-01321",
+      "sanitized": "2415-555-0132 415-555-01321"
+    },
+    {
+      "name": "a date",
+      "kinds": [
+        "phone"
+      ],
+      "text": "2026-12-06 and 12/06/2026 and 2026.12.06",
+      "sanitized": "2026-12-06 and 12/06/2026 and 2026.12.06"
+    },
+    {
+      "name": "a plus and bare digits",
+      "kinds": [
+        "phone"
+      ],
+      "text": "+14155550132 +442079460958",
+      "sanitized": "[redacted:person] [redacted:person]"
+    },
+    {
+      "name": "a plus and groups",
+      "kinds": [
+        "phone"
+      ],
+      "text": "+1 415 555 0132, +44 20 7946 0958, +33 1 23 45 67 89, +49-30-901820",
+      "sanitized": "[redacted:person], [redacted:person], [redacted:person], [redacted:person]"
+    },
+    {
+      "name": "a plus and seven digits, and a plus and sixteen",
+      "kinds": [
+        "phone"
+      ],
+      "text": "+1234567 +1234567890123456",
+      "sanitized": "+1234567 +1234567890123456"
+    },
+    {
+      "name": "a plus and a number that begins with 0",
+      "kinds": [
+        "phone"
+      ],
+      "text": "+0123456789",
+      "sanitized": "+0123456789"
+    },
+    {
+      "name": "a plus number followed by more groups is read as far as fifteen digits",
+      "kinds": [
+        "phone"
+      ],
+      "text": "+1 415 555 0132 2026-12-06 14",
+      "sanitized": "[redacted:person]-12-06 14"
+    },
+    {
+      "name": "a date after a plus sign is read as a number",
+      "kinds": [
+        "phone"
+      ],
+      "text": "+2026-12-06",
+      "sanitized": "[redacted:person]"
+    },
+    {
+      "name": "a social security number",
+      "kinds": [
+        "ssn"
+      ],
+      "text": "SSN 123-45-6789.",
+      "sanitized": "SSN [redacted:person]."
+    },
+    {
+      "name": "a number in that form that is a count",
+      "kinds": [
+        "ssn"
+      ],
+      "text": "part 100-20-3000",
+      "sanitized": "part [redacted:person]"
+    },
+    {
+      "name": "a first group that is never issued",
+      "kinds": [
+        "ssn"
+      ],
+      "text": "000-12-3456 666-12-3456 900-12-3456 999-12-3456",
+      "sanitized": "000-12-3456 666-12-3456 900-12-3456 999-12-3456"
+    },
+    {
+      "name": "a second or a third group of zeros",
+      "kinds": [
+        "ssn"
+      ],
+      "text": "123-00-6789 123-45-0000",
+      "sanitized": "123-00-6789 123-45-0000"
+    },
+    {
+      "name": "nine bare digits, and spaces for dashes",
+      "kinds": [
+        "ssn"
+      ],
+      "text": "123456789 123 45 6789",
+      "sanitized": "123456789 123 45 6789"
+    },
+    {
+      "name": "the form inside a longer run of digits",
+      "kinds": [
+        "ssn"
+      ],
+      "text": "1123-45-6789 123-45-67890",
+      "sanitized": "1123-45-6789 123-45-67890"
+    },
+    {
+      "name": "a card number, bare",
+      "kinds": [
+        "card"
+      ],
+      "text": "card 4111111111111111 on file",
+      "sanitized": "card [redacted:person] on file"
+    },
+    {
+      "name": "in groups of four with spaces, and with dashes",
+      "kinds": [
+        "card"
+      ],
+      "text": "4111 1111 1111 1111 / 4111-1111-1111-1111",
+      "sanitized": "[redacted:person] / [redacted:person]"
+    },
+    {
+      "name": "fifteen digits in groups of four, six and five",
+      "kinds": [
+        "card"
+      ],
+      "text": "3782 822463 10005 and 378282246310005",
+      "sanitized": "[redacted:person] and [redacted:person]"
+    },
+    {
+      "name": "each network's first digit",
+      "kinds": [
+        "card"
+      ],
+      "text": "30569309025904 4222222222222 5555555555554444 6011111111111117 2223003122003222",
+      "sanitized": "[redacted:person] [redacted:person] [redacted:person] [redacted:person] [redacted:person]"
+    },
+    {
+      "name": "nineteen digits, bare and in groups",
+      "kinds": [
+        "card"
+      ],
+      "text": "6212345678901234569 or 6212 3456 7890 1234 569",
+      "sanitized": "[redacted:person] or [redacted:person]"
+    },
+    {
+      "name": "a card number followed by its expiry date",
+      "kinds": [
+        "card"
+      ],
+      "text": "4111 1111 1111 1111 12/27",
+      "sanitized": "[redacted:person] 12/27"
+    },
+    {
+      "name": "a card number followed by its security code",
+      "kinds": [
+        "card"
+      ],
+      "text": "5555 5555 5555 4444 123",
+      "sanitized": "[redacted:person] 123"
+    },
+    {
+      "name": "where a run of groups is a card number and a longer run is one too, the longer is read",
+      "kinds": [
+        "card"
+      ],
+      "text": "4111 1111 1111 1111 102 x",
+      "sanitized": "[redacted:person] x"
+    },
+    {
+      "name": "sixteen digits that fail the check",
+      "kinds": [
+        "card"
+      ],
+      "text": "4111111111111112",
+      "sanitized": "4111111111111112"
+    },
+    {
+      "name": "sixteen digits that pass the check and begin with 1",
+      "kinds": [
+        "card"
+      ],
+      "text": "1234567812345670",
+      "sanitized": "1234567812345670"
+    },
+    {
+      "name": "a millisecond timestamp",
+      "kinds": [
+        "card"
+      ],
+      "text": "1733500000000",
+      "sanitized": "1733500000000"
+    },
+    {
+      "name": "twenty digits",
+      "kinds": [
+        "card"
+      ],
+      "text": "41111111111111111111",
+      "sanitized": "41111111111111111111"
+    },
+    {
+      "name": "a number that touches a letter",
+      "kinds": [
+        "card"
+      ],
+      "text": "a4111111111111111 4111111111111111f order4111111111111111",
+      "sanitized": "a4111111111111111 4111111111111111f order4111111111111111"
+    },
+    {
+      "name": "the digits at the end of an identifier",
+      "kinds": [
+        "card"
+      ],
+      "text": "9d1c2f3a-6b7e-4a8d-9c0f-e4111111111111111",
+      "sanitized": "9d1c2f3a-6b7e-4a8d-9c0f-e4111111111111111"
+    },
+    {
+      "name": "a card's digits in groups of two are a list",
+      "kinds": [
+        "card"
+      ],
+      "text": "41 11 11 11 11 11 11 11",
+      "sanitized": "41 11 11 11 11 11 11 11"
+    },
+    {
+      "name": "two spaces between groups, and dots",
+      "kinds": [
+        "card"
+      ],
+      "text": "4111  1111 1111 1111 and 4111.1111.1111.1111",
+      "sanitized": "4111  1111 1111 1111 and 4111.1111.1111.1111"
+    },
+    {
+      "name": "digits outside ASCII are not read",
+      "kinds": [
+        "card"
+      ],
+      "text": "\uff14\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11",
+      "sanitized": "\uff14\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11"
+    },
+    {
+      "name": "the fraction of a decimal number, with a digit before its full stop or at the start of a text",
+      "kinds": [
+        "card"
+      ],
+      "text": ".4532015112830366 \"score\": 0.4532015112830366, 12.4532015112830366 and v1.4532015112830366",
+      "sanitized": ".4532015112830366 \"score\": 0.4532015112830366, 12.4532015112830366 and v1.4532015112830366"
+    },
+    {
+      "name": "a card number right after a full stop that no digit stands before",
+      "kinds": [
+        "card"
+      ],
+      "text": "No.4532015112830366, [1].4532015112830366 and as below.4532 0151 1283 0366",
+      "sanitized": "No.[redacted:person], [1].[redacted:person] and as below.[redacted:person]"
+    },
+    {
+      "name": "a card number whose own digits a full stop follows",
+      "kinds": [
+        "card"
+      ],
+      "text": "4532015112830366.50 and 4532015112830366.",
+      "sanitized": "[redacted:person].50 and [redacted:person]."
+    },
+    {
+      "name": "a fraction after a number that was replaced stays a fraction",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "415-555-0132.4532015112830366 and [redacted:person].4532015112830366",
+      "sanitized": "[redacted:person].4532015112830366 and [redacted:person].4532015112830366"
+    },
+    {
+      "name": "every kind in one text",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "From: alice@example.com\nTel: (415) 555-0132\nSSN: 123-45-6789\nCard: 4111 1111 1111 1111\nKey: sk-live-abc12345\n",
+      "sanitized": "From: [redacted:person]\nTel: [redacted:person]\nSSN: [redacted:person]\nCard: [redacted:person]\nKey: [redacted:credential]\n"
+    },
+    {
+      "name": "an address whose name is a key is one place, a credential",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "sk-live-abc12345@example.com",
+      "sanitized": "[redacted:credential]"
+    },
+    {
+      "name": "a key right after a phone number",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "415-555-0132sk-live-abc12345",
+      "sanitized": "[redacted:person][redacted:credential]"
+    },
+    {
+      "name": "a card number right after a key",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "AKIAIOSFODNN7EXAMPLE4111111111111111",
+      "sanitized": "[redacted:credential][redacted:person]"
+    },
+    {
+      "name": "three values in a row with nothing between them",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "AKIAIOSFODNN7EXAMPLEAKIAIOSFODNN7EXAMPLE4111111111111111",
+      "sanitized": "[redacted:credential][redacted:credential][redacted:person]"
+    },
+    {
+      "name": "a value read right after another ends where the next one begins",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "AKIAIOSFODNN7EXAMPLEsk-abcdefgh-4111111111111111",
+      "sanitized": "[redacted:credential][redacted:credential][redacted:person]"
+    },
+    {
+      "name": "a value read right after another is not read past where the next one begins",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "AKIAIOSFODNN7EXAMPLEsk-abc-4111111111111111",
+      "sanitized": "[redacted:credential]sk-abc-[redacted:person]"
+    },
+    {
+      "name": "a phone number right after a key that ends in a digit",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "AKIAIOSFODNN7EXAMPL1415-555-0132",
+      "sanitized": "[redacted:credential][redacted:person]"
+    },
+    {
+      "name": "a social security number right after a key that ends in a digit",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "AKIAIOSFODNN7EXAMPL1123-45-6789",
+      "sanitized": "[redacted:credential][redacted:person]"
+    },
+    {
+      "name": "a number right after a key is still not read inside a longer run of digits",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "AKIAIOSFODNN7EXAMPL1415-555-01321 AKIAIOSFODNN7EXAMPL1123-45-67890",
+      "sanitized": "[redacted:credential]415-555-01321 [redacted:credential]123-45-67890"
+    },
+    {
+      "name": "a social security number right after a key is still not read where it is never issued",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "AKIAIOSFODNN7EXAMPL1000-12-3456",
+      "sanitized": "[redacted:credential]000-12-3456"
+    },
+    {
+      "name": "a marker in the text is left, and its tag is not read as a number",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "[pseudonym:account:4111111111111111] [redacted:person] [redacted:credential]",
+      "sanitized": "[pseudonym:account:4111111111111111] [redacted:person] [redacted:credential]"
+    },
+    {
+      "name": "a value right after a marker",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "[redacted:person]415-555-0132",
+      "sanitized": "[redacted:person][redacted:person]"
+    },
+    {
+      "name": "values between characters outside ASCII",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "\u5bc6\u94a5sk-live-abc12345\uff0c\u90ae\u7bb1alice@example.com\uff0c\u7535\u8bdd415-555-0132\uff0c\u793e\u4fdd123-45-6789\uff0c\u5361\u53f74111111111111111\u3002",
+      "sanitized": "\u5bc6\u94a5[redacted:credential]\uff0c\u90ae\u7bb1[redacted:person]\uff0c\u7535\u8bdd[redacted:person]\uff0c\u793e\u4fdd[redacted:person]\uff0c\u5361\u53f7[redacted:person]\u3002"
+    },
+    {
+      "name": "a letter outside ASCII is not a letter to a rule",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "\u00e9sk-live-abc12345 \u00e94111111111111111\u00e9",
+      "sanitized": "\u00e9[redacted:credential] \u00e9[redacted:person]\u00e9"
+    },
+    {
+      "name": "values between characters outside the basic plane",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "\ud83d\udcde415-555-0132\ud83d\udce7alice@example.com\ud83d\udd11sk-live-abc12345",
+      "sanitized": "\ud83d\udcde[redacted:person]\ud83d\udce7[redacted:person]\ud83d\udd11[redacted:credential]"
+    },
+    {
+      "name": "nothing to find",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "The build took 12 minutes and 30 seconds on 2026-12-06.",
+      "sanitized": "The build took 12 minutes and 30 seconds on 2026-12-06."
+    },
+    {
+      "name": "an empty string",
+      "kinds": [
+        "key",
+        "email",
+        "phone",
+        "ssn",
+        "card"
+      ],
+      "text": "",
+      "sanitized": ""
+    },
+    {
+      "name": "no kind asked for",
+      "kinds": [],
+      "text": "alice@example.com sk-live-abc12345",
+      "sanitized": "alice@example.com sk-live-abc12345"
+    }
+  ]
+}

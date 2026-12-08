@@ -85,6 +85,117 @@ decoded length. A reply that cannot be decoded (a corrupt or truncated body, a
 stacked coding list, a header block split across reads, or a decoded message
 past 1 MiB) is recorded as captured, still encoded.
 
+### Sanitized conversation text
+
+A record of a conversation with a model is sanitized before it is written to
+`--output` or sent to the webhook (DR-352). It is on with no setting, and the
+collector says so in a log line as it starts:
+
+```text
+sanitization is on; policy: the default policy; the record step is on: the text of a model conversation is sanitized before a record is written or sent
+```
+
+In such a record's request, and in its reply where the reply was not
+streamed:
+
+- a vendor's key is replaced by `[redacted:credential]` wherever it stands,
+  a tool call's arguments included;
+- an email address, a phone number, a US social security number and a card
+  number are replaced by `[redacted:person]` in what people and the model
+  wrote: the string values of `text`, `content`, `thinking`, `system`,
+  `instructions`, `prompt` and `output`, and of a top-level `input`.
+
+[`python/rail_sanitize`](python/rail_sanitize/README.md#the-text-rules) says
+how each of the five has to be written to be found, and what is not.
+
+A record is a model conversation when one of four things holds: its request
+went to a model provider's host; it went to a model API's path and its reply
+has a model's shape; the request has a model request's shape, a JSON object
+with a `model` member and a `messages` or an `input` member; or it went to a
+model API's path and carries a conversation, a JSON object with a
+`messages`, an `input` or a `contents` member. The last two need no reply,
+so a request to a gateway, or to a model host of your own, is sanitized
+where its reply was an error or never came. The fourth needs no `model`
+member either: a request to Gemini or to an Azure OpenAI deployment names
+its model in the path, and a request the capture cut can have lost the
+member. Every other record leaves as captured, an API call and an MCP call
+among them.
+
+A reply can be recorded with no request. The collector drops a request whose
+headers it could not decode, which happens on an HTTP/2 connection that was
+open before the capture attached, and writes a `null` in its place. Nothing
+of that request leaves, and the host and the path went with it, so such a
+record is a model conversation where its reply has a model's shape, and the
+reply is read as any other is.
+
+What the step leaves in a model conversation:
+
+- **A tool call's arguments, but for a vendor's key.** Under an `input`,
+  `arguments` or `args` object nothing but a key is looked for, so a
+  recipient in `to` stays the recipient and a `path` stays the path.
+  RailDash keys its data-action and file-access rows on those values.
+- **The request's tool definitions**, its top-level `tools`. RailDash learns
+  tool schemas from them.
+- **A streamed reply, and a reply that did not parse.** A model streams a
+  few characters at a time, so a value is rarely whole inside one event.
+  What a streamed reply said comes back whole in the history of the agent's
+  next request, and is read there.
+- **Encoded data**: a string over 256 characters made only of the characters
+  base64 uses, or a `data:` URL of one.
+- **A personal value under a member of another name.** The eight names above
+  are the whole list. A provider that puts what people wrote under another,
+  as Cohere's v1 chat API does with `message` and `preamble`, has only a key
+  removed there.
+- **Everything in the record that is not such a string**: each key, each
+  number, the structure, and with them the method, the path, the headers,
+  `request_size`, `response_size`, the timestamps and `interaction_id`. The
+  destinations summary and the served values (`RAIL_FILE_CONTENT`) read each
+  record before the step, so neither changes.
+
+A request past the 1 MiB the capture keeps of a message is cut. It is no
+longer JSON, and is recorded as text (`{"raw": "…"}`). The step reads that
+text whole: the five kinds are removed wherever they stand in it, a tool
+call's arguments and the tool definitions included, since in a text it
+cannot tell them apart. It reads a text this way only where the capture cut
+the request: the parser marked it (`body_truncated`), or its
+`Content-Length` is more than the text that was kept.
+
+A whole request the collector could not parse is also recorded as text, and
+is left as captured, all of it. One with a lone surrogate escape is such a
+request (`\ud83d`, half of an emoji, which a Node agent writes when it
+slices a string inside one). RailDash parses that text again and reads its
+tool definitions and its tool calls from it, so the step does not change a
+text it cannot tell them apart in.
+
+| To | Set |
+| --- | --- |
+| Turn sanitization off, for records and evidence bundles alike | `RAIL_SANITIZE=off` |
+| Turn this step off and leave bundles sanitized | `"free_text_detection": {"enabled": false}` in a policy file of your own |
+| Keep the four personal kinds, and still remove a key | `"classes": {"person": "keep"}` in that file |
+
+The policy file is the scanner's (`RAIL_SANITIZE_POLICY_FILE`, else
+`/etc/rail/sanitize.json`; see
+[Sanitization](tools/scan/README.md#sanitization)). The collector finds and
+checks it as the scanner does, and a file the scanner stops on stops the
+collector as it starts.
+
+**A rule that cannot run stops the capture.** A record the step fails on is
+not written and not sent. The records before it are delivered, the log names
+the rule and the record (its `interaction_id`, or its timestamp where it has
+none) and no value, and the collector exits with an error. No record leaves
+as captured in its place. Whatever starts the collector again, the
+supervisor behind `RAIL_COLLECT_CONTAINER` or a container's restart policy,
+starts a new capture: it goes on with the records that follow, the record
+that failed is not sent, and the same text sent again stops it again.
+
+**`--mode raw` does not start while the step is on.** Raw mode writes each
+captured event as it is, before a request is paired with its reply, so there
+is no conversation to recognise. The collector's error names the two
+settings above that turn the step off.
+
+The step does not make a capture file safe to share.
+[SECURITY.md](SECURITY.md) lists what it does not find.
+
 ### Following a container
 
 `railmon collect` with `RAIL_COLLECT_CONTAINER=<name or id>` (and the Docker
@@ -178,8 +289,8 @@ flowchart LR
 ```
 
 The probe attaches to supported TLS libraries and emits JSONL; the collector
-normalizes HTTP interactions, redacts credential headers, and assigns stable
-content-derived interaction IDs. Output can remain local for
+normalizes HTTP interactions, redacts credential headers, sanitizes the text
+of a model conversation, and assigns stable content-derived interaction IDs. Output can remain local for
 [RailDash](https://github.com/datrail/raildash) or be forwarded to a configured
 endpoint.
 
@@ -493,8 +604,8 @@ The ones you are most likely to set:
 | `RAIL_LISTEN_SOURCE`, `RAIL_FILES_SOURCE` | `listen`, `files` | `agentsight` | `listensnoop` / `filesnoop` runs your own probe from `LISTENSNOOP_PATH` / `FILESNOOP_PATH` instead; see [The probe behind `listen` and `files`](#the-probe-behind-listen-and-files). |
 | `RAIL_TARGET_MANIFEST` | `scan` (`--target-manifest`) | none | The multi-agent target manifest; see [docs/multi-agent-targets.md](docs/multi-agent-targets.md). |
 | `RAIL_EVIDENCE_BUNDLE_OUTPUT` | `scan` (`--evidence-bundle-output`) | `.rail/railmon/evidence-bundle.json` | Where the evidence bundle is written. |
-| `RAIL_SANITIZE` | `scan` | on | Every evidence bundle is sanitized before it is written or sent: a person's git identity is removed and login names are replaced by pseudonyms. `off` turns that off, and the bundle says `mode: none`; anything but `on`, `off` or nothing stops the scan. See [Sanitization](tools/scan/README.md#sanitization). |
-| `RAIL_SANITIZE_POLICY_FILE` | `scan`, `lookup` | `/etc/rail/sanitize.json`, where there is one | A policy file of your own, laid over the default policy (`tools/scan/sanitize.default.json`). A path named here with no file behind it stops the scan. `lookup` reads it for the lookup file's path. |
+| `RAIL_SANITIZE` | `scan`, `collect` | on | Every evidence bundle is sanitized before it is written or sent: a person's git identity is removed and login names are replaced by pseudonyms. And every record of a model conversation is, before `collect` writes or sends it: see [Sanitized conversation text](#sanitized-conversation-text). `off` turns both off, and the bundle says `mode: none`; anything but `on`, `off` or nothing stops the scan and the collector. See [Sanitization](tools/scan/README.md#sanitization). |
+| `RAIL_SANITIZE_POLICY_FILE` | `scan`, `collect`, `lookup` | `/etc/rail/sanitize.json`, where there is one | A policy file of your own, laid over the default policy (`tools/scan/sanitize.default.json`). A path named here with no file behind it stops the scan and the collector. `lookup` reads it for the lookup file's path. |
 | `AGENTSIGHT_PATH` | collector (`--agentsight`) | `SSLSNIFF_PATH`, else `bin/agentsight` if it exists, else `/usr/local/bin/agentsight`; the image sets its own | The AgentSight probe binary. |
 | `RAIL_COLLECT_SUMMARY_FILE` | `collect` (`--summary-file`) | none | Where `collect` keeps its destinations summary for `scan`'s `RAIL_OBSERVED_FILE`: each host it forwarded requests to, with counts, no paths. |
 | `RAIL_COLLECT_CONTAINER` | `collect` | none | Capture one container's agent, or with `openshell:<sandbox>` an OpenShell sandbox's: see [Following a container](#following-a-container). |
@@ -545,9 +656,12 @@ processes out of sight. Neither check blocks a sensor.
 Before these checks the same gaps read as "no process … loads libssl", "make
 sure your kernel supports BPF" or "waiting for container … to run".
 
-Captured bodies are neither guaranteed complete nor redacted and may contain
-credentials or private conversation data. Protect capture files as sensitive,
-limit the monitored process, and do not run raw mode against a shared sink.
+Captured bodies are not guaranteed complete, and only the text of a model
+conversation is sanitized
+([Sanitized conversation text](#sanitized-conversation-text)): a capture file
+may still hold credentials and private data. Protect capture files as
+sensitive, limit the monitored process, and do not run raw mode against a
+shared sink.
 Read [SECURITY.md](SECURITY.md) and report vulnerabilities privately through
 GitHub Security Advisories.
 
@@ -566,6 +680,13 @@ separate privileged integration check and is not run by ordinary CI.
 RailDash and Rail Center read ASP values in (`root` and `0` are one user). It
 is a standalone, standard-library-only package that `make test-python` tests;
 the RailMon image doesn't use it.
+
+[`python/rail_sanitize`](python/rail_sanitize/README.md) is the markers a
+sanitized value is written as, the pseudonym, and the rules that find a
+vendor's key, an email address, a phone number, a US social security number
+or a card number in free text: the part of the sanitizer other components
+share. It is a standalone, standard-library-only package too, and the scanner
+loads it by path from there.
 
 ## Related projects
 

@@ -36,12 +36,15 @@ RUN rm -f /usr/bin/openssl /usr/bin/c_rehash \
     && rm -rf /usr/lib/ssl/misc
 
 # Only what the scanner reads: tools/scan, the evidence-bundle schemas it loads
-# at import (tools/scan/evidence_bundle.py), and the URL redaction rule it
-# loads by path from python/asp_spelling (tools/scan/scan_agent_environment.py).
+# at import (tools/scan/evidence_bundle.py), the URL redaction rule it loads by
+# path from python/asp_spelling (tools/scan/scan_agent_environment.py), and the
+# markers it loads by path from python/rail_sanitize (tools/scan/sanitize.py),
+# with the key shapes that module reads as it is loaded.
 # The paths keep the checkout's layout, which is how the scanner finds them.
 COPY tools/scan/ /opt/railmon/tools/scan/
 COPY schemas/evidence-bundle-v1.schema.json schemas/evidence-bundle-v2.schema.json /opt/railmon/schemas/
 COPY python/asp_spelling/asp_redaction.py /opt/railmon/python/asp_spelling/asp_redaction.py
+COPY python/rail_sanitize/__init__.py python/rail_sanitize/key-shapes.json /opt/railmon/python/rail_sanitize/
 COPY tools/scan/gke/sidecar/railmon-sidecar.sh /usr/local/bin/railmon
 
 # Bytecode is compiled here, by this image's interpreter, because the root

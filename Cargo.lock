@@ -1537,6 +1537,7 @@ dependencies = [
  "icu_properties",
  "libc",
  "log",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

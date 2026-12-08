@@ -28,6 +28,7 @@
 //! since what it holds from an evicted value would be a day old or more.
 //! Each row of `values` is `[digest, [source, ...], last served]`.
 
+use crate::model_api::{body_documents, model_provider};
 use anyhow::{Context, Result};
 use icu_normalizer::ComposingNormalizerBorrowed;
 use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
@@ -62,29 +63,6 @@ const MAX_CHARS: usize = 256;
 const MAX_TOKENS: usize = 8;
 /// The fastest the file is rewritten, whatever the flush interval.
 const MIN_WRITE_INTERVAL: Duration = Duration::from_secs(5);
-
-/// Model providers' hosts: their responses are the model's output, which
-/// is not a value the agent was served by an API or tool. The same hosts
-/// as the scanner's CANONICAL_LLM_HOSTS.
-const MODEL_HOSTS: [&str; 6] = [
-    "api.anthropic.com",
-    "api.openai.com",
-    "generativelanguage.googleapis.com",
-    "api.mistral.ai",
-    "api.cohere.com",
-    "bedrock-runtime.amazonaws.com",
-];
-
-/// Model API paths, for a provider behind another host (a proxy, a local
-/// model server).
-const MODEL_PATHS: [&str; 6] = [
-    "/messages",
-    "/chat/completions",
-    "/completions",
-    "/responses",
-    ":generatecontent",
-    ":streamgeneratecontent",
-];
 
 // ── §4.2 tokens ──────────────────────────────────────────────────────────
 
@@ -329,35 +307,6 @@ fn push_leaf(path: &str, text: String, out: &mut Vec<(String, String)>) {
     }
 }
 
-/// A captured body as JSON: the object the pipeline parsed, or its `raw`
-/// text parsed (a top-level array), or each `data:` line of an
-/// event-stream that is JSON.
-fn body_documents(body: Option<&Value>) -> Vec<Value> {
-    let Some(body) = body else {
-        return Vec::new();
-    };
-    let raw = match body {
-        Value::Object(map) if map.len() == 1 && map.get("raw").is_some_and(Value::is_string) => {
-            map["raw"].as_str().unwrap_or_default()
-        }
-        Value::Object(_) => return vec![body.clone()],
-        Value::String(text) => text.as_str(),
-        _ => return Vec::new(),
-    };
-    if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
-        return if parsed.is_object() || parsed.is_array() {
-            vec![parsed]
-        } else {
-            Vec::new()
-        };
-    }
-    raw.lines()
-        .filter_map(|line| line.strip_prefix("data:"))
-        .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
-        .filter(|v| v.is_object() || v.is_array())
-        .collect()
-}
-
 /// The tool an MCP `tools/call` request names.
 fn mcp_tool(request: Option<&Value>) -> Option<String> {
     let documents = body_documents(request.and_then(|r| r.get("body")));
@@ -401,48 +350,6 @@ fn mcp_leaves(documents: &[Value], out: &mut Vec<(String, String)>) {
             leaves(structured, out);
         }
     }
-}
-
-/// Whether a response body is a model API's: a chat or text completion
-/// (`choices`, `object: chat.completion*`), a Responses API reply
-/// (`object: response`, `output`), an Anthropic message or its stream
-/// events (`type: message` with `role: assistant`, `message_*`,
-/// `content_block_*`), or Gemini's `candidates`.
-fn model_reply(documents: &[Value]) -> bool {
-    documents.iter().any(|doc| {
-        let text = |key: &str| doc.get(key).and_then(Value::as_str).unwrap_or("");
-        let object = text("object");
-        let kind = text("type");
-        doc.get("choices").is_some_and(Value::is_array)
-            || doc.get("candidates").is_some_and(Value::is_array)
-            || object.starts_with("chat.completion")
-            || object == "text_completion"
-            || (object == "response" && doc.get("output").is_some())
-            || (kind == "message" && text("role") == "assistant")
-            || kind.starts_with("message_")
-            || kind.starts_with("content_block_")
-            || kind.starts_with("response.")
-    })
-}
-
-/// A known model provider's host, or a model API path whose reply is
-/// shaped like a model's (a proxy or a local model server). A path alone
-/// isn't enough: Microsoft Graph's `/v1.0/me/messages` and Gmail's
-/// `/users/me/messages` end the same way and serve mail.
-fn model_provider(host: &str, path: &str, documents: &[Value]) -> bool {
-    let host = host.to_ascii_lowercase();
-    let host = host.split(':').next().unwrap_or("");
-    if MODEL_HOSTS.contains(&host)
-        || (host.starts_with("bedrock-runtime.") && host.ends_with(".amazonaws.com"))
-    {
-        return true;
-    }
-    let path = path
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    MODEL_PATHS.iter().any(|p| path.ends_with(p)) && model_reply(documents)
 }
 
 // ── the store ────────────────────────────────────────────────────────────

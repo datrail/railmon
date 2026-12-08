@@ -65,6 +65,7 @@ test-python:
 		tools/listen/preflight.py \
 		tools/listen/file_content.py \
 		tests/file_content_acceptance.py \
+		tests/record_step_acceptance.py \
 		tools/collect/follow_container_tls.py \
 		tools/skills/skill_scanner.py \
 		tools/forward/forward.py \
@@ -74,7 +75,8 @@ test-python:
 		tools/local-demo/demo_mcp_call.py \
 		python/asp_spelling/asp_spelling.py \
 		python/asp_spelling/asp_normalize.py \
-		python/asp_spelling/asp_redaction.py
+		python/asp_spelling/asp_redaction.py \
+		python/rail_sanitize/__init__.py
 	sh -n tools/local-demo/run_local_demo.sh
 	sh -n tools/scan/gke/sidecar/railmon-sidecar.sh
 	RAILMON_ROOT="$(CURDIR)" sh tools/scan/gke/sidecar/railmon-sidecar.sh scan --help >/dev/null
@@ -95,6 +97,8 @@ test-python:
 	# asp_spelling (with asp_normalize and asp_redaction) is its own package (Rail Center installs it, RailDash vendors it),
 	# so its tests run from its own directory.
 	python3 -m unittest discover -s python/asp_spelling/tests
+	# rail_sanitize is the part of the sanitizer other components share, a package of its own too.
+	python3 -m unittest discover -s python/rail_sanitize/tests
 
 fmt:
 	cargo fmt

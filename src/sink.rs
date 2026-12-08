@@ -4,13 +4,23 @@
 //! busy agent into a self-inflicted load test. A batch leaves when it is full
 //! or when the flush interval expires, so a quiet agent's last few interactions
 //! are not stranded in a buffer waiting for traffic that never comes.
+//!
+//! Two readers stay on the host and take each interaction as captured: the
+//! destinations summary and the served values. The file and the webhook are
+//! the ways out of the host, and with the sanitizer's record step on they get
+//! the interaction as that step leaves it (`sanitize::TextSanitizer`). An
+//! interaction the step fails on reaches neither, and nothing after it does:
+//! `emit` returns the failure, and the capture ends on it as on a write
+//! error, with what was already buffered for the webhook still sent.
 
 use crate::auth::{Credential, RailDashToken};
 use crate::heartbeat::Heartbeat;
 use crate::observed::ObservedSummary;
+use crate::sanitize::TextSanitizer;
 use crate::served::ServedValues;
 use anyhow::{Context, Result};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -31,6 +41,11 @@ pub struct Sink {
     observed: Option<ObservedSummary>,
     /// Keyed digests of served values for `railmon files` (DR-337).
     served: Option<ServedValues>,
+    /// The sanitizer's record step (DR-352), where it is on.
+    text_sanitizer: Option<TextSanitizer>,
+    /// Set once the record step has failed on an interaction. The capture
+    /// ended there, and no interaction is delivered after it.
+    step_failed: bool,
     written: u64,
     /// Batch metadata Rail Center requires on the envelope.
     session_id: String,
@@ -104,6 +119,8 @@ impl Sink {
             heartbeat: None,
             observed: None,
             served: None,
+            text_sanitizer: None,
+            step_failed: false,
             written: 0,
             session_id: session_id.to_string(),
             capture_start: capture_start.to_string(),
@@ -119,6 +136,13 @@ impl Sink {
     /// Notes every interaction emitted into `served` as well.
     pub fn with_served(mut self, served: ServedValues) -> Self {
         self.served = Some(served);
+        self
+    }
+
+    /// Passes every interaction emitted through the sanitizer's record step
+    /// before it is written to the file or sent to the webhook.
+    pub fn with_text_sanitizer(mut self, sanitizer: TextSanitizer) -> Self {
+        self.text_sanitizer = Some(sanitizer);
         self
     }
 
@@ -208,14 +232,24 @@ impl Sink {
             && self.served.is_none()
     }
 
+    /// Delivers one interaction: to the readers on the host, and then,
+    /// through the record step, to the file and the webhook.
+    ///
+    /// An error ends the capture, and the caller stops reading and calls
+    /// `shutdown`, which sends what the webhook had buffered. It is a failed
+    /// write, or the record step failing on this interaction
+    /// (`sanitize::StepFailure`). In the second case the interaction is not
+    /// written or sent, as captured or otherwise, and every later call is
+    /// refused: a sink that cannot sanitize delivers nothing more.
     pub async fn emit(&mut self, event: &Value) -> Result<()> {
-        if let Some(file) = self.file.as_mut() {
-            // One JSON object per line, flushed each time: a capture that is
-            // killed should leave every interaction it already reported.
-            writeln!(file, "{}", serde_json::to_string(event)?)?;
-            file.flush()?;
+        if self.step_failed {
+            anyhow::bail!("capture has stopped: the record step failed on an earlier record");
         }
-        self.written += 1;
+
+        // The readers that stay on the host come first, and read the
+        // interaction as captured. What they keep is counts and keyed
+        // digests. After the record step, served values would digest a
+        // marker in place of the value the agent was served.
         if let Some(summary) = self.observed.as_mut() {
             summary.note(event);
         }
@@ -223,8 +257,32 @@ impl Sink {
             served.note(event);
         }
 
+        // Then the record step, and only what it hands back goes on to the
+        // file and the webhook. An interaction it does not change goes on as
+        // captured. One it fails on goes nowhere: the failure is passed up
+        // from here, before either is reached.
+        let event = match &self.text_sanitizer {
+            None => Cow::Borrowed(event),
+            Some(step) => match step.sanitize(event) {
+                Ok(Some(sanitized)) => Cow::Owned(sanitized),
+                Ok(None) => Cow::Borrowed(event),
+                Err(failure) => {
+                    self.step_failed = true;
+                    return Err(failure.into());
+                }
+            },
+        };
+
+        if let Some(file) = self.file.as_mut() {
+            // One JSON object per line, flushed each time: a capture that is
+            // killed should leave every interaction it already reported.
+            writeln!(file, "{}", serde_json::to_string(&*event)?)?;
+            file.flush()?;
+        }
+        self.written += 1;
+
         if let Some(hook) = self.webhook.as_mut() {
-            hook.batch.push(event.clone());
+            hook.batch.push(event.into_owned());
             if hook.batch.len() >= hook.batch_size {
                 hook.flush(&self.session_id, &self.capture_start).await;
             }
@@ -758,5 +816,349 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.heartbeat_interval(), None);
+    }
+
+    // ── the record step ─────────────────────────────────────────────────
+
+    const KEY: &str = "sk-ant-api03-abcdefghijklmnop";
+    const EMAIL: &str = "alice@example.com";
+    const REPLY: &str = "Sent to alice@example.com today";
+
+    fn text_sanitizer() -> TextSanitizer {
+        let unset = |_: &str| None;
+        let policy = crate::sanitize::Policy::load(unset, Path::new("/nowhere/sanitize.json"))
+            .unwrap()
+            .unwrap();
+        TextSanitizer::new(&policy).unwrap()
+    }
+
+    /// A conversation with a model behind a gateway: a model request to a
+    /// host and a path that are not a provider's, with a reply that is not
+    /// in a model's shape. Served values read that reply, and the record
+    /// step changes it.
+    fn conversation() -> Value {
+        json!({
+            "timestamp": "2026-12-06T10:00:00.000000Z",
+            "timestamp_ns": 1_796_551_200_000_000_000u64,
+            "pid": 4242,
+            "tid": 4243,
+            "request": {
+                "method": "POST",
+                "path": "/api/chat",
+                "headers": {"host": "gateway.internal"},
+                "body": {"model": "m-1", "messages": [
+                    {"role": "user", "content": format!("write to {EMAIL} with {KEY}")},
+                ]},
+            },
+            "response": {
+                "status_code": 200,
+                "body": {"content": REPLY, "reference": "Order RG-2026-0417 shipped"},
+            },
+            "request_size": 120,
+            "response_size": 80,
+            "latency_ms": 12.5,
+        })
+    }
+
+    /// A reply that is no conversation with a model, with the same address.
+    fn profile() -> Value {
+        json!({
+            "request": {"method": "GET", "path": "/v1/me", "headers": {"host": "crm.example"}},
+            "response": {"status_code": 200, "body": {"email": EMAIL, "note": REPLY}},
+        })
+    }
+
+    fn rows() -> Vec<Value> {
+        let pair = conversation();
+        let row = crate::interaction::to_runtime_interaction(
+            &pair,
+            Some("s-1"),
+            Some("2026-08-13T00:00:00Z"),
+            "railmon",
+        );
+        vec![pair, row, profile()]
+    }
+
+    fn read_json(path: &Path) -> Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_record_step_changes_what_leaves_and_not_what_the_host_keeps() {
+        // One capture, with the step off and with it on. The install key is
+        // the same for both, so the digests of served values compare.
+        let mut runs = Vec::new();
+        for on in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = dir.path().join("state");
+            std::fs::create_dir(&state).unwrap();
+            std::fs::write(state.join(crate::served::KEY_FILE), [7u8; 32]).unwrap();
+            let output = dir.path().join("out.jsonl");
+            let summary = dir.path().join("summary.json");
+
+            let mut s = Sink::new(
+                Some(&output),
+                None,
+                10,
+                Duration::from_secs(2),
+                "s-1",
+                "2026-08-13T00:00:00Z",
+            )
+            .unwrap()
+            .with_observed(ObservedSummary::open(&summary, Duration::ZERO))
+            .with_served(ServedValues::open(&state, Duration::ZERO).unwrap());
+            if on {
+                s = s.with_text_sanitizer(text_sanitizer());
+            }
+            for row in rows() {
+                s.emit(&row).await.unwrap();
+            }
+            s.shutdown().await;
+            assert_eq!(s.written(), 3);
+
+            let lines: Vec<Value> = std::fs::read_to_string(&output)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            let summary = read_json(&summary);
+            let served = read_json(&state.join(crate::served::SERVED_FILE));
+            // The times of the two runs differ, and nothing else may.
+            let values: Vec<Value> = served["values"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| json!([row[0], row[1]]))
+                .collect();
+            runs.push((
+                lines,
+                json!([summary["network_targets"], summary["uncounted_requests"]]),
+                json!([served["sources"], values, served["evicted"]]),
+            ));
+        }
+        let (captured, summary_off, served_off) = &runs[0];
+        let (sanitized, summary_on, served_on) = &runs[1];
+
+        // The two readers that stay on the host kept the same.
+        assert_eq!(summary_on, summary_off);
+        assert_eq!(served_on, served_off);
+        assert_eq!(
+            summary_on[0],
+            json!([
+                {"host": "gateway.internal", "count": 2, "error_count": 0},
+                {"host": "crm.example", "count": 1, "error_count": 0},
+            ])
+        );
+        // What they kept of the gateway's reply is the reply as captured:
+        // the digest of its words, the address among them.
+        let digests: Vec<String> = crate::served::value_messages(REPLY)
+            .iter()
+            .map(|message| {
+                crate::served::hmac_sha256(&[7u8; 32], message.as_bytes())
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect()
+            })
+            .collect();
+        assert!(!digests.is_empty());
+        for digest in &digests {
+            let mut hosts: Vec<&str> = served_on[1]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row[0] == digest.as_str())
+                .flat_map(|row| row[1].as_array().unwrap())
+                .map(|index| &served_on[0][index.as_u64().unwrap() as usize])
+                .map(|source| source["host"].as_str().unwrap())
+                .collect();
+            hosts.sort_unstable();
+            assert_eq!(hosts, ["crm.example", "gateway.internal"], "{digest}");
+        }
+
+        // With the step off the file holds each row as captured.
+        assert_eq!(captured, &rows());
+        // With it on, the conversation's two rows are the ones the step
+        // hands back, and the other row is the captured one.
+        let step = text_sanitizer();
+        let wanted: Vec<Value> = rows()
+            .iter()
+            .map(|row| step.sanitize(row).unwrap().unwrap_or_else(|| row.clone()))
+            .collect();
+        assert_eq!(sanitized, &wanted);
+        for (row, captured) in sanitized.iter().zip(captured).take(2) {
+            let line = row.to_string();
+            assert!(!line.contains(EMAIL) && !line.contains(KEY), "{line}");
+            assert!(line.contains("[redacted:person]"), "{line}");
+            assert!(line.contains("[redacted:credential]"), "{line}");
+            assert_ne!(row, captured);
+        }
+        assert_eq!(sanitized[2], captured[2]);
+        assert!(sanitized[2].to_string().contains(EMAIL));
+    }
+
+    #[tokio::test]
+    async fn the_webhook_is_sent_the_rows_the_record_step_hands_back() {
+        let (origin, seen) = crate::heartbeat::tests::fake_receiver(vec![200, 200, 200]);
+        let mut s = webhook_sink(&format!("{origin}/webhook/http-interactions"))
+            .with_text_sanitizer(text_sanitizer());
+        for row in rows() {
+            s.emit(&row).await.unwrap();
+        }
+        s.shutdown().await;
+
+        let step = text_sanitizer();
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        for ((_, body), row) in requests.iter().zip(rows()) {
+            let sent: Value = serde_json::from_str(body).unwrap();
+            let wanted = step.sanitize(&row).unwrap().unwrap_or_else(|| row.clone());
+            assert_eq!(sent["interactions"], json!([wanted]));
+        }
+        for (_, body) in requests.iter().take(2) {
+            assert!(!body.contains(EMAIL) && !body.contains(KEY), "{body}");
+            assert!(body.contains("[redacted:person]"), "{body}");
+        }
+        assert!(requests[2].1.contains(EMAIL));
+    }
+
+    #[tokio::test]
+    async fn a_reply_whose_request_was_dropped_is_sanitized_in_the_file_and_the_webhook() {
+        // The pipeline writes a null for a request it has no method or path
+        // for. The reply beside it is a model's by its shape.
+        let mut pair = conversation();
+        pair["request"] = Value::Null;
+        pair["response"]["body"] = json!({
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "text", "text": format!("write to {EMAIL} with {KEY}")}],
+        });
+        let row = crate::interaction::to_runtime_interaction(
+            &pair,
+            Some("s-1"),
+            Some("2026-08-13T00:00:00Z"),
+            "railmon",
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.jsonl");
+        let (origin, seen) = crate::heartbeat::tests::fake_receiver(vec![200, 200]);
+        let mut s = Sink::new(
+            Some(&output),
+            Some(&format!("{origin}/webhook/http-interactions")),
+            1,
+            Duration::from_secs(2),
+            "s-1",
+            "2026-08-13T00:00:00Z",
+        )
+        .unwrap()
+        .with_text_sanitizer(text_sanitizer());
+        for row in [&pair, &row] {
+            assert!(row.to_string().contains(EMAIL) && row.to_string().contains(KEY));
+            s.emit(row).await.unwrap();
+        }
+        s.shutdown().await;
+        assert_eq!(s.written(), 2);
+
+        let written = std::fs::read_to_string(&output).unwrap();
+        assert_eq!(written.lines().count(), 2);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for text in written
+            .lines()
+            .chain(requests.iter().map(|(_, body)| body.as_str()))
+        {
+            assert!(!text.contains(EMAIL) && !text.contains(KEY), "{text}");
+            assert!(text.contains("[redacted:person]"), "{text}");
+            assert!(text.contains("[redacted:credential]"), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_the_record_step_the_webhook_is_sent_each_row_as_captured() {
+        let (origin, seen) = crate::heartbeat::tests::fake_receiver(vec![200]);
+        let mut s = webhook_sink(&format!("{origin}/webhook/http-interactions"));
+        s.emit(&conversation()).await.unwrap();
+        let requests = seen.lock().unwrap();
+        let sent: Value = serde_json::from_str(&requests[0].1).unwrap();
+        assert_eq!(sent["interactions"], json!([conversation()]));
+    }
+
+    #[tokio::test]
+    async fn a_record_the_step_fails_on_ends_the_capture_and_is_in_neither_output() {
+        use crate::sanitize::{Kind, StepFailure};
+        let (origin, seen) = crate::heartbeat::tests::fake_receiver(vec![200]);
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.jsonl");
+        let unset = |_: &str| None;
+        let policy = crate::sanitize::Policy::load(unset, Path::new("/nowhere/sanitize.json"))
+            .unwrap()
+            .unwrap();
+        // The webhook holds what it is given until `shutdown`.
+        let mut s = Sink::new(
+            Some(&output),
+            Some(&format!("{origin}/webhook/http-interactions")),
+            10,
+            Duration::from_secs(3600),
+            "s-1",
+            "2026-08-13T00:00:00Z",
+        )
+        .unwrap()
+        .with_text_sanitizer(TextSanitizer::failing(&policy, Kind::Email, "unreadable"));
+
+        // Three conversations, and the step cannot read the second.
+        let first = conversation();
+        let mut second = conversation();
+        second["timestamp"] = json!("2026-12-06T10:00:01.000000Z");
+        second["request"]["body"]["messages"][0]["content"] =
+            json!(format!("unreadable: write to {EMAIL} with {KEY}"));
+        let mut third = conversation();
+        third["timestamp"] = json!("2026-12-06T10:00:02.000000Z");
+
+        s.emit(&first).await.unwrap();
+        let error = s.emit(&second).await.unwrap_err();
+        assert!(error.downcast_ref::<StepFailure>().is_some(), "{error:#}");
+        // What a caller logs of it: the rule and the record, and no value.
+        for said in [
+            format!("{error}"),
+            format!("{error:#}"),
+            format!("{error:?}"),
+        ] {
+            assert!(said.contains("its email rule failed"), "{said}");
+            assert!(
+                said.contains("the record of 2026-12-06T10:00:01.000000Z"),
+                "{said}"
+            );
+            for value in [EMAIL, KEY, "unreadable", "write to"] {
+                assert!(!said.contains(value), "{value} in {said}");
+            }
+        }
+        // The capture has ended. A caller that goes on is refused.
+        let refused = s.emit(&third).await.unwrap_err();
+        assert!(
+            refused.to_string().contains("capture has stopped"),
+            "{refused}"
+        );
+        assert!(refused.downcast_ref::<StepFailure>().is_none());
+        s.shutdown().await;
+        assert_eq!(s.written(), 1);
+
+        // The first is in both outputs, as sanitized. The second and the
+        // third are in neither, as captured or otherwise.
+        let wanted = text_sanitizer().sanitize(&first).unwrap().unwrap();
+        let file = std::fs::read_to_string(&output).unwrap();
+        let lines: Vec<Value> = file
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines, std::slice::from_ref(&wanted));
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let sent: Value = serde_json::from_str(&requests[0].1).unwrap();
+        assert_eq!(sent["interactions"], json!([wanted]));
+        for output in [&file, &requests[0].1] {
+            assert!(!output.contains("unreadable"), "{output}");
+            assert!(!output.contains("10:00:01") && !output.contains("10:00:02"));
+            assert!(!output.contains(EMAIL) && !output.contains(KEY), "{output}");
+        }
     }
 }

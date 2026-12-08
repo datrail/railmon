@@ -1,5 +1,6 @@
-"""The marker grammar (tools/scan/sanitize.py): what a removed or replaced
-value is written as."""
+"""The scanner's sanitizer (tools/scan/sanitize.py): the policy, the rules for
+an evidence bundle and the lookup file. The markers it writes are
+`python/rail_sanitize`'s, which has its own tests."""
 
 from __future__ import annotations
 
@@ -16,7 +17,6 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-VECTORS = ROOT / "tests" / "fixtures" / "sanitize-vectors-v2.json"
 
 
 def _load(name: str, path: str):
@@ -31,78 +31,65 @@ def _load(name: str, path: str):
 sanitize = _load("sanitize", "tools/scan/sanitize.py")
 
 
-class RemovedTest(unittest.TestCase):
-    def test_a_removed_value_becomes_a_marker_naming_its_class(self):
-        self.assertEqual(sanitize.removed("credential"), "[redacted:credential]")
+rail_sanitize = _load("rail_sanitize", "python/rail_sanitize/__init__.py")
 
-    def test_only_a_known_class_can_be_named(self):
-        # What is passed as the class is written to the output, so a real
-        # value passed by mistake has to stop here, and the error must not
-        # repeat it either.
-        with self.assertRaises(ValueError) as refused:
-            sanitize.removed("build-host-01")
-        self.assertNotIn("build-host-01", str(refused.exception))
 
-    def test_a_class_this_module_has_no_rule_for_is_refused(self):
-        # A host is hashed in the spelling a comparison uses, which this
-        # module does not know, so it writes no marker for one.
-        with self.assertRaises(ValueError):
-            sanitize.removed("destination")
+class LibraryTest(unittest.TestCase):
+    """The markers and the pseudonym are `python/rail_sanitize`'s. The
+    scanner's module binds them under its own names, so a bundle carries the
+    markers every other writer and reader has."""
 
-    def test_a_value_no_rule_classified_is_marked_with_why_it_went(self):
-        # Free text a detection service flagged or could not check, an
-        # argument a tool's schema does not declare, a body nobody parsed:
-        # none has a class, so the marker says how the value was found.
-        for reason in ("detected", "unscanned", "undeclared", "body"):
-            with self.subTest(reason):
-                self.assertEqual(sanitize.removed(reason), f"[redacted:{reason}]")
+    def test_the_scanner_writes_what_the_library_writes(self):
+        self.assertEqual(sanitize.removed("credential"), rail_sanitize.removed("credential"))
+        self.assertEqual(sanitize.pseudonym("account", "alice"), rail_sanitize.pseudonym("account", "alice"))
+        for value in ("[redacted:person]", "[redacted]", "alice", None):
+            with self.subTest(value):
+                self.assertEqual(sanitize.is_marker(value), rail_sanitize.is_marker(value))
 
-    def test_a_reason_is_not_a_class_to_replace_under(self):
-        # A pseudonym says two values are the same value. Nothing compares
-        # two spans of free text, so none is ever replaced.
-        with self.assertRaises(ValueError):
-            sanitize.pseudonym("detected", "alice")
+    def test_the_scanner_has_no_marker_code_of_its_own(self):
+        # Each name is the library's function loaded from this tree, not a
+        # second definition that could come to differ.
+        for name in ("removed", "pseudonym", "is_marker"):
+            with self.subTest(name):
+                function = getattr(sanitize, name)
+                self.assertEqual(function.__module__, "rail_sanitize")
+                self.assertEqual(
+                    Path(function.__code__.co_filename).resolve(),
+                    ROOT / "python" / "rail_sanitize" / "__init__.py",
+                )
+
+    def test_the_classes_and_the_spellings_are_the_librarys(self):
+        for name in ("CLASSES", "REASONS", "TAG_HEX", "SCANNER_SPELLING", "STORED_SPELLINGS"):
+            with self.subTest(name):
+                self.assertEqual(getattr(sanitize, name), getattr(rail_sanitize, name))
+
+    def test_the_key_shapes_are_the_scanners(self):
+        # The text rules find a vendor's key by the shapes the scanner
+        # redacts a URL by. `key-shapes.json` holds them as text for the
+        # library and for the capture, so a shape added to
+        # `SECRET_TOKEN_RES` fails here until it is in the file too.
+        asp_redaction = _load("asp_redaction", "python/asp_spelling/asp_redaction.py")
+        listed = json.loads((ROOT / "python" / "rail_sanitize" / "key-shapes.json").read_text(encoding="utf-8"))
+        self.assertEqual(listed["shapes"], [shape.pattern for shape in asp_redaction.SECRET_TOKEN_RES])
+
+    def test_without_the_library_the_scanners_module_does_not_load(self):
+        # An image that lost the library must not be one that scans
+        # unsanitized. The module fails as it is loaded, so no scan is
+        # handed a sanitizer that writes nothing.
+        with tempfile.TemporaryDirectory() as directory:
+            alone = Path(directory) / "tools" / "scan" / "sanitize.py"
+            alone.parent.mkdir(parents=True)
+            alone.write_bytes((ROOT / "tools" / "scan" / "sanitize.py").read_bytes())
+            spec = importlib.util.spec_from_file_location("sanitize_alone", alone)
+            module = importlib.util.module_from_spec(spec)
+            assert spec.loader is not None
+            with self.assertRaises(FileNotFoundError):
+                spec.loader.exec_module(module)
 
 
 def _tag(marker: str) -> str:
     """The tag inside `[pseudonym:<class>:<tag>]`."""
     return marker[:-1].rsplit(":", 1)[1]
-
-
-class PseudonymTest(unittest.TestCase):
-    def test_a_replaced_value_becomes_a_marker_with_its_class_and_a_tag(self):
-        marker = sanitize.pseudonym("account", "alice")
-        self.assertRegex(marker, r"^\[pseudonym:account:[0-9a-f]{16}\]$")
-
-    def test_the_same_value_gives_the_same_marker(self):
-        self.assertEqual(
-            sanitize.pseudonym("account", "alice"),
-            sanitize.pseudonym("account", "alice"),
-        )
-
-    def test_another_value_gives_another_tag(self):
-        self.assertNotEqual(
-            _tag(sanitize.pseudonym("account", "alice")),
-            _tag(sanitize.pseudonym("account", "bob")),
-        )
-
-    def test_the_same_value_in_another_class_gives_another_tag(self):
-        self.assertNotEqual(
-            _tag(sanitize.pseudonym("account", "alice")),
-            _tag(sanitize.pseudonym("path-user", "alice")),
-        )
-
-    def test_a_value_is_hashed_exactly_as_read(self):
-        # A login in another case is another login.
-        self.assertNotEqual(
-            sanitize.pseudonym("account", "Alice"),
-            sanitize.pseudonym("account", "alice"),
-        )
-
-    def test_only_a_known_class_can_be_named(self):
-        with self.assertRaises(ValueError) as refused:
-            sanitize.pseudonym("alice", "alice")
-        self.assertNotIn("alice", str(refused.exception))
 
 
 # A policy file's bytes, for these tests only.
@@ -121,106 +108,6 @@ class RulesVersionTest(unittest.TestCase):
             sanitize.rules_version(POLICY),
             sanitize.rules_version(b'{"schema_version":  "1.0"}\n'),
         )
-
-
-class SharedVectorsTest(unittest.TestCase):
-    """tests/fixtures/sanitize-vectors-v2.json holds markers that were
-    computed with openssl, outside this code, by the command the file lists.
-    Every implementation of the tag reads the same file, so two of them
-    cannot come to differ unnoticed."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.vectors = json.loads(VECTORS.read_text(encoding="utf-8"))["vectors"]
-
-    def test_the_file_holds_vectors(self):
-        # A loop over no vectors passes whatever the code does.
-        self.assertTrue(self.vectors)
-
-    def test_every_vector_gives_its_marker(self):
-        # The tag is the first 16 hex of SHA-256 over the class, a zero byte
-        # and the value as UTF-8, with no key.
-        for vector in self.vectors:
-            with self.subTest(vector["name"]):
-                self.assertEqual(
-                    sanitize.pseudonym(vector["class"], vector["value"]),
-                    vector["marker"],
-                )
-
-
-class IsMarkerTest(unittest.TestCase):
-    def test_what_removed_writes_is_a_marker(self):
-        self.assertTrue(sanitize.is_marker(sanitize.removed("credential")))
-
-    def test_what_pseudonym_writes_is_a_marker(self):
-        self.assertTrue(sanitize.is_marker(sanitize.pseudonym("account", "alice")))
-
-    def test_the_three_spellings_without_a_word_are_markers(self):
-        # The scanner's, which it writes today and its readers match on, and
-        # the capture chain's and RailDash's, which stored records hold.
-        for spelling in ("[redacted]", "[REDACTED]", "[REDACTED-BY-RAILDASH]"):
-            with self.subTest(spelling):
-                self.assertTrue(sanitize.is_marker(spelling))
-
-    def test_every_marker_the_shared_file_lists_is_one(self):
-        # The Rust reader is held to the same two lists.
-        listed = json.loads(VECTORS.read_text(encoding="utf-8"))
-        self.assertTrue(listed["markers"])
-        self.assertTrue(listed["not_markers"])
-        for value in listed["markers"]:
-            with self.subTest(value):
-                self.assertTrue(sanitize.is_marker(value))
-        for value in listed["not_markers"]:
-            with self.subTest(value):
-                self.assertFalse(sanitize.is_marker(value))
-
-    def test_a_marker_of_a_class_this_module_does_not_write_is_still_one(self):
-        # A reader meets what another writer wrote: a later version, or the
-        # capture side. It reads the shape, not this module's class list.
-        for other in (
-            "[redacted:destination]",
-            "[redacted:detected]",
-            "[pseudonym:destination:0123456789abcdef]",
-        ):
-            with self.subTest(other):
-                self.assertTrue(sanitize.is_marker(other))
-
-    def test_a_real_value_is_not_a_marker(self):
-        # `[::1]` is an address in brackets, and `[unparseable]` is the
-        # scanner saying a URL could not be read: nothing was taken out.
-        for value in ("alice", "", "api.example.com", "[::1]", "[unparseable]"):
-            with self.subTest(value):
-                self.assertFalse(sanitize.is_marker(value))
-
-    def test_a_value_that_only_holds_a_marker_is_not_one(self):
-        for value in (
-            "?[redacted]",
-            "/home/[pseudonym:path-user:0123456789abcdef]/project",
-            " [redacted:credential]",
-            "[redacted:credential]\n",
-        ):
-            with self.subTest(value):
-                self.assertFalse(sanitize.is_marker(value))
-
-    def test_a_malformed_marker_is_not_a_marker(self):
-        for value in (
-            "[redacted:]",
-            "[REDACTED:credential]",
-            "[redacted:Credential]",
-            "[pseudonym:account]",
-            "[pseudonym:account:xyz]",
-            "[pseudonym:account:0123456789ABCDEF]",
-            "[pseudonym:account:0123456789abcde]",
-            "[pseudonym:account:0123456789abcdef0]",
-        ):
-            with self.subTest(value):
-                self.assertFalse(sanitize.is_marker(value))
-
-    def test_a_value_that_is_not_text_is_not_a_marker(self):
-        # A reader walks whatever a JSON document holds.
-        for value in (None, 0, True, ["[redacted]"], {"a": "[redacted]"}):
-            with self.subTest(repr(value)):
-                self.assertFalse(sanitize.is_marker(value))
 
 
 def policy_file(**members) -> bytes:
@@ -759,6 +646,72 @@ def login_sanitizer(action: str = "pseudonym"):
     classes."""
     data = policy_file(classes={"account": action, "path-user": action})
     return sanitize.Sanitizer(parse(data))
+
+
+class PolicyCasesTest(unittest.TestCase):
+    """The settings and policy files of `tests/fixtures/sanitize-policy-v1.json`,
+    which the capture's loader (`src/sanitize.rs`) is held to as well: the two
+    processes read one file, and what stops one has to stop the other."""
+
+    @classmethod
+    def setUpClass(cls):
+        path = ROOT / "tests" / "fixtures" / "sanitize-policy-v1.json"
+        cls.cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
+
+    def load(self, case, directory):
+        """What `load_policy` makes of a case, with the members it warned of
+        and the path of the case's file, where it has one."""
+        env = {}
+        if "switch" in case:
+            env["RAIL_SANITIZE"] = case["switch"]
+        path = Path(directory) / "sanitize.json"
+        if "file" in case:
+            path.write_text(json.dumps(case["file"]), encoding="utf-8")
+        elif "file_text" in case:
+            path.write_text(case["file_text"], encoding="utf-8")
+        operator_path = str(Path(directory) / "absent.json")
+        if case.get("where") == "named":
+            env["RAIL_SANITIZE_POLICY_FILE"] = str(path)
+        elif path.exists():
+            operator_path = str(path)
+        warned: list[str] = []
+        return (lambda: sanitize.load_policy(env, operator_path=operator_path, warn=warned.append)), warned, path
+
+    def test_the_file_has_cases_of_each_kind(self):
+        for kind in ("policy", "off", "stops"):
+            self.assertTrue([case for case in self.cases if kind in case], kind)
+
+    def test_every_case_is_read_as_the_file_says(self):
+        for case in self.cases:
+            with self.subTest(case["name"]), tempfile.TemporaryDirectory() as directory:
+                load, warned, path = self.load(case, directory)
+                if "stops" in case:
+                    with self.assertRaises(sanitize.PolicyError) as refused:
+                        load()
+                    message = str(refused.exception)
+                    self.assertIn(case["stops"], message)
+                    if case.get("where") == "named" or path.exists():
+                        # The error names the file it is about.
+                        self.assertIn(str(path), message)
+                    if "switch" in case:
+                        # A setting made by mistake may be a secret meant for
+                        # another variable, so it is not repeated.
+                        self.assertNotIn(case["switch"], message)
+                elif "off" in case:
+                    self.assertIsNone(load())
+                    self.assertEqual(warned, [])
+                else:
+                    policy, expected = load(), case["policy"]
+                    self.assertEqual(dict(policy.actions), expected["actions"])
+                    self.assertEqual(policy.policy_version, expected["policy_version"])
+                    self.assertEqual(policy.record_step, expected["record_step"])
+                    ignored = expected.get("ignored", [])
+                    self.assertEqual(len(warned), len(ignored))
+                    for name, message in zip(sorted(ignored), warned):
+                        self.assertIn(repr(name), message)
+
+    def test_the_default_policy_leaves_the_record_step_on(self):
+        self.assertTrue(sanitize.parse_policy(None).record_step)
 
 
 class KeptLoginBundleTest(unittest.TestCase):

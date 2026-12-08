@@ -9,6 +9,11 @@ value out of plain sight, and whoever hashes guesses at a login name finds
 it. The word says what kind of value stood there, so a reader can tell a
 credential from a query string without seeing either.
 
+The markers and the pseudonym are `python/rail_sanitize`'s, the part of the
+sanitizer other components share. This module takes them from there and
+keeps what is RailMon's own: the policy, the rules for an evidence bundle
+and the lookup file.
+
 A policy says which classes of value are removed, replaced or kept: the
 default policy shipped beside this module (`sanitize.default.json`), with an
 operator's own file laid over it where there is one. `load_policy` reads
@@ -34,6 +39,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -41,79 +47,46 @@ import stat
 import sys
 from typing import Any, Callable, Iterator, Mapping, NamedTuple
 
-# The kinds of value a rule can name. A writer names one of these and nothing
-# else, because whatever stands in the class position is written to the
-# output. A host or a destination is not among them: its tag has to be made
-# over the spelling a comparison uses, which this module does not know.
-CLASSES = frozenset(
-    {
-        "credential",
-        "person",
-        "query",
-        "account",
-        "path-user",
-    }
-)
 
-# Why a value went that no rule had classified: the detection service found
-# it, or could not check it; a tool's schema does not declare it; or it is a
-# body that was not parsed. A removed value's marker carries one of these
-# where it carries no class. Nothing is ever replaced under one of them.
-REASONS = frozenset({"detected", "unscanned", "undeclared", "body"})
+def _load_rail_sanitize() -> Any:
+    """The markers and the pseudonym, from `python/rail_sanitize`.
 
-# A tag keeps the first 16 hexadecimal characters of the SHA-256, 64 bits:
-# two values of one class share a tag only by chance, among billions of
-# values.
-TAG_HEX = 16
+    They are the part of the sanitizer other components share, so they live
+    in that package. It is loaded by path from the same tree as this file
+    (the checkout, or /opt/railmon in the image, whose Dockerfiles copy it to
+    the same place), never from an installed package, so a scan always
+    writes the markers its own rule pack was cut with.
+    """
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    path = os.path.join(root, "python", "rail_sanitize", "__init__.py")
+    spec = importlib.util.spec_from_file_location("rail_sanitize", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_rail_sanitize = _load_rail_sanitize()
+# Bound here under the names the rest of this module, the scanner and their
+# tests call them by. The classes are the kinds of value a rule can name, and
+# the reasons are why a value went that no rule had classified. A removed
+# value becomes `removed(word)`, a replaced one `pseudonym(cls, value)`, and
+# `is_marker` says whether a string is, whole, one of them.
+CLASSES = _rail_sanitize.CLASSES
+REASONS = _rail_sanitize.REASONS
+TAG_HEX = _rail_sanitize.TAG_HEX
+SCANNER_SPELLING = _rail_sanitize.SCANNER_SPELLING
+STORED_SPELLINGS = _rail_sanitize.STORED_SPELLINGS
+removed = _rail_sanitize.removed
+pseudonym = _rail_sanitize.pseudonym
+is_marker = _rail_sanitize.is_marker
+# The shape of a marker, for the places below that look for one at the start
+# of a longer value or take a pseudonym apart.
+_WORD = _rail_sanitize.WORD_PATTERN
+_MARKER = re.compile(_rail_sanitize.MARKER_PATTERN)
 
 POLICY_VERSION_HEX = 12
 RULES_VERSION_HEX = 12
-
-# Three spellings that carry no word, and that a reader takes for a removed
-# value all the same. The scanner writes the first where it redacts as it
-# collects, and its readers match on it, so it stays. The other two are in
-# records stored before this grammar: the capture chain's and RailDash's.
-SCANNER_SPELLING = "[redacted]"
-STORED_SPELLINGS = frozenset({"[REDACTED]", "[REDACTED-BY-RAILDASH]"})
-
-# The shape of a marker, as a reader knows it. A word is lower-case words
-# joined by hyphens; which words there are is each writer's to say.
-_WORD = r"[a-z]+(?:-[a-z]+)*"
-_MARKER = re.compile(rf"\[redacted:{_WORD}\]|\[pseudonym:{_WORD}:[0-9a-f]{{{TAG_HEX}}}\]")
-
-
-def _require_class(cls: str) -> None:
-    if cls not in CLASSES:
-        # Most likely a real value passed where its class belongs, so the
-        # message does not repeat it.
-        raise ValueError("not a sanitization class")
-
-
-def removed(word: str) -> str:
-    """The marker for a value that was removed and cannot be compared. The
-    word is the value's class, or one of `REASONS` for a value no rule had
-    classified."""
-    if word not in CLASSES and word not in REASONS:
-        # As in `_require_class`: the message does not repeat what was passed.
-        raise ValueError("not a word a removed value's marker carries")
-    return f"[redacted:{word}]"
-
-
-def pseudonym(cls: str, value: str) -> str:
-    """The marker for a value that was replaced. The same value gives the
-    same marker on every host, and another class gives another. The value
-    is hashed exactly as read: a login or a path segment in another case is
-    another login or segment.
-
-    The tag is a SHA-256 with no key. Two scans compare by it, and it keeps
-    a value out of plain sight; it does not keep a login name from whoever
-    hashes a list of likely ones."""
-    _require_class(cls)
-    # The class is hashed in front of the value and ended by a zero byte, so
-    # one string in two classes gives two tags.
-    message = f"{cls}\0{value}".encode("utf-8")
-    tag = hashlib.sha256(message).hexdigest()[:TAG_HEX]
-    return f"[pseudonym:{cls}:{tag}]"
 
 
 def rules_version(data: bytes) -> str:
@@ -136,23 +109,6 @@ def policy_version(schema_version: str, actions: Mapping[str, str]) -> str:
         sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:POLICY_VERSION_HEX]
-
-
-def is_marker(value: Any) -> bool:
-    """Whether `value` is a marker and nothing else: a string that is, whole,
-    one of the two forms or one of the three spellings without a word. A
-    value that only holds a marker, as a path does around its user segment,
-    is not one.
-
-    The shape is read and not `CLASSES`, so a marker from a writer with other
-    words than this module's is known for what it is."""
-    if not isinstance(value, str):
-        return False
-    return (
-        value == SCANNER_SPELLING
-        or value in STORED_SPELLINGS
-        or _MARKER.fullmatch(value) is not None
-    )
 
 
 # ── the settings and the policy ─────────────────────────────────────────────
@@ -198,7 +154,9 @@ ALLOWED_ACTIONS: Mapping[str, frozenset[str]] = {
 
 # The members a policy file has. All are checked for being known; the
 # scanner acts on `schema_version`, `classes` and `lookup_file`, and the rest
-# are for RailMon's capture and its forwarder.
+# are for RailMon's capture and its forwarder. `free_text_detection` is the
+# capture's, and is checked here as the capture checks it, so a file that
+# stops one of the two stops the other.
 POLICY_KEYS = frozenset(
     {
         "schema_version",
@@ -215,7 +173,13 @@ POLICY_KEYS = frozenset(
 # has it is refused (`_names_no_key`).
 KEY_MEMBER = "key_ref"
 
-_SCHEMA_VERSION = re.compile(r"1\.\d+")
+# ASCII digits, as the capture reads them.
+_SCHEMA_VERSION = re.compile(r"1\.[0-9]+")
+
+# The member that turns the capture's record step off, and the one setting
+# it has.
+RECORD_STEP_MEMBER = "free_text_detection"
+RECORD_STEP_SETTING = "enabled"
 
 
 class PolicyError(ValueError):
@@ -225,14 +189,16 @@ class PolicyError(ValueError):
 
 class Policy(NamedTuple):
     """One loaded policy: the action of every class, the two versions that
-    name it, the lookup file where the operator's file names one, and where
-    the policy came from."""
+    name it, the lookup file where the operator's file names one, where the
+    policy came from, and whether the capture's record step is on under it.
+    The scanner does not act on the last."""
 
     actions: Mapping[str, str]
     policy_version: str
     rules_version: str
     lookup_file: str | None = None
     source: str = DEFAULT_SOURCE
+    record_step: bool = True
 
 
 def _warn(message: str) -> None:
@@ -296,6 +262,21 @@ def _login_classes_together(actions: Mapping[str, str]) -> None:
         raise PolicyError("classes: account and path-user are kept together or not at all")
 
 
+def _record_step(document: Mapping[str, Any]) -> bool:
+    """Whether the capture's record step is on: it is unless
+    `free_text_detection.enabled` is false. The member is an object where a
+    file has it, and the setting is true or false where the member has it."""
+    if RECORD_STEP_MEMBER not in document:
+        return True
+    member = document[RECORD_STEP_MEMBER]
+    if not isinstance(member, dict):
+        raise PolicyError(f"{RECORD_STEP_MEMBER} must be an object")
+    enabled = member.get(RECORD_STEP_SETTING, True)
+    if not isinstance(enabled, bool):
+        raise PolicyError(f"{RECORD_STEP_MEMBER}.{RECORD_STEP_SETTING} must be true or false")
+    return enabled
+
+
 def _names_no_key(document: Mapping[str, Any]) -> None:
     if KEY_MEMBER in document:
         # Not ignored like a member this RailMon does not know: a pseudonym
@@ -328,6 +309,7 @@ def default_policy(path: str = SHIPPED_POLICY_PATH) -> tuple[dict[str, Any], byt
         if missing:
             raise PolicyError(f"classes: no action for {', '.join(missing)}")
         _login_classes_together(actions)
+        _record_step(document)
     except PolicyError as exc:
         raise PolicyError(f"{DEFAULT_SOURCE} {path}: {exc}") from exc
     return document, data
@@ -367,6 +349,7 @@ def _policy(
         # default policy. No record carries it yet.
         rules_version=rules_version(shipped_data if data is None else data),
         lookup_file=lookup_file,
+        record_step=_record_step(document),
     )
 
 

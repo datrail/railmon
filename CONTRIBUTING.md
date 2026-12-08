@@ -49,7 +49,19 @@ could not see it because they fed the pairing stage synthetic data.
 
 If you touch the analyzer chain, verify against a probe that emits a real bearer
 token and check the token appears nowhere in the output — in **both** `--mode
-http` and `--mode raw`.
+http` and `--mode raw`. Raw mode does not start while the sanitizer's record
+step is on, so run that half with `RAIL_SANITIZE=off`.
+
+**Nor may the text of a model conversation leave as captured while the record
+step is on.** The step runs in `Sink::emit`, after the two local readers and
+before the file write and the webhook push, on every row shape the sink
+writes. If you touch it, `src/model_api.rs` or a row's shape, run
+`tests/record_step_acceptance.py` (as root, against the built collector): it
+replays planted values through the single-target loop and through keyed
+capture and reads both outputs. A text rule lives twice, in
+`python/rail_sanitize` and in `src/sanitize.rs`, held together by
+`python/rail_sanitize/vectors.json`: change both with a case there, and move
+`TEXT_RULES_VERSION` in both.
 
 ## Development
 

@@ -16,6 +16,11 @@ RUN mkdir -p src && echo 'fn main() {}' > src/main.rs \
     && rm -rf src
 
 COPY src/ ./src/
+# The source builds in two files from outside src/ (`include_str!` in
+# src/sanitize.rs), each the one the scanner reads, so the two hold one copy:
+# the key shapes of the sanitizer's text rules, and the default policy.
+COPY python/rail_sanitize/key-shapes.json ./python/rail_sanitize/key-shapes.json
+COPY tools/scan/sanitize.default.json ./tools/scan/sanitize.default.json
 # cargo skips a rebuild when only mtime changed, so touch the real entrypoint to
 # force it — otherwise the stub above is what gets shipped.
 RUN touch src/main.rs && cargo build --release --locked
@@ -150,6 +155,11 @@ COPY schemas/evidence-bundle-v1.schema.json schemas/evidence-bundle-v2.schema.js
 # relative to tools/ as in the checkout. Only that one file: the rest of the
 # package is its consumers', not the scanner's.
 COPY python/asp_spelling/asp_redaction.py /opt/railmon/python/asp_spelling/asp_redaction.py
+# The markers and the pseudonym live in the rail_sanitize package, which other
+# components share, and tools/scan/sanitize.py loads it by path the same way.
+# The module, and the key shapes it reads as it is loaded: without that file
+# the module does not load. Its vectors and its tests are not read at run time.
+COPY python/rail_sanitize/__init__.py python/rail_sanitize/key-shapes.json /opt/railmon/python/rail_sanitize/
 COPY entrypoint.sh /usr/local/bin/railmon
 RUN chmod +x /usr/local/bin/railmon /opt/railmon/tools/local-demo/run_local_demo.sh
 
