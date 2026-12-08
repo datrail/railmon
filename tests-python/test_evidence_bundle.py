@@ -1187,8 +1187,9 @@ class ObservedListenersBundleTest(unittest.TestCase):
         # container's harness config (DR-324); pack 22 keeps each
         # operation's parameters, request body and responses (RC-588); pack 23
         # has every bundle state the sanitization policy it passed, and
-        # sanitizes it by default (DR-345).
-        self.assertEqual(self.bundle(None)["rule_pack_version"], 23)
+        # sanitizes it by default (DR-345); pack 24 reads an agent no
+        # profile matches with the generic reader (RC-558).
+        self.assertEqual(self.bundle(None)["rule_pack_version"], 24)
 
     def test_the_method_and_notes_name_the_probe_that_wrote_the_file(self):
         # DR-170: `railmon listen` writes "probe": "agentsight" in its start

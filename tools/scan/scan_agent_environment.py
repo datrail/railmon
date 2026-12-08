@@ -1272,15 +1272,35 @@ def mcp_inventory_entries(servers: Any, source: str) -> list[dict[str, Any]]:
                 "source": source,
                 # Which of the server's tools the agent may use (DR-218):
                 # widening the allow list changes what it can do.
-                "include_tools": mcp_tool_list(spec.get("includeTools")),
-                "exclude_tools": mcp_tool_list(spec.get("excludeTools")),
+                "include_tools": mcp_tool_list(server_tool_rule(spec, "include")),
+                "exclude_tools": mcp_tool_list(server_tool_rule(spec, "exclude")),
             }
         )
     return inventory
 
 
+# How an MCP server's config spells its tool allow and deny lists: Claude
+# Code's and Gemini CLI's includeTools/excludeTools, Codex CLI's
+# enabled_tools/disabled_tools, and Hermes Agent's tools: {include, exclude}.
+SERVER_TOOL_RULE_KEYS = {
+    "include": ("includeTools", "include_tools", "enabled_tools", "enabledTools"),
+    "exclude": ("excludeTools", "exclude_tools", "disabled_tools", "disabledTools"),
+}
+
+
+def server_tool_rule(spec: dict[str, Any], rule: str) -> Any:
+    """A server's include or exclude list as its config spells it (the first
+    of SERVER_TOOL_RULE_KEYS present, else tools.include/tools.exclude), or
+    None when it has none."""
+    for key in SERVER_TOOL_RULE_KEYS[rule]:
+        if key in spec:
+            return spec[key]
+    tools = spec.get("tools")
+    return tools.get(rule) if isinstance(tools, dict) else None
+
+
 def mcp_tool_list(value: Any) -> list[str] | None:
-    """A server's `includeTools`/`excludeTools`, as a sorted set of tool names.
+    """A server's include or exclude list (server_tool_rule), as a sorted set of tool names.
 
     None when the config has no such list, which means no restriction and is
     not the same as an empty one; a value that is not a list of names is not
@@ -1878,7 +1898,10 @@ def mcp_probe_plan(
         name, url = (env or {}).get(ENV_MCP_NAME_KEY), (env or {}).get(ENV_MCP_URL_KEY)
         if name and url and name not in profile_servers:  # else the profile's, below
             plan.append((name, {"url": url}, "environment", ("environment", "environment")))
-    plan.extend((name, spec, label, (label, "harness_profile")) for name, spec in profile_servers.items())
+    # The generic reader's servers (an agent no profile matched) are its own
+    # kind: no profile declared them.
+    kind = "generic_reader" if label == "generic reader" else "harness_profile"
+    plan.extend((name, spec, label, (label, kind)) for name, spec in profile_servers.items())
     return plan
 
 
@@ -1905,7 +1928,9 @@ def declared_servers(declared: dict[str, Any] | None) -> tuple[dict[str, dict[st
     value = declared.get("value")
     servers = {str(name): spec for name, spec in value.items() if isinstance(spec, dict)} \
         if isinstance(value, dict) else {}
-    return servers, f"{declared.get('harness') or 'harness'} profile", bool(declared.get("exclusive"))
+    harness = declared.get("harness") or "harness"
+    label = "generic reader" if harness == "generic" else f"{harness} profile"
+    return servers, label, bool(declared.get("exclusive"))
 
 
 # A skill's source_type, a closed set (DR-264, Eason 2026-10-29): an MCP
@@ -2171,7 +2196,7 @@ TOOL_SCHEMA_TOOL_INDENT = 16
 # config file (`source` is its path, config_origin), the environment's
 # AGENT_MCP_NAME/AGENT_MCP_URL, or a harness profile's own declaration
 # (pod mode, RC-531).
-TOOL_SCHEMA_SOURCE_KINDS = frozenset({"file", "environment", "harness_profile"})
+TOOL_SCHEMA_SOURCE_KINDS = frozenset({"file", "environment", "harness_profile", "generic_reader"})
 # What a tool_schemas tool keeps besides its name, and what the size caps
 # leave out first.
 TOOL_SCHEMA_DROPPABLE = ("description", "inputSchema", "annotations")

@@ -137,7 +137,30 @@ def read_declared_mcp_servers(context: dict[str, Any], config_paths: list[Path],
     harness_reader = reader()
     agent = agent_view(subject)
     profile = harness_reader.harness_reader_for(profiles() if known_profiles is None else known_profiles, agent)
-    spec = (profile or {}).get("fields", {}).get("mcp_servers_declared")
+    if profile is None:
+        # The generic reader's servers (RC-558) from the harness's own config
+        # files (config.yaml, config.toml), found by discovery. A .mcp.json's
+        # are left out: the probe reads those itself (mcp_config_paths).
+        generic_module = harness_reader._generic_reader()
+        generic = generic_module.GenericReader(
+            harness_reader, harness_reader.with_derived({"harness": harness_reader.GENERIC_HARNESS}, agent),
+            PodSources(subject.get("root"), config_paths), [str(p) for p in config_paths], False,
+            harness_reader.loads_json)
+        walk = generic_module._Walk(harness_reader.is_credential_key)
+        for shown, path in generic._top_level_json():
+            doc = generic._parse(shown, path)
+            if doc is not harness_reader._MISSING:
+                walk.document(shown, doc)
+        merged: dict[str, Any] = {}
+        for _, _, servers in reversed(walk.mcp):
+            merged.update(servers)
+        if not merged:
+            return None
+        return {"status": "ANSWERED", "harness": harness_reader.GENERIC_HARNESS,
+                "source": [f"{shown} ({where})" for shown, where, _ in walk.mcp],
+                "value": {str(name): {key: server[key] for key in PROBE_SPEC_KEYS if key in server}
+                          for name, server in merged.items() if isinstance(server, dict)}}
+    spec = profile.get("fields", {}).get("mcp_servers_declared")
     if spec is None:
         return None
     # read_harness_fields' own steps for one config field, without its
@@ -156,7 +179,13 @@ def read_declared_mcp_servers(context: dict[str, Any], config_paths: list[Path],
 
 
 def profiles() -> list[dict[str, Any]]:
-    """The harness profiles shipped with the scanner (gke/sidecar/harness/profiles)."""
+    """The harness profiles shipped with the scanner (gke/sidecar/harness/profiles).
+    RAIL_HARNESS_PROFILES=off gives none, so every agent is read by the
+    generic reader: a measure of how far discovery reaches without them."""
+    import os
+
+    if (os.environ.get("RAIL_HARNESS_PROFILES") or "").strip().lower() in ("off", "0", "false", "no"):
+        return []
     return reader().load_profiles()
 
 

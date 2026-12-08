@@ -201,7 +201,15 @@ BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # bundles' statements before their attributes, so another policy is one
 # mismatch and not a change in every value it touches. The rules of DR-342
 # ship with this pack.
-RULE_PACK_VERSION = 23
+# Pack 24 (RC-558): in pod mode the generic reader answers an agent no
+# harness profile matches (Hermes Agent, Codex CLI): its declared MCP servers
+# are probed for tool_schemas, source_kind generic_reader; tool calls are
+# read from JSONL and SQLite transcripts (a WAL database with its -wal, a
+# Responses API call as namespace__name). mcp_servers_declared's
+# include_tools/exclude_tools read Codex CLI's enabled_tools/disabled_tools
+# and Hermes Agent's tools.include/exclude. gke-scan's http_operations keeps
+# a sidecar BLIND that names a gap over its own ABSENT.
+RULE_PACK_VERSION = 24
 
 # The value shape of observed_file_access (DR-154), published in the v1
 # schema as `$defs.file_access_value`, which the v1 walk applies to an

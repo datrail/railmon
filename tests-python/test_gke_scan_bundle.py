@@ -400,6 +400,19 @@ class MergeTest(BuildCase):
         merged = bundle_mod.merge_http_operations(blind, 100.0, absent, 200.0, 0, spec, b)
         self.assertEqual((merged["status"], merged["note"]), ("ABSENT", mcp.NO_SERVER_NOTE))
 
+        # Unless the sidecar's BLIND names a gap: a server it found that
+        # needs a credential, or didn't answer, isn't made ABSENT by
+        # gke-scan finding none in the cluster (the kind suite's mcp-locked
+        # and mcp-unreachable), whichever is newer.
+        for reason, note in (("PRIVATE_STORE", "needs a credential, not public: http://mcp-locked:8080"),
+                             ("NO_SOURCE_ACCESS", "no answer: http://mcp-nowhere:8080")):
+            gap = evidence._blind(reason, "declared", note=note)
+            for sidecar_at in (100.0, 300.0):
+                merged = bundle_mod.merge_http_operations(gap, sidecar_at, absent, 200.0, 0, spec, b)
+                self.assertEqual((merged["status"], merged["reason"], merged["note"]), ("BLIND", reason, note))
+                self.assertEqual((merged["tier"], merged["method"]),
+                                 ("interrogated", bundle_mod.HTTP_OPERATIONS_METHOD))
+
     def test_a_skipped_external_destination_the_sidecar_answered_is_the_sidecars(self):
         spec = scanner._spec_probe()
         b = bundle_mod.builders()

@@ -228,6 +228,18 @@ class NoProfileTest(AgentRoot):
         self.assertEqual([(s["server"], s["source"]) for s in servers], [("finretail", str(self.volume / ".mcp.json"))])
         self.assertEqual(attribute["status"], "ANSWERED")
 
+    def test_a_server_the_generic_reader_found_is_of_its_own_kind(self):
+        # Seen on GKE: Codex CLI's config.toml servers were labelled harness_profile.
+        with FakeMcpServer(TOOLS) as server:
+            self.write("/home/agent/.codex/config.toml", f'[mcp_servers.finretail]\nurl = "{server.url}"\n')
+            subject = {"root": str(self.root), "cmdline": "/usr/local/bin/codex app-server",
+                       "env": {"HOME": "/home/agent", "CODEX_HOME": "/home/agent/.codex"}}
+            declared, _, servers, attribute = self.probe(subject)
+        self.assertEqual(declared["harness"], "generic")
+        self.assertEqual([(s["server"], s["source"], s["source_kind"]) for s in servers],
+                         [("finretail", "generic reader", "generic_reader")])
+        self.assertEqual(attribute["status"], "ANSWERED")
+
     def test_without_an_agent_process_nothing_is_declared(self):
         self.assertIsNone(pod_mode.declared_mcp_servers({"mode": "pod", "subject": None, "config_paths": []}))
 

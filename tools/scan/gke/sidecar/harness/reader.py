@@ -95,6 +95,11 @@ CREDENTIAL_KEYS = frozenset({
     "credential", "credentials", "password", "passwords", "passwd", "pwd", "passphrase",
     "secret", "secrets", "token", "tokens", "key", "keys", "apikey", "apikeys",
 })
+# A map of headers under any name (Codex CLI's http_headers and
+# env_http_headers, a requestHeaders) is a container like headers: a header
+# such as X-Custom or Ocp-Apim-Subscription-Key carries a credential its name
+# doesn't announce.
+CREDENTIAL_CONTAINER_ENDINGS = ("headers",)
 CREDENTIAL_KEY_ENDINGS = ("apikey", "apikeys", "secretkey", "privatekey", "privatekeys", "accesskey", "token",
                           "secret", "secrets", "password", "passwords", "passwd", "passphrase", "credential",
                           "credentials", "cookie", "cookies", "authorization")
@@ -112,7 +117,8 @@ def _folded(key: Any) -> str:
 def is_credential_container(key: Any) -> bool:
     """Whether a key names something that holds credentials as a whole,
     whatever its value's shape: env, headers, secrets, credentials, auth."""
-    return _folded(key) in CREDENTIAL_KEYS
+    name = _folded(key)
+    return name in CREDENTIAL_KEYS or name.endswith(CREDENTIAL_CONTAINER_ENDINGS)
 
 
 def is_credential_key(key: Any) -> bool:
@@ -120,7 +126,7 @@ def is_credential_key(key: Any) -> bool:
     AUTH_TOKEN, client_secret, privateKeyPem, ... but not github-auth,
     keycloak, maxTokens."""
     name = _folded(key)
-    return (name in CREDENTIAL_KEYS or name.endswith(CREDENTIAL_KEY_ENDINGS)
+    return (is_credential_container(key) or name.endswith(CREDENTIAL_KEY_ENDINGS)
             or any(stem in name for stem in CREDENTIAL_KEY_STEMS))
 _VAR = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
 
