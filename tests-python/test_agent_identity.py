@@ -694,6 +694,14 @@ class McpInventoryTest(unittest.TestCase):
         # A tool name is shipped like a server name: key-shaped text redacted.
         leaked = inventory({"includeTools": ["sk-live-abc123def456ghi789"]})
         self.assertNotIn("sk-live-abc123def456ghi789", repr(leaked))
+        # Other harnesses' spellings (seen on GKE: Codex CLI's disabled_tools
+        # was in tool_allow_deny but not here): Codex CLI's, Hermes Agent's.
+        codex = inventory({"enabled_tools": ["getQuote"], "disabled_tools": ["sellStock", "buyStock"]})
+        self.assertEqual((codex["include_tools"], codex["exclude_tools"]), (["getQuote"], ["buyStock", "sellStock"]))
+        hermes = inventory({"tools": {"include": ["getQuote"], "exclude": ["buyStock"]}})
+        self.assertEqual((hermes["include_tools"], hermes["exclude_tools"]), (["getQuote"], ["buyStock"]))
+        # A tools list (definitions, not a rule) is no restriction.
+        self.assertIsNone(inventory({"tools": [{"name": "getQuote"}]})["include_tools"])
 
     def test_the_skills_view_of_the_same_file_is_redacted_too(self):
         """These skills are POSTed to the control plane, not just written locally.

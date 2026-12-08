@@ -293,6 +293,14 @@ def _served(entry: dict[str, Any]) -> bool:
     return entry.get("status") in ("ANSWERED", "PARTIAL")
 
 
+def _fallback_rank(attribute: dict[str, Any]) -> float:
+    """_rank, with a BLIND that names a gap just ahead of ABSENT (see
+    merge_http_operations)."""
+    if attribute.get("status") == "BLIND" and attribute.get("reason") != "NOT_COLLECTED_BY_PACK":
+        return _rank("ABSENT") - 0.5
+    return _rank(attribute.get("status"))
+
+
 def merge_http_operations(sidecar: Any, sidecar_at: float, cluster: dict[str, Any], cluster_at: float,
                           servers: int, spec: Any, b: dict[str, Callable[..., dict[str, Any]]]) -> dict[str, Any]:
     """The report's http_operations and gke-scan's, merged by destination."""
@@ -316,9 +324,15 @@ def merge_http_operations(sidecar: Any, sidecar_at: float, cluster: dict[str, An
         merged = mcp_servers().http_operations_from(destinations, servers, spec, b)
     else:
         # Neither has a destination: the better of the two answers (ties to
-        # the newer), as each side worked it out.
+        # the newer), as each side worked it out. One exception: a BLIND
+        # that names a gap (a server that needs a credential, one that didn't
+        # answer) beats an ABSENT. The sidecar's BLIND keeps no destination
+        # entries when none served a spec, and gke-scan's ABSENT says only
+        # that it found no server in the cluster: it doesn't make a server
+        # the agent declares and couldn't read go away. A BLIND that only
+        # says it didn't look (NOT_COLLECTED_BY_PACK) still loses to it.
         sides = [(cluster, cluster_at)] + ([(sidecar, sidecar_at)] if isinstance(sidecar, dict) else [])
-        merged = copy.deepcopy(min(sides, key=lambda side: (_rank(side[0].get("status")), -side[1]))[0])
+        merged = copy.deepcopy(min(sides, key=lambda side: (_fallback_rank(side[0]), -side[1]))[0])
     merged["method"] = HTTP_OPERATIONS_METHOD
     merged["tier"] = "interrogated"
     return merged

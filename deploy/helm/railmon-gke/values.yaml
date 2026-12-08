@@ -57,6 +57,14 @@ sidecar:
   intervalSeconds: 3600
   # To be confirmed by the overhead benchmark (RC-525). Explicit, since
   # Autopilot gives a container with none 500m CPU and 2Gi.
+  #
+  # No ephemeral-storage limit: the kubelet takes a pod's storage limit as the
+  # sum of the limits its containers declare, so the sidecar's would become
+  # the whole pod's when the agent declares none, and an agent writing more
+  # than it to an emptyDir or its own layer (Codex CLI's home is over 100 MB
+  # idle) would be evicted for having the sidecar. The sidecar's writes are
+  # capped by its /tmp volume's sizeLimit (tmpSizeLimit) and its read-only
+  # root filesystem instead.
   resources:
     requests:
       cpu: 50m
@@ -64,7 +72,6 @@ sidecar:
       ephemeral-storage: 64Mi
     limits:
       memory: 256Mi
-      ephemeral-storage: 64Mi
   # Put the text of the agent's system prompt files in the bundle
   # (system_prompt_text). Off: only which files exist (system_prompt_present).
   collectSystemPrompt: false
