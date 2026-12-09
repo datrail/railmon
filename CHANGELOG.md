@@ -16,6 +16,7 @@ Each PR adds its line under `## Unreleased`.
 ### Added
 
 - `railmon scan --mode docker --container a,b,c` scans and registers several containers in one run, and on every `--interval` tick (DR-375). Each container's local output files carry its name before the extension (`features.agent-a.json`); one failing doesn't stop the rest, and the run exits non-zero. `--sandbox-name`, `--agent-key`, `--target-manifest` and the probe files (`--listen-file`, `--files-file`, `--observed-file`, `--file-content-dir`, `--capture-file`, and their variables) name one agent, so they are refused with several containers. A compose service can now run the image's own entrypoint (`command: [scan, …]`) instead of a shell loop. No bundle changes, so no rule pack bump.
+- The evidence bundle's envelope carries `redaction_version`, the URL redaction rule its values passed (`asp_redaction.REDACTION_VERSION`, now 1), beside `rule_pack_version` (DR-366). The scanner's v1 bundle, its v2 collection and gke-scan's bundle all carry it, and `compose_evidence_bundle_v2.py` keeps the one its sources name. Both schemas accept it as an optional integer, so a bundle without it still validates. It changes no attribute, so it needs no bump of its own. Rail Center reads it, in place of mapping rule packs to redaction versions, once its envelope accepts it.
 
 ### Changed
 
