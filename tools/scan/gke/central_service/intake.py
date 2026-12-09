@@ -11,7 +11,11 @@ gke-scan) as a bearer token. Before anything is kept:
 2. **The size.** At most 4 MB (MAX_BUNDLE_BYTES), by Content-Length, checked
    before the body is read (413; 411 without a length).
 3. **The bundle.** A JSON object with `bundle_version` 1: only v1 is taken
-   (422 otherwise).
+   (422 otherwise). Beside it, the agent's `probe_trust` (a PEM string of at
+   most 64 KB) and `probe_route` (an object), RC-619, or neither (422 for
+   any other shape). Both are kept beside the report and stripped from it:
+   gke-scan uses them only for that agent's own spec probes, which carry no
+   credentials, and nothing of them goes to Rail Center.
 4. **The key and the pod.** The bundle's `host_id` is this cluster's name, the
    namespace in its `sandbox_name` (namespace/workload) is the token's, and
    the pod UID in its `agent_instance` is the token's (403 if any differs). The
@@ -66,6 +70,12 @@ from urllib.parse import parse_qsl, urlsplit
 
 REGISTER_PATH = "/v1/agents/register"
 MAX_BUNDLE_BYTES = 4 * 1024 * 1024
+# RC-619: beside a bundle, the agent's probe trust (PEM, at most
+# sidecar/probe_net.py's TRUST_MAX_BYTES) and route, for gke-scan's probes of
+# that agent's destinations alone; stripped before the report is kept.
+PROBE_TRUST = "probe_trust"
+PROBE_ROUTE = "probe_route"
+PROBE_TRUST_MAX_BYTES = 64 * 1024
 BUNDLE_VERSION = 1
 SCAN_LABEL = "rail.datrail.io/scan"
 # How long a sidecar may take to send its request, so a slow or stalled
@@ -188,6 +198,12 @@ class Intake:
             return refusal(422, "the body isn't JSON")
         if not isinstance(bundle, dict):
             return refusal(422, "the body isn't a JSON object")
+        probe_trust, probe_route = bundle.get(PROBE_TRUST), bundle.get(PROBE_ROUTE)
+        if probe_trust is not None and (not isinstance(probe_trust, str) or len(probe_trust) > PROBE_TRUST_MAX_BYTES):
+            return refusal(422, f"{PROBE_TRUST} is a string of at most {PROBE_TRUST_MAX_BYTES} bytes",
+                           f"{PROBE_TRUST} refused: 422")
+        if probe_route is not None and not isinstance(probe_route, dict):
+            return refusal(422, f"{PROBE_ROUTE} is an object", f"{PROBE_ROUTE} refused: 422")
         version = bundle.get("bundle_version")
         if version != BUNDLE_VERSION or isinstance(version, bool):
             return refusal(422, f"only bundle_version {BUNDLE_VERSION} is taken",
@@ -248,7 +264,11 @@ class Intake:
             self._in_flight.add(uid)
         try:
             bundle = json.loads(data)
-            self.reports.put(uid, identity.namespace, identity.pod_name, bundle["sandbox_name"], bundle)
+            # The probe trust and route are kept beside the report, never in
+            # it: nothing of them goes on to Rail Center.
+            probe_trust, probe_route = bundle.pop(PROBE_TRUST, None), bundle.pop(PROBE_ROUTE, None)
+            self.reports.put(uid, identity.namespace, identity.pod_name, bundle["sandbox_name"], bundle,
+                             probe_trust, probe_route)
             return Answer(202, ACCEPTED, log="kept as the pod's latest report: 202")
         finally:
             with self._lock:

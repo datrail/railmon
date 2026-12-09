@@ -26,6 +26,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import socket
 import sys
 import tarfile
 import threading
@@ -854,6 +855,142 @@ class SpecProbeTest(McpTestCase):
         self.assertNotEqual(attribute["status"], "ANSWERED")
         self.assertTrue(redirecting.requests)
         self.assertEqual(target.requests, [], "the other host is never asked")
+
+
+def no_env_url(agent: dict[str, Any]) -> dict[str, Any]:
+    """The agent with AGENT_MCP_URL left out, so its servers come from its report alone."""
+    container = agent["spec"]["containers"][0]
+    container["env"] = [var for var in container["env"] if var["name"] != "AGENT_MCP_URL"]
+    return agent
+
+
+class RecordingNetwork:
+    """A probe network (probe_net.ProbeNetwork's shape) that records each opener it makes."""
+
+    def __init__(self) -> None:
+        self.real = scanner._gke("probe_net").ProbeNetwork()
+        self.openers: list[Any] = []
+
+    def opener(self, *handlers: Any) -> Any:
+        made = self.real.opener(*handlers)
+        self.openers.append(made)
+        return made
+
+
+class DeclaredServersTest(SpecProbeTest):
+    """RC-619: gke-scan reads the servers the agent declares (its sidecar
+    report's mcp_servers_declared), inside the cluster and out of it."""
+
+    def test_a_declared_server_that_matches_a_service_is_found_without_an_env_url(self):
+        declared = [{"name": "finretail", "url": "http://finretail-mcp-server:23004/mcp"}]
+        attributes = self.attributes(no_env_url(recorded_agent()), [mcp_pod("p", self.image())], declared=declared)
+        [entry] = attributes["tool_capability_envelope"]["value"]
+        self.assertEqual((entry["server"], entry["configured_by"]),
+                         ("gke-test/finretail-mcp-server", "mcp_servers_declared: finretail"))
+
+    def test_an_external_server_is_asked_by_default_and_its_upstreams_only_with_the_flag(self):
+        server, upstream = self.service("spec"), self.service("spec")
+        declared = [{"name": "outside", "url": f"{server.url}/mcp"}]
+        listings = {server.url: {"image": "r.example/x@sha256:" + "a" * 64, "source": None,
+                                 "upstreams": [upstream.url]}}
+        attributes = self.attributes(no_env_url(recorded_agent()), [], spec=LoopbackSpec(), declared=declared,
+                                     listings=listings)
+        asked = self.destination(attributes, server.url)
+        self.assertEqual((asked["status"], asked["via"], asked["servers"]), ("ANSWERED", "external", [server.url]))
+        self.assertTrue(server.requests)
+        self.assertEqual(upstream.requests, [], "an outside server's upstream waits for --probe-external")
+        self.assertIn(f"not asked, outside the cluster (--probe-external asks them): {upstream.url}",
+                      attributes["http_operations"]["note"])
+
+    def test_one_origin_declared_twice_is_one_server(self):
+        server = self.service("spec")
+        declared = [{"name": "a", "url": f"{server.url}/mcp"}, {"name": "b", "url": f"{server.url}/other"}]
+        attributes = self.attributes(no_env_url(recorded_agent()), [], spec=LoopbackSpec(), declared=declared)
+        self.assertEqual(attributes["tool_capability_envelope"]["status"], "BLIND")
+        self.assertEqual(attributes["tool_capability_envelope"]["note"].count(server.url), 1)
+
+    def test_an_unlisted_external_servers_envelope_is_blind_with_a_note(self):
+        server = self.service("spec")
+        declared = [{"name": "outside", "url": f"{server.url}/mcp"}]
+        envelope = self.attributes(no_env_url(recorded_agent()), [], spec=LoopbackSpec(),
+                                   declared=declared)["tool_capability_envelope"]
+        self.assertEqual((envelope["status"], envelope["reason"]), ("BLIND", "NO_SOURCE_ACCESS"))
+        self.assertIn(f"{server.url}: {mcp.EXTERNAL_NO_IMAGE_NOTE}", envelope["note"])
+
+    def test_a_listed_external_servers_image_is_read_for_its_envelope(self):
+        server = self.service("spec")
+        declared = [{"name": "outside", "url": f"{server.url}/mcp"}]
+        listings = mcp.parse_external_servers(json.dumps([{"url": server.url, "image": self.image(),
+                                                           "source": "github.com/railxia/x@8f9d2ce#mcp-server"}]))
+        envelope = self.attributes(no_env_url(recorded_agent()), [], spec=LoopbackSpec(), declared=declared,
+                                   listings=listings)["tool_capability_envelope"]
+        self.assertEqual(envelope["status"], "ANSWERED")
+        [entry] = envelope["value"]
+        self.assertEqual(entry["server"], server.url)
+        self.assertEqual([t["tool"] for t in entry["tools"]], [t["tool"] for t in RESEARCH_TOOLS])
+
+    def test_a_network_refusal_is_blind_and_names_spec_targets(self):
+        with socket.socket() as sock:   # a port nothing listens on
+            sock.bind(("127.0.0.1", 0))
+            closed = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        declared = [{"name": "outside", "url": f"{closed}/mcp"}]
+        attribute = self.attributes(no_env_url(recorded_agent()), [], spec=LoopbackSpec(),
+                                    declared=declared)["http_operations"]
+        self.assertEqual((attribute["status"], attribute["reason"]), ("BLIND", "NO_SOURCE_ACCESS"))
+        self.assertIn(f"no answer: {closed}", attribute["note"])
+        self.assertIn("networkPolicy.specTargets", attribute["note"])
+        # Beside a server that answers, the attribute is PARTIAL and the entry says it.
+        server = self.service("spec")
+        self.pool = scanner._probe_pool().ProbePool(workers=4)
+        self.addCleanup(self.pool.close)
+        both = self.attributes(no_env_url(recorded_agent()), [], spec=LoopbackSpec(),
+                               declared=declared + [{"name": "up", "url": f"{server.url}/mcp"}])
+        self.assertEqual(both["http_operations"]["status"], "PARTIAL")
+        self.assertIn("networkPolicy.specTargets", self.destination(both, closed)["note"])
+
+    def test_the_agents_probe_network_carries_every_spec_probe(self):
+        server = self.service("spec")
+        network = RecordingNetwork()
+        attributes = self.attributes(no_env_url(recorded_agent()), [], spec=LoopbackSpec(),
+                                     declared=[{"name": "outside", "url": f"{server.url}/mcp"}], network=network)
+        self.assertEqual(self.destination(attributes, server.url)["status"], "ANSWERED")
+        self.assertEqual(len(network.openers), 1)
+
+    def test_a_declared_value_that_isnt_a_list_of_servers_is_skipped(self):
+        for declared in (None, {"finretail": {"url": "http://x"}}, ["http://x"], [{"url": 7}], [{"url": "ftp://x"}]):
+            with self.subTest(declared=declared):
+                self.assertEqual(mcp.declared_urls(declared), [])
+
+
+class ExternalListingTest(unittest.TestCase):
+    DIGEST = "r.example/proj/mcp@sha256:" + "b" * 64
+
+    def test_entries_are_kept_by_origin(self):
+        listings = mcp.parse_external_servers(json.dumps([
+            {"url": "https://mcp.example.com/finretail/mcp", "image": self.DIGEST, "source": "github.com/a/b@1",
+             "upstreams": ["https://api.example.com/v1"]}]))
+        self.assertEqual(listings, {"https://mcp.example.com": {"image": self.DIGEST, "source": "github.com/a/b@1",
+                                                                "upstreams": ["https://api.example.com/v1"]}})
+
+    def test_a_malformed_file_or_entry_is_refused(self):
+        bad = [
+            ("{", "not JSON"),
+            ("{}", "a list of entries"),
+            ('["x"]', "an object"),
+            (json.dumps([{"url": "https://a", "image": DIGEST_PLACEHOLDER, "extra": 1}]), "unknown key"),
+            (json.dumps([{"url": "mcp.example.com", "image": DIGEST_PLACEHOLDER}]), "url is an http"),
+            (json.dumps([{"url": "https://a", "image": "r.example/x:latest"}]), "by digest"),
+            (json.dumps([{"url": "https://a", "image": DIGEST_PLACEHOLDER}] * 2), "listed twice"),
+            (json.dumps([{"url": "https://a", "image": DIGEST_PLACEHOLDER, "source": ""}]), "source"),
+            (json.dumps([{"url": "https://a", "image": DIGEST_PLACEHOLDER, "upstreams": ["x"]}]), "upstreams"),
+        ]
+        for text, message in bad:
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(ValueError, message):
+                    mcp.parse_external_servers(text.replace(DIGEST_PLACEHOLDER, self.DIGEST))
+
+
+DIGEST_PLACEHOLDER = "<digest>"
 
 
 class EnvelopeTest(unittest.TestCase):

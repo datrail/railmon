@@ -86,7 +86,9 @@ that gets through stores the same state as the scan would have.
 gke-scan serves a certificate from the chart's own CA. `--center-ca-file`
 (or `RAIL_CENTER_CA_FILE`) names that CA as a PEM file, and the post to
 `--center-url` trusts it beside the system store. Only that post does: the
-MCP and spec probes, RailDash and the metadata server keep the system store.
+MCP and spec probes trust what the agent trusts
+([below](#trust-and-route-rc-619)), and RailDash and the metadata server
+keep the system store.
 The file is read on every post, so a rotated CA is picked up without a
 restart; one that can't be read fails the post before anything is sent.
 
@@ -344,6 +346,41 @@ overhead benchmark (RC-525).
 | `BLIND`, `NOT_COLLECTED_BY_PACK` | a self or docker scan: only the sidecar probes specs |
 | `BLIND`, `tool_schemas`' reason | no MCP server found at all, and `tool_schemas` is `BLIND` or `FAILED` with no server: the servers the destinations come from weren't established (a profile that couldn't read the MCP config, or a harness no profile matches with none) |
 | `ABSENT` | no HTTP destination (no MCP server, or only command servers and URLs carrying a credential, none with an origin to ask), or none serves a spec |
+
+### Trust and route (RC-619)
+
+The MCP and spec probes ask what the agent asks, so they trust and route as
+the agent does, found rather than configured
+([`probe_net.py`](probe_net.py)). Trust is the scanner's own store plus the
+CA files the agent's environment names (`NODE_EXTRA_CA_CERTS`,
+`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and each file in
+`SSL_CERT_DIR`'s directories) and its image's system bundle (the Debian, RHEL,
+Alpine and SUSE paths), each read through the agent's root, a mounted volume
+included and never its `/proc`, `/sys` or `/dev`. A missing file, or one with
+no PEM certificate, is skipped with a note. `RAIL_PROBE_CA_FILE`, in the
+sidecar's own environment (the chart's `probeCa`), adds a CA the agent trusts
+some other way; set but unreadable or holding no certificate (its ConfigMap
+missing from the namespace, say: the volume is optional, so the agent's pod
+still starts), the probes go on with the agent's trust and the
+`tool_schemas` and `http_operations` notes say so. The agent's environment
+can't set it.
+
+The route is the agent's `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY` (upper
+case first, then lower; `ALL_PROXY` where the other is unset) and
+`NO_PROXY` (`*`, a host, `.suffix`, `*.suffix` or a bare domain with its
+subdomains, an address or a CIDR, ports ignored). An https destination goes
+through the proxy with CONNECT, so TLS is end to end; an http one is sent to
+the proxy with its absolute URL. A proxy with credentials in its URL, or with
+a scheme other than http or https, isn't used, with a note that never repeats
+it. The sidecar's own proxy variables are never read.
+
+What the probes found goes to gke-scan beside the bundle, on that post only:
+`probe_trust`, the certificates beyond the scanner's own store as PEM, at most
+64 KB (those past it are left out, with a note), and `probe_route`, the
+proxies used. gke-scan's probes for the same agent use both, and they never
+reach Rail Center ([the intake](../central_service/README.md#sidecar-intake-rc-515)).
+`tests-python/test_probe_net.py` covers it, with a CA, a TLS server and a
+CONNECT proxy made for the run.
 
 ### The probe pool and the scan deadline
 

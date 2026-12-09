@@ -56,6 +56,7 @@ Before anything is kept, gke-scan checks, in order:
 | The pod UID in `agent_instance` is the token's | 403 |
 | The token's pod still exists with that UID and is labeled `rail.datrail.io/scan=true` | 403 |
 | The whole `sandbox_name` is the pod's own `namespace/workload`, with each owner it names checked through the API ([below](#the-workload)) | 403 |
+| `probe_trust`, if present, is a string of at most 64 KB, and `probe_route` an object | 422 |
 | The post names no `?agent_key=` | 422 |
 | No other bundle from the same pod is being taken | 409 |
 
@@ -69,6 +70,14 @@ gke-scan takes its in-pod view into the workload's merged bundle
 ([below](#the-bundle-rc-555)). Until RC-555 the intake relayed each bundle
 to Rail Center unchanged; the merge replaced that (the gke-scan design's
 "One gke-scan per cluster, merging both views").
+
+The post may carry two keys beside the bundle (RC-619,
+[`../sidecar/probe_net.py`](../sidecar/probe_net.py)): `probe_trust`, the PEM
+certificates the agent trusts beyond a stock store, and `probe_route`, the
+proxy it goes through (`https`, `http`, `no_proxy`). The intake takes both off
+the bundle and keeps them on the report, where gke-scan's spec probes for that
+agent read them as untrusted input: a certificate OpenSSL doesn't take and a
+proxy with credentials are dropped. Neither reaches Rail Center.
 
 No `?agent_key=` is ever taken. A report is kept under its checked
 `host_id` and `sandbox_name`, never a key a pod names, and a sidecar run with
@@ -374,10 +383,11 @@ gke-scan's part of `http_operations` for an agent pod:
 | Step | How |
 |---|---|
 | Discovery | An MCP server is a pod labeled `rail.datrail.io/mcp-server=true` or annotated `rail.datrail.io/source` (the cluster reader keeps them), reached through the Services that select it |
-| The agent's servers | The Services its pod spec names in a URL-shaped literal env value, such as `AGENT_MCP_URL=http://finretail-mcp-server:23004/mcp`: by its bare name from the agent's own namespace, or `<name>.<namespace>`, `.svc` or `.svc.cluster.local`. A server named only in the agent's config files gives `tool_capability_envelope` ABSENT, with a note: it's the sidecar's `mcp_servers_declared` |
+| The agent's servers | The Services its pod spec names in a URL-shaped literal env value, such as `AGENT_MCP_URL=http://finretail-mcp-server:23004/mcp`, and the servers its sidecar report declares (`mcp_servers_declared`: its config files and harness profile, RC-619), with no setting: by its bare name from the agent's own namespace, or `<name>.<namespace>`, `.svc` or `.svc.cluster.local`. A declared http or https server that matches no Service is outside the cluster, listed by its origin with `via: "external"`. With neither, both fields are ABSENT with a note |
+| Outside the cluster | Nothing in the cluster says what image an outside server runs, so its envelope is BLIND with NO_SOURCE_ACCESS and a note, unless `--external-mcp-servers-file` (the chart's `gkeScan.externalMcpServers`) lists its origin: `url`, `image` by digest, and optionally `source` (as the annotation would hold it) and `upstreams`. A listed server's image is read as a pod's would be, for `linux/amd64` |
 | The envelope | For a server whose pods carry `rail.datrail.io/source` (where its code comes from), its image is read by digest (`registry.py`'s `read_sources`: the JavaScript and TypeScript under its WorkingDir, never `node_modules`, as the last layer leaves them, read as text and never run) and given to [`tool_envelope.py`](../../tool_envelope.py): each tool it registers and the HTTP calls its handler makes, its network call sites, and whether it touches the filesystem or child processes. Names, routes and hosts only: no code is copied. The annotation is listed as `source` with any userinfo and query dropped and a fragment kept only when it is a path in the repository (`#mcp-server`, else `#[redacted]`), its `repo@commit` kept whole, cut to 512 characters. A route's path is listed without its query or fragment, and each segment but a `{parameter}` goes through `asp_redaction.redact_path_segment`, the rule `redact_url` applies (a vendor-shaped key or any segment of 20 or more characters as `[redacted]`), since a literal in the code can hold a key. What a tool calls is still matched against the upstream's operations on the route as written, kept only as a SHA-256 digest and never listed, so a long route segment doesn't read as uncalled; no pod names are listed, since they change on every rollout and would read as drift. Without the annotation, BLIND with NO_SOURCE_ACCESS. With no JavaScript or TypeScript, BLIND with NOT_COLLECTED_BY_PACK |
 | Upstreams | The URL-shaped literal env values of the server's own pod spec (never one from a Secret), redacted. Each upstream's API spec is asked for, and `not_called_by_any_tool` lists the operations no tool's handler calls |
-| The spec probes | The scanner's `probe_openapi` (RC-512): no credentials, no redirect to another origin, http and https only, 5 seconds a path. On each server's Service (the origin the agent uses) and each upstream, each destination once with the servers it serves. A server behind a context path (`/finretail/mcp`) is asked there too (`/finretail/v3/api-docs`), as the sidecar asks it (`mcp_mount_path`). Only cluster-local names (a bare Service, `*.svc`, `*.cluster.local`) are asked unless `--probe-external` is set; another is listed, and named in the note, as not asked. gke-scan runs in its own namespace, where a bare name is another Service or none, so a name is asked as it resolves where it was written: a server's Service, bare or `<name>.<namespace>` (also an outside name's shape, as in `github.com`), as the `<name>.<namespace>.svc` it matched, and a bare upstream as `<name>.<namespace>.svc` in the server's namespace. Each is listed as it was written, with `asked_as`; an upstream named `<name>.<namespace>` matched no Service and stays outside |
+| The spec probes | The scanner's `probe_openapi` (RC-512): no credentials, no redirect to another origin, http and https only, 5 seconds a path. On each server's Service (the origin the agent uses), each server outside the cluster, and each upstream, each destination once with the servers it serves. Each probe for an agent trusts the CAs its sidecar found the agent trusting and goes through the agent's proxy (the report's `probe_trust` and `probe_route`, [above](#sidecar-intake-rc-515)), plus `--probe-ca-file`. A server behind a context path (`/finretail/mcp`) is asked there too (`/finretail/v3/api-docs`), as the sidecar asks it (`mcp_mount_path`). Cluster-local names (a bare Service, `*.svc`, `*.cluster.local`) and the servers the agent declares outside the cluster are asked; any other upstream only with `--probe-external`, and without it is listed, and named in the note, as not asked. An outside server that doesn't answer is BLIND with NO_SOURCE_ACCESS and a note naming `networkPolicy.specTargets`, the egress gke-scan needs to reach it. gke-scan runs in its own namespace, where a bare name is another Service or none, so a name is asked as it resolves where it was written: a server's Service, bare or `<name>.<namespace>` (also an outside name's shape, as in `github.com`), as the `<name>.<namespace>.svc` it matched, and a bare upstream as `<name>.<namespace>.svc` in the server's namespace. Each is listed as it was written, with `asked_as`; an upstream named `<name>.<namespace>` matched no Service and stays outside |
 
 The image reads and the spec probes share one pool of 4 workers (the
 sidecar's `ProbePool`). A server's summarized sources are cached by digest,
@@ -554,7 +564,9 @@ With `RAIL_AUTH_MODE=gcp` and `RAIL_AUTH_AUDIENCE` set to Rail Center's URL.
 | `--interval` | `RAIL_INTERVAL_SECONDS` | `3600`: seconds between full lists and between each workload's builds |
 | `--registry-access`, `--no-registry-access` | `RAIL_REGISTRY_ACCESS` | yes: read images from their registry (RC-553) |
 | `--layer-budget` | `RAIL_LAYER_BUDGET` | `2Gi`: bytes of image layers read per image, plain or with `K`, `M`, `G`, `Ki`, `Mi`, `Gi` (RC-553) |
-| `--probe-external`, `--no-probe-external` | `RAIL_PROBE_EXTERNAL` | no: fetch API specs from hosts outside the cluster (RC-554) |
+| `--probe-external`, `--no-probe-external` | `RAIL_PROBE_EXTERNAL` | no: also fetch API specs from upstreams outside the cluster (RC-554); the servers an agent declares are asked either way (RC-619) |
+| `--probe-ca-file` | `RAIL_PROBE_CA_FILE` | none: PEM certificates every spec probe trusts beyond each agent's own (RC-619). Set but unreadable, or holding no certificate, exits 2 |
+| `--external-mcp-servers-file` | `RAIL_EXTERNAL_MCP_SERVERS_FILE` | none: the image each MCP server outside the cluster runs, as a JSON list (RC-619, above). Set but unreadable or malformed, an image not by digest included, exits 2 |
 | `--data-guardrail-url` | `RAIL_DATA_GUARDRAIL_URL` | none: Rail Center's `/data-guardrail` route; nothing is sent there without it |
 | `--sidecar-interval` | `RAIL_SIDECAR_INTERVAL_SECONDS` | `3600`: the sidecars' scan interval; a sidecar's report is current for two (RC-555) |
 | `--register-without-sidecar`, `--no-register-without-sidecar` | `RAIL_REGISTER_WITHOUT_SIDECAR` | no: send a cluster-only bundle for a labeled workload with no sidecar (RC-555) |
@@ -657,7 +669,12 @@ envelope matches the research's recorded output (the same tools, routes,
 network call sites and uncalled upstream operations); the missing-annotation,
 config-only, other-language, private-image and partial cases; and, against
 fake services, parsed operations, 401, external hosts with and without
-`--probe-external`, and a redirect to another host not followed.
+`--probe-external`, and a redirect to another host not followed. For RC-619:
+a declared server matched to its Service, an outside server asked by default
+and its upstreams only with the flag, its envelope BLIND unlisted and read
+when listed, a refusal naming `networkPolicy.specTargets`, the agent's probe
+network carrying the probes, and `parse_external_servers`' refusals.
+`tests-python/test_probe_net.py` covers the trust and route themselves.
 
 `tests-python/test_gke_scan_reader.py` covers the configuration (a missing or
 bad value exits 2 naming it; variables over defaults, flags over variables),

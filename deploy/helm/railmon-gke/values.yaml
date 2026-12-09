@@ -20,9 +20,11 @@ enrolledNamespaces: []
 
 # The scan-sidecar image (Dockerfile.scan-sidecar), for the sidecar, the
 # webhook and gke-scan alike. Pin a tag; upgrading the sidecar means changing
-# it and restarting the agent pods.
+# it and restarting the agent pods. The default is where every release tag
+# publishes it; a cluster pulling through an Artifact Registry remote
+# repository names that repository's path here.
 image:
-  repository: us-docker.pkg.dev/datrail/railmon/scan-sidecar
+  repository: ghcr.io/datrail/railmon/scan-sidecar
   # Empty: the chart's appVersion.
   tag: ""
   # Prefer a digest in production: sha256:...
@@ -84,9 +86,20 @@ gkeScan:
   # Rail Center's URL, where gke-scan sends each workload's bundle. Required.
   centerUrl: ""
   # RAIL_AUTH_MODE for gke-scan's posts: gcp, gke-scan's Google identity through
-  # Workload Identity, minted for authAudience (default: centerUrl).
+  # Workload Identity, minted for authAudience (default: centerUrl); or bearer,
+  # a Rail Center service token read from authToken on every post, so a
+  # rotated token takes effect without a restart; or none, no credential, for a
+  # test receiver only.
   authMode: gcp
   authAudience: ""
+  # The bearer token, with authMode bearer: the Secret and key holding it, or
+  # a volume of your own (a Secret Manager CSI volume, say) that holds it at
+  # authToken.key. The token is mounted as a file and never set in the
+  # environment, the values or the logs.
+  authToken:
+    secretName: ""
+    key: token
+    volume: {}
   # The Google service account gke-scan's Kubernetes service account is bound
   # to through Workload Identity.
   gcpServiceAccount: ""
@@ -119,11 +132,23 @@ gkeScan:
   # Bytes of image layers read per image (RAIL_LAYER_BUDGET): a number, or
   # with K, M, G, Ki, Mi or Gi.
   layerBudget: 2Gi
-  # Also fetch API specs from hosts outside the cluster (RAIL_PROBE_EXTERNAL).
-  # In-cluster MCP servers' Services and upstreams are asked either way.
-  # Every spec target, in the cluster or out, needs its egress in
-  # networkPolicy.specTargets.
+  # Also fetch API specs from the upstreams of MCP servers outside the
+  # cluster (RAIL_PROBE_EXTERNAL). In-cluster MCP servers' Services and
+  # upstreams, and every MCP server an agent declares, wherever it runs
+  # (RC-619), are asked either way. Every spec target, in the cluster or out,
+  # needs its egress in networkPolicy.specTargets.
   probeExternal: false
+  # The image each MCP server outside the cluster runs, for its
+  # tool_capability_envelope (RC-619). gke-scan finds an agent's servers from
+  # its sidecar report with no setting; nothing in the cluster says what an
+  # outside server runs, so without an entry its envelope is BLIND with a
+  # note. Each entry: url (the server's origin, as the agent reaches it),
+  # image (by digest, registry/repository@sha256:...), and optionally source
+  # (what the rail.datrail.io/source annotation would hold) and upstreams
+  # (its upstream base URLs). Rendered into a ConfigMap mounted into gke-scan
+  # (RAIL_EXTERNAL_MCP_SERVERS_FILE). An entry for a server no agent declares
+  # does nothing.
+  externalMcpServers: []
   # Send a cluster-only bundle for a labeled workload with no sidecar
   # (RAIL_REGISTER_WITHOUT_SIDECAR). Leave it off until Rail Center keeps an
   # agent's skills when such a bundle comes in (RC-519).
@@ -131,6 +156,21 @@ gkeScan:
   # Rail Center's /data-guardrail route (RAIL_DATA_GUARDRAIL_URL). Empty:
   # nothing is sent there.
   dataGuardrailUrl: ""
+
+# A CA the probes trust beyond the agent's own (RC-619). The sidecar's MCP
+# and spec probes, and gke-scan's for the same agent, already trust what the
+# agent does: the CA files its environment names (NODE_EXTRA_CA_CERTS,
+# SSL_CERT_FILE, SSL_CERT_DIR, REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE) and its
+# image's system bundle. This is for a CA the agent trusts some other way.
+# pem: the certificates, rendered as the rail-probe-ca ConfigMap in this
+# namespace and each enrolled one; or configMap: the name and key of a
+# ConfigMap that exists in each of them. Mounted into gke-scan and the
+# sidecar as RAIL_PROBE_CA_FILE. Empty: nothing beyond what is found.
+probeCa:
+  pem: ""
+  configMap:
+    name: ""
+    key: ca.crt
 
 webhook:
   replicas: 2
@@ -202,8 +242,11 @@ networkPolicy:
   # What gke-scan probes for API specs, as NetworkPolicyEgressRule items
   # (to and ports), added to its egress as they are: the MCP servers'
   # Services and their upstreams in the cluster (RC-554, asked by default),
-  # and outside hosts with gkeScan.probeExternal. Empty: no spec probe gets
-  # out, so no server's spec can be read.
+  # the MCP servers agents declare outside it (RC-619, asked by default; or
+  # the egress proxy the agent goes through), and outside upstreams with
+  # gkeScan.probeExternal. Empty: no spec probe gets out, so gke-scan reads
+  # no server's spec (the sidecar's own probes, under the agent's policy,
+  # still do).
   specTargets: []
   # Who may scrape gke-scan's /metrics (RC-556), as NetworkPolicyPeer items.
   # By default Google Cloud Managed Service for Prometheus' collectors, in

@@ -109,6 +109,10 @@ container:
     - name: RAIL_COLLECT_SYSTEM_PROMPT
       value: "1"
     {{- end }}
+    {{- if include "railmon-gke.probeCaName" . }}
+    - name: RAIL_PROBE_CA_FILE
+      value: {{ printf "/etc/rail/probe-ca/%s" (include "railmon-gke.probeCaKey" .) | quote }}
+    {{- end }}
     {{- with .Values.sidecar.extraEnv }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -139,6 +143,11 @@ container:
       readOnly: true
     - name: rail-scan-tmp
       mountPath: /tmp
+    {{- if include "railmon-gke.probeCaName" . }}
+    - name: rail-scan-probe-ca
+      mountPath: /etc/rail/probe-ca
+      readOnly: true
+    {{- end }}
 volumes:
   - name: rail-scan-podinfo
     downwardAPI:
@@ -160,6 +169,14 @@ volumes:
   - name: rail-scan-tmp
     emptyDir:
       sizeLimit: {{ .Values.sidecar.tmpSizeLimit }}
+  {{- with include "railmon-gke.probeCaName" . }}
+  # Optional: a ConfigMap missing from a namespace leaves the file unread,
+  # with a note on the bundle, and never keeps the agent's pod from starting.
+  - name: rail-scan-probe-ca
+    configMap:
+      name: {{ . | quote }}
+      optional: true
+  {{- end }}
 {{- end -}}
 
 {{/* Egress to DNS: the kube-dns pods, and NodeLocal DNSCache. Called with the root context. */}}
@@ -185,4 +202,21 @@ volumes:
     - {protocol: UDP, port: 53}
     - {protocol: TCP, port: 53}
 {{- end }}
+{{- end -}}
+
+{{/* RC-619: the probe CA (probeCa) as a ConfigMap name and key, or "" when unset. Called with the root context. */}}
+{{- define "railmon-gke.probeCaName" -}}
+{{- $p := .Values.probeCa -}}
+{{- if and $p.pem $p.configMap.name -}}
+{{- fail "probeCa takes pem or configMap.name, not both" -}}
+{{- end -}}
+{{- if $p.pem -}}
+rail-probe-ca
+{{- else if $p.configMap.name -}}
+{{- $p.configMap.name -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "railmon-gke.probeCaKey" -}}
+{{- if .Values.probeCa.pem -}}ca.crt{{- else -}}{{ .Values.probeCa.configMap.key | default "ca.crt" }}{{- end -}}
 {{- end -}}
