@@ -277,6 +277,34 @@ class ExitCriteriaTest(IntakeTestCase):
         self.assertEqual(self.store.current("uid-1").bundle["bundle_id"], "second")
 
 
+class ProbeReportTest(IntakeTestCase):
+    """RC-619: the sidecar's probe_trust and probe_route reach gke-scan on the
+    report, beside the bundle, and never in it, so never Rail Center."""
+
+    def test_trust_and_route_are_kept_apart_from_the_bundle(self):
+        trust = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+        route = {"https": "http://proxy:3128", "no_proxy": ".svc"}
+        status, _, _ = self.post(bundle_bytes(probe_trust=trust, probe_route=route))
+        self.assertEqual(status, 202)
+        kept = self.store.puts[0]
+        self.assertEqual((kept.probe_trust, kept.probe_route), (trust, route))
+        self.assertNotIn("probe_trust", kept.bundle)
+        self.assertNotIn("probe_route", kept.bundle)
+
+    def test_a_report_without_them_has_none(self):
+        self.post(bundle_bytes())
+        self.assertEqual((self.store.puts[0].probe_trust, self.store.puts[0].probe_route), (None, None))
+
+    def test_trust_over_64_kb_or_of_the_wrong_shape_is_422(self):
+        for extra in ({"probe_trust": "x" * (intake.PROBE_TRUST_MAX_BYTES + 1)}, {"probe_trust": ["pem"]},
+                      {"probe_route": "http://proxy:3128"}):
+            with self.subTest(extra=list(extra)):
+                status, body, _ = self.post(bundle_bytes(**extra))
+                self.assertEqual(status, 422)
+                self.assertIn(next(iter(extra)), json.loads(body)["error"])
+        self.assertEqual(self.store.puts, [])
+
+
 class TokenTest(IntakeTestCase):
     def test_no_token_is_401_and_never_reviewed(self):
         status, _, _ = self.post(bundle_bytes(), token=None)

@@ -690,6 +690,33 @@ def _pod_mode() -> Any:
     return _gke("pod_mode")
 
 
+def probe_network(context: dict[str, Any]) -> Any:
+    """Pod mode's probe trust and route (RC-619, gke/sidecar/probe_net.py):
+    the agent's CA settings and image bundle, read through its root (a
+    mounted volume included, never its /proc, /sys or /dev), its proxy
+    variables, and the sidecar's own RAIL_PROBE_CA_FILE (unreadable, a note).
+    With no agent process to read, only the override."""
+    net = _gke("probe_net")
+    root = (context.get("subject") or {}).get("root")
+    reader = _agent_process()
+
+    def read_file(path: str) -> bytes | None:
+        if not root:
+            return None
+        return reader.read_bytes_in_root(Path(root), path, net.CA_FILE_MAX_BYTES, same_device=False,
+                                         refuse=CONTAINER_KERNEL_DIRS)
+
+    def list_dir(path: str) -> list[str] | None:
+        if not root:
+            return None
+        return reader.list_in_root(Path(root), path, same_device=False, refuse=CONTAINER_KERNEL_DIRS)
+
+    network = net.for_agent(context.get("env") or {}, read_file, list_dir, settings_env(context))
+    for note in network.notes:
+        print(f"agent-environment-scanner: pod mode: probes: {note}", file=sys.stderr)
+    return network
+
+
 class _ThisModule:
     """This module's globals, read live, as the scanner a gke module is handed
     by `register`: the scanner may be loaded by path with no sys.modules entry
@@ -1654,7 +1681,7 @@ def probe_mcp_tools(
 
 def probe_mcp_server(
     url: str, headers: dict[str, str] | None, timeout: float = MCP_PROBE_TIMEOUT_SECONDS,
-    *, scan_budget: JsonElementBudget | None = None,
+    *, scan_budget: JsonElementBudget | None = None, opener: Any = None,
 ) -> tuple[list[dict[str, Any]] | None, str, bool]:
     """The tools a live MCP server declares, how it answered, and whether
     the list was cut short: `(tools, reachability, truncated)`.
@@ -1683,6 +1710,10 @@ def probe_mcp_server(
     pages) and, when given, the scan's (`scan_budget`, shared by every
     server the pool asks), so no server can make the sidecar build more
     objects than those bound.
+
+    `opener` is what it asks through: in pod mode, one under the agent's
+    trust and route (gke/sidecar/probe_net.py, RC-619), with _NoRedirect;
+    else _MCP_OPENER.
     """
     if not url.startswith(("http://", "https://")):
         return None, "unreachable", False
@@ -1707,6 +1738,7 @@ def probe_mcp_server(
         base_headers,
         timeout,
         budgets,
+        opener,
     )
     if init_result is None:
         return None, mcp_failure_reachability(status), False
@@ -1722,7 +1754,7 @@ def probe_mcp_server(
         params = {"cursor": cursor} if cursor is not None else {}
         list_result, _, status = mcp_rpc_call(
             url, {"jsonrpc": "2.0", "id": 2 + page, "method": "tools/list", "params": params}, call_headers, timeout,
-            budgets,
+            budgets, opener,
         )
         page_tools = list_result.get("tools") if list_result is not None else None
         if not isinstance(page_tools, list):
@@ -1744,7 +1776,7 @@ def mcp_failure_reachability(status: int | None) -> str:
 
 def mcp_rpc_call(
     url: str, body: dict[str, Any], headers: dict[str, str], timeout: float,
-    budgets: tuple[JsonElementBudget, ...] = (),
+    budgets: tuple[JsonElementBudget, ...] = (), opener: Any = None,
 ) -> tuple[dict[str, Any] | None, Any, int | None]:
     """One JSON-RPC round trip to an MCP endpoint.
 
@@ -1762,7 +1794,7 @@ def mcp_rpc_call(
         # before following it, past every bound below (rail review of RC-512),
         # and a POST it redirects becomes a GET with no body, which no MCP
         # server answers. A redirect is the HTTPError below, its body unread.
-        with _MCP_OPENER.open(req, timeout=timeout) as resp:
+        with (opener or _MCP_OPENER).open(req, timeout=timeout) as resp:
             content_type = resp.headers.get("Content-Type", "")
             response_headers = resp.headers
             status = resp.status
@@ -4202,8 +4234,14 @@ def build_registration_payload(
         # the scan's deadline; a probe still out at the deadline is BLIND.
         # The spec results ride on the pod's context, for pod mode's own
         # http_operations attribute (gke/sidecar/pod_mode.py).
+        # RC-619: every probe trusts and routes as the agent does, from its
+        # own environment and files (gke/sidecar/probe_net.py).
+        context["probe_network"] = probe_network(context)
+        # What gke-scan needs to probe this agent's destinations the same
+        # way, added to the post to it alone (_post_bundle).
+        args._probe_report = context["probe_network"].report()
         mcp_skills, context["http_operations"], context["http_operations_servers"] = _probe_pool().run_pod_probes(
-            mcp_paths, env, declared, tool_schemas, context.get("probe_deadline"))
+            mcp_paths, env, declared, tool_schemas, context.get("probe_deadline"), context["probe_network"])
     else:
         mcp_skills = collect_skills(mcp_paths, env, send_headers=True, schemas=tool_schemas)
     identity["tool_schemas"] = cap_tool_schemas(tool_schemas)
@@ -5591,6 +5629,21 @@ def register_bundle(args: argparse.Namespace, data: bytes | None, payload: dict[
         return False
 
 
+def with_probe_report(data: bytes, report: dict[str, Any] | None) -> bytes:
+    """The bundle posted to gke-scan, with the agent's `probe_trust` and
+    `probe_route` beside it (RC-619, gke/sidecar/probe_net.py): gke-scan
+    probes the same destinations under the same trust and route, and strips
+    both before anything goes on to Rail Center. Only that post carries
+    them: the bundle written to disk or sent to RailDash is unchanged."""
+    if not report:
+        return data
+    bundle = json.loads(data)
+    if not isinstance(bundle, dict):
+        return data
+    bundle.update(report)
+    return json.dumps(bundle, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
 def _post_bundle(
     args: argparse.Namespace,
     center_url: str,
@@ -5609,6 +5662,7 @@ def _post_bundle(
     ca_file = configured_center_ca_file(args)
     if args.mode != "pod":
         return post_registration(center_url, data, auth_mode=args.auth_mode, agent_key=agent_key, ca_file=ca_file)
+    data = with_probe_report(data, getattr(args, "_probe_report", None))
     reporter = _gke("reporter")
     state_path = registration_output_path(args)
 

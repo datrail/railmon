@@ -68,9 +68,43 @@ refused at install.
 |---|---|---|
 | `gkeScan.intervalSeconds` | `RAIL_INTERVAL_SECONDS` | `3600`: seconds between full lists of the cluster, and between each workload's builds |
 | `gkeScan.layerBudget` | `RAIL_LAYER_BUDGET` | `2Gi`: bytes of image layers read per image, plain or with `K`, `M`, `G`, `Ki`, `Mi`, `Gi` |
-| `gkeScan.probeExternal` | `RAIL_PROBE_EXTERNAL` | `false`: also fetch API specs from hosts outside the cluster. In-cluster MCP servers' Services and upstreams are asked either way, and every spec target needs its egress in `networkPolicy.specTargets` |
+| `gkeScan.probeExternal` | `RAIL_PROBE_EXTERNAL` | `false`: also fetch API specs from the upstreams of MCP servers outside the cluster. In-cluster MCP servers' Services and upstreams, and every MCP server an agent declares, are asked either way, and every spec target needs its egress in `networkPolicy.specTargets` |
 | `gkeScan.registerWithoutSidecar` | `RAIL_REGISTER_WITHOUT_SIDECAR` | `false`: send a cluster-only bundle for a labeled workload with no sidecar. Leave it off until Rail Center keeps an agent's skills for such a bundle (RC-519) |
 | `gkeScan.dataGuardrailUrl` | `RAIL_DATA_GUARDRAIL_URL` | empty: nothing is sent to `/data-guardrail`. Otherwise an http or https URL with a host |
+
+## The probes' CA and MCP servers outside the cluster (RC-619)
+
+The sidecar's MCP and spec probes, and gke-scan's for the same agent, trust
+the CAs the agent does and go through its proxy, found from the agent's
+environment and image with no value set
+([`tools/scan/gke/sidecar/README.md`](../../../tools/scan/gke/sidecar/README.md#trust-and-route-rc-619)).
+`probeCa` adds a CA the agent trusts some other way: `probeCa.pem` renders
+the `rail-probe-ca` ConfigMap in this namespace and each enrolled one, or
+`probeCa.configMap.name` and `.key` name a ConfigMap that already exists in
+each. It is mounted read-only into gke-scan and the sidecar at
+`/etc/rail/probe-ca` and named in `RAIL_PROBE_CA_FILE`. When it can't be
+read, gke-scan exits 2 at start. The sidecar's volume is optional, so a
+ConfigMap missing from an enrolled namespace never keeps an agent's pod from
+starting: its probes go on without the CA, and the bundle's notes say so.
+
+gke-scan finds an agent's MCP servers from its sidecar report, those outside
+the cluster included. Nothing in the cluster says what an outside server
+runs, so its `tool_capability_envelope` entry is BLIND with a note unless
+`gkeScan.externalMcpServers` lists it:
+
+```yaml
+gkeScan:
+  externalMcpServers:
+    - url: https://mcp.example.com            # its origin, as the agent reaches it
+      image: us-docker.pkg.dev/p/r/mcp@sha256:...   # by digest
+      source: github.com/org/repo@8f9d2ce#mcp-server  # optional
+      upstreams: [https://api.example.com]    # optional
+```
+
+The list is rendered into the `gke-scan-external-mcp-servers` ConfigMap,
+mounted into gke-scan as `RAIL_EXTERNAL_MCP_SERVERS_FILE`, and a change
+restarts gke-scan. An image not by digest, or a `url` that isn't http or
+https, is refused at render.
 
 `gkeScan.resources` asks for 256Mi and limits gke-scan to 512Mi: it holds the
 cluster reader's copy, each pod's latest sidecar report and the image cache
@@ -230,10 +264,13 @@ policies, which must then allow gke-scan and DNS.
   `169.254.169.252:988` on Dataplane V2), the image registries it reads
   agents' and MCP servers' images from (`registryCidrs`, on 443), and
   `specTargets`: where it asks for API specs, the in-cluster MCP servers'
-  Services and upstreams (asked by default) and, with
-  `gkeScan.probeExternal`, outside hosts. A namespace selector and port per
-  MCP server is enough in the cluster; with `specTargets` empty, no spec
-  probe gets out.
+  Services and upstreams and the MCP servers agents declare outside the
+  cluster, or the egress proxy the agents go through (asked by default),
+  and, with `gkeScan.probeExternal`, outside upstreams. A namespace selector
+  and port per MCP server is enough in the cluster; with `specTargets` empty,
+  no spec probe gets out, and an outside server's entry is BLIND with a note
+  naming `networkPolicy.specTargets` (the sidecar's own probes, under the
+  agent's policy, still read it).
 - The webhook is the one other ingress: the API server calls it from
   addresses no selector can name, so its port is open to any source. It has
   no egress.
@@ -263,10 +300,26 @@ NO_SOURCE_ACCESS rather than each build waiting out a deadline. Set
 - **GKE Sandbox**: pods with `runtimeClassName: gvisor` get
   `RAIL_SANDBOX_TYPE=gvisor`.
 
-## The image
+## The image and the chart
 
-A release tag (`vX.Y.Z`) builds the scan-sidecar image for amd64 and arm64 and
-pushes it to Artifact Registry under the same version tags, with no key:
+A release tag (`vX.Y.Z`) builds the scan-sidecar image for amd64 and arm64,
+pushes it to `ghcr.io/datrail/railmon/scan-sidecar` (the default
+`image.repository`) under the same version tags, and then pushes this chart
+to `oci://ghcr.io/datrail/charts/railmon-gke` with the tag's version as its
+`version` and `appVersion`, so a chart's default image tag is the image its
+release published (RC-619):
+
+```bash
+helm pull oci://ghcr.io/datrail/charts/railmon-gke --version "$VERSION"
+docker pull ghcr.io/datrail/railmon/scan-sidecar:"$VERSION"
+```
+
+A new ghcr package starts private to the organization: an anonymous pull, or
+an Artifact Registry remote repository without credentials, needs it made
+public once in the package's settings.
+
+The release also pushes the image to Artifact Registry under the same version
+tags, with no key:
 GitHub Actions signs in as a Google service account through Workload Identity
 Federation. It needs three repository variables; until `SCAN_SIDECAR_IMAGE` is
 set, the push is skipped with a warning and the rest of the release goes on.

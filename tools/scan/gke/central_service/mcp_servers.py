@@ -7,11 +7,13 @@ or annotated `rail.datrail.io/source` (the cluster reader keeps them,
 cluster_reader.py), reached through the Services that select it.
 
 **An agent's servers** are the Services its pod spec names in a URL-shaped
-literal env value (`AGENT_MCP_URL=http://finretail-mcp-server:23004/mcp`):
-by its bare name from its own namespace, or `<name>.<namespace>`, `.svc` or
-`.svc.cluster.local` from anywhere. A server the agent names only in its
-config files isn't in its pod spec: `tool_capability_envelope` is ABSENT, with
-a note, and the sidecar's `mcp_servers_declared` has it.
+literal env value (`AGENT_MCP_URL=http://finretail-mcp-server:23004/mcp`),
+and those its sidecar report declares (`mcp_servers_declared`, read from the
+agent's config files and harness profile, RC-619): by its bare name from its
+own namespace, or `<name>.<namespace>`, `.svc` or `.svc.cluster.local` from
+anywhere. A declared http or https server that matches no Service runs
+outside the cluster, and is listed by its origin. With neither, both fields
+are ABSENT with a note.
 
 **The envelope.** A server whose pod carries `rail.datrail.io/source` (where
 its code comes from, `github.com/org/repo@commit#path`) has its image read
@@ -20,7 +22,10 @@ its WorkingDir, as text, never run) and run through
 tool_envelope.envelope_from_sources: each tool it registers, the HTTP calls
 its handler makes, its network call sites, and whether it touches the
 filesystem or child processes. Without the annotation it is BLIND with
-NO_SOURCE_ACCESS: nothing says the image holds the server's code. Its
+NO_SOURCE_ACCESS: nothing says the image holds the server's code. A server
+outside the cluster has no pod to say what it runs: its entry in
+gkeScan.externalMcpServers (`listings`) names its image by digest, source and
+upstreams, and without one it is BLIND with NO_SOURCE_ACCESS and a note. Its
 upstreams are the URL-shaped literal env values in the server's own pod spec
 (never from a Secret, given redacted); each upstream's API spec is asked for,
 and `uncalled_operations` lists what no tool's handler calls.
@@ -28,9 +33,15 @@ and `uncalled_operations` lists what no tool's handler calls.
 **The spec probes.** The scanner's own `probe_openapi` (sidecar/spec_probe.py,
 RC-512), without credentials, without following a redirect to another
 origin, http and https only, 5 seconds a path, on each server's Service (the
-origin the agent uses) and each upstream. Only cluster-local names (a bare
-Service, `*.svc`, `*.cluster.local`) are asked unless `--probe-external` is
-set; another is listed BLIND (NOT_COLLECTED_BY_PACK), not asked. gke-scan
+origin the agent uses), each server outside the cluster, and each upstream.
+Each trusts the CAs the agent does and goes through the agent's proxy (the
+sidecar report's probe_trust and probe_route, sidecar/probe_net.py), plus the
+operator's RAIL_PROBE_CA_FILE. Cluster-local names (a bare Service, `*.svc`,
+`*.cluster.local`) and the servers the agent declares outside the cluster are
+asked; any other upstream only with `--probe-external`, and without it is
+listed BLIND (NOT_COLLECTED_BY_PACK), not asked. An outside server that
+doesn't answer is BLIND with NO_SOURCE_ACCESS and a note naming
+networkPolicy.specTargets, which gke-scan's egress needs it in. gke-scan
 runs in its own namespace, where a bare name means another Service or none,
 so a name is asked as it resolves where it was written (`ask_origin`): a
 server's Service, bare or `<name>.<namespace>` (a shape an outside name such
@@ -73,10 +84,17 @@ MAX_SOURCE_CHARS = 512              # the rail.datrail.io/source annotation, as 
 _SERVICE_NAME = re.compile(r"[a-z]([-a-z0-9]{0,61}[a-z0-9])?")
 ENVELOPE_METHOD = ("each MCP server's image read by digest: the JavaScript and TypeScript under its WorkingDir "
                    "through tool_envelope (the tools it registers and the calls their handlers make), in gke-scan")
-SPEC_METHOD = ("GET /openapi.json, /v3/api-docs, /swagger.json and /api-docs on each MCP server's Service and "
-               "upstream, without credentials, in gke-scan")
-NO_SERVER_NOTE = ("the agent's pod spec names no MCP server's Service in a URL env value; a server named only in "
-                  "its config files is the sidecar's to report (mcp_servers_declared)")
+SPEC_METHOD = ("GET /openapi.json, /v3/api-docs, /swagger.json and /api-docs on each MCP server's Service, each "
+               "server the agent declares outside the cluster, and each upstream, without credentials, trusting "
+               "and routing as the agent does, in gke-scan")
+NO_SERVER_NOTE = ("neither the agent's pod spec nor its sidecar report (mcp_servers_declared) names an http or "
+                  "https MCP server")
+# RC-619: what an external server's entries say where gke-scan can't see.
+SPEC_TARGETS_NOTE = ("gke-scan couldn't reach it: where its NetworkPolicy is on (networkPolicy.railSystem), the "
+                     "address it goes to needs to be in networkPolicy.specTargets; the sidecar's entry for this "
+                     "destination still counts")
+EXTERNAL_NO_IMAGE_NOTE = ("outside the cluster, nothing says what image the server runs; "
+                          "gkeScan.externalMcpServers can name it by digest")
 
 Builder = Callable[..., dict[str, Any]]
 
@@ -181,30 +199,51 @@ def cluster_local(url: str) -> bool:
 class Server:
     namespace: str
     service: str
-    configured_by: str               # the agent's env variable that names it
-    url: str                         # as the agent's pod spec names it, redacted
+    configured_by: str               # the agent's env variable that names it, or where it declares it
+    url: str                         # as the agent names it, redacted
     origin: str                      # the origin the agent uses, under which its spec is listed
     pods: list[dict[str, Any]] = field(default_factory=list)
     ask_as: str = ""                 # where gke-scan asks for its spec (`ask_origin`)
     mount: str | None = None         # the path its URL is mounted under (spec_probe.mcp_mount_path)
+    external: bool = False           # no cluster Service with visible pods serves it (RC-619)
+    listing: dict[str, Any] | None = None  # its gkeScan.externalMcpServers entry, if any
 
     @property
     def name(self) -> str:
-        return f"{self.namespace}/{self.service}"
+        return self.origin if self.external else f"{self.namespace}/{self.service}"
+
+
+def declared_urls(declared: Any) -> list[tuple[str, str]]:
+    """(where it is declared, URL) for each http or https server in the
+    sidecar report's `mcp_servers_declared` value (RC-619): the harness's
+    config files, AGENT_MCP_URL and the harness profile, as the sidecar found
+    them. Untrusted input: anything not shaped so is skipped."""
+    found = []
+    for entry in declared if isinstance(declared, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("url"), str):
+            continue
+        url = entry["url"].strip()
+        if origin(url) is None:
+            continue
+        name = entry.get("name") if isinstance(entry.get("name"), str) else "?"
+        found.append((f"mcp_servers_declared: {name[:128]}", url))
+    return found
 
 
 def servers_for_agent(agent_pod: dict[str, Any], mcp_pods: Iterable[dict[str, Any]],
                       services: Iterable[dict[str, Any]], redact_url: Callable[[str], str | None],
-                      mount_path: Callable[[str], str | None] | None = None) -> list[Server]:
+                      mount_path: Callable[[str], str | None] | None = None,
+                      declared: Any = None) -> list[Server]:
     """The MCP servers the agent's pod spec names, by the Services that select
-    their pods; each once, in the order the agent names them. `mount_path`
-    (the sidecar's spec_probe.mcp_mount_path) reads each URL's mount path
-    before it is redacted."""
+    their pods, then those it declares (`declared`, the sidecar report's
+    mcp_servers_declared value, RC-619) that match one too; each once, in
+    that order. `mount_path` (the sidecar's spec_probe.mcp_mount_path) reads
+    each URL's mount path before it is redacted."""
     reader = _reader_module()
     mcp_pods, services = list(mcp_pods), list(services)
     agent_namespace = _namespace(agent_pod)
     servers: dict[str, Server] = {}
-    for variable, url in env_urls(agent_pod):
+    for variable, url in env_urls(agent_pod) + declared_urls(declared):
         host = (urlsplit(url).hostname or "").lower().rstrip(".")
         for service in services:
             if host not in reader.service_hosts(service, _namespace(service) == agent_namespace):
@@ -218,6 +257,65 @@ def servers_for_agent(agent_pod: dict[str, Any], mcp_pods: Iterable[dict[str, An
                                       ask_origin(base, _namespace(service), _name(service)),
                                       mount_path(url) if mount_path else None)
     return list(servers.values())
+
+
+def external_servers(agent_pod: dict[str, Any], in_cluster: list[Server], declared: Any,
+                     redact_url: Callable[[str], str | None], listings: dict[str, dict[str, Any]] | None = None,
+                     mount_path: Callable[[str], str | None] | None = None) -> list[Server]:
+    """The agent's MCP servers outside the cluster (RC-619): every http or
+    https server it declares (`declared`, the sidecar report's
+    mcp_servers_declared value) whose origin no in-cluster server has, each
+    origin once, named by it. No setting lists them. `listings`
+    (gkeScan.externalMcpServers, by origin) names what image one runs, for
+    its envelope."""
+    seen = {server.origin for server in in_cluster}
+    found: dict[str, Server] = {}
+    namespace = _namespace(agent_pod)
+    for where, url in declared_urls(declared):
+        base = origin(url)
+        if not base or base in seen or base in found or len(in_cluster) + len(found) >= MAX_SERVERS:
+            continue
+        found[base] = Server(namespace, "", where, redact_url(url) or "", base, [], ask_origin(base, namespace),
+                             mount_path(url) if mount_path else None, True, (listings or {}).get(base))
+    return list(found.values())
+
+
+def parse_external_servers(text: str) -> dict[str, dict[str, Any]]:
+    """gkeScan.externalMcpServers (RC-619), as the chart renders it into
+    RAIL_EXTERNAL_MCP_SERVERS_FILE: a JSON list of entries, each with `url`
+    (the server's origin), `image` (by digest), and optionally `source` (what
+    the rail.datrail.io/source annotation would hold) and `upstreams` (its
+    upstream base URLs). By origin. ValueError for a malformed file or entry,
+    an image not by digest included: an operator's setting, wrong at start."""
+    try:
+        entries = json.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"not JSON: {exc}") from None
+    if not isinstance(entries, list):
+        raise ValueError("a list of entries")
+    found: dict[str, dict[str, Any]] = {}
+    for index, entry in enumerate(entries):
+        where = f"entry {index}"
+        if not isinstance(entry, dict):
+            raise ValueError(f"{where}: an object with url and image")
+        unknown = set(entry) - {"url", "image", "source", "upstreams"}
+        if unknown:
+            raise ValueError(f"{where}: unknown key(s) {', '.join(sorted(unknown))}")
+        base = origin(entry["url"]) if isinstance(entry.get("url"), str) else None
+        if base is None:
+            raise ValueError(f"{where}: url is an http or https URL")
+        if base in found:
+            raise ValueError(f"{where}: {base} is listed twice")
+        if _registry().parse_image_id(entry.get("image")) is None:
+            raise ValueError(f"{where}: image is a registry/repository@sha256:... reference, by digest")
+        source = entry.get("source")
+        if source is not None and (not isinstance(source, str) or not source.strip()):
+            raise ValueError(f"{where}: source is a non-empty string")
+        ups = entry.get("upstreams", [])
+        if not isinstance(ups, list) or not all(isinstance(u, str) and origin(u) for u in ups):
+            raise ValueError(f"{where}: upstreams is a list of http or https URLs")
+        found[base] = {"image": entry["image"].strip(), "source": source, "upstreams": ups[:MAX_UPSTREAMS]}
+    return found
 
 
 def ask_origin(base: str, namespace: str, service: str | None = None) -> str:
@@ -270,7 +368,11 @@ def redact_source(source: str, redact_text: Callable[[str], str]) -> str:
 
 
 def source_of(server: Server) -> str | None:
-    """The rail.datrail.io/source annotation of the server's pods, if any carries one."""
+    """The rail.datrail.io/source annotation of the server's pods, if any
+    carries one; for a server outside the cluster, its listing's `source`."""
+    if server.external:
+        source = (server.listing or {}).get("source")
+        return source.strip() if isinstance(source, str) and source.strip() else None
     for pod in server.pods:
         annotations = _metadata(pod).get("annotations")
         value = annotations.get(SOURCE_ANNOTATION) if isinstance(annotations, dict) else None
@@ -281,8 +383,17 @@ def source_of(server: Server) -> str | None:
 
 def upstreams(server: Server, redact_url: Callable[[str], str | None]) -> list[dict[str, str]]:
     """The server's upstreams: URL-shaped literal env values of its pods'
-    main containers, by variable, redacted, each origin once."""
+    main containers, by variable, redacted, each origin once; for a server
+    outside the cluster, its listing's `upstreams`."""
     found: dict[str, dict[str, str]] = {}
+    if server.external:
+        for index, url in enumerate((server.listing or {}).get("upstreams") or []):
+            base = origin(url) if isinstance(url, str) else None
+            if base and base not in found and len(found) < MAX_UPSTREAMS:
+                found[base] = {"configured_by": f"externalMcpServers upstreams[{index}]",
+                               "base_url": redact_url(base) or "", "_origin": base,
+                               "_ask": ask_origin(base, server.namespace)}
+        return list(found.values())
     for pod in server.pods:
         for variable, url in env_urls(pod):
             base = origin(url)
@@ -367,15 +478,25 @@ def _within_envelope_budget(entries: list[dict[str, Any]],
 
 def mcp_attributes(agent_pod: dict[str, Any], mcp_pods: Iterable[dict[str, Any]], services: Iterable[dict[str, Any]],
                    reader: Any, pool: Any, scanner: Any, b: dict[str, Builder], probe_external: bool = False,
-                   registry_access: bool = True) -> dict[str, dict[str, Any]]:
+                   registry_access: bool = True, declared: Any = None, network: Any = None,
+                   listings: dict[str, dict[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
     """`tool_capability_envelope` and gke-scan's `http_operations` for one
     agent pod. `pool` is a ProbePool (probe_pool_module().ProbePool) shared
     with the image reads; `scanner` is scan_agent_environment, for its
     redaction and the spec prober it registers. Each server's image is read
-    for the platform of the pod its digest came from (image_fields.pod_platform)."""
+    for the platform of the pod its digest came from (image_fields.pod_platform).
+
+    RC-619: `declared` is the sidecar report's mcp_servers_declared value,
+    whose servers are this agent's too, inside the cluster or out of it;
+    `network` (sidecar/probe_net.py's ProbeNetwork, from the report's
+    probe_trust and probe_route) is what every spec probe for this agent
+    trusts and goes through; `listings` (gkeScan.externalMcpServers, by
+    origin) names what image a server outside the cluster runs."""
     spec = scanner._spec_probe()
     redact_url, redact_text = scanner.redact_url, scanner.redact_text
-    servers = servers_for_agent(agent_pod, mcp_pods, services, redact_url, spec.mcp_mount_path)
+    servers = servers_for_agent(agent_pod, mcp_pods, services, redact_url, spec.mcp_mount_path, declared)
+    servers += external_servers(agent_pod, servers, declared, redact_url, listings, spec.mcp_mount_path)
+    opener = network.opener(spec._NoFollow) if network is not None else None
     if not servers:
         return {"tool_capability_envelope": b["absent"](ENVELOPE_METHOD, "declared", note=NO_SERVER_NOTE),
                 "http_operations": b["absent"](SPEC_METHOD, "declared", note=NO_SERVER_NOTE)}
@@ -385,38 +506,48 @@ def mcp_attributes(agent_pod: dict[str, Any], mcp_pods: Iterable[dict[str, Any]]
     probes: list[tuple[str, str, str, Server, dict[str, str] | None]] = []
     reads: dict[str, tuple[Any, str, str]] = {}   # server name: (image ref, os, arch)
     for server in servers:
-        probes.append((server.ask_as or server.origin, server.origin, "service", server, None))
+        probes.append((server.ask_as or server.origin, server.origin, "external" if server.external else "service",
+                       server, None))
         for upstream in upstreams(server, redact_url):
             probes.append((upstream["_ask"], upstream["_origin"], "upstream", server, upstream))
         ref, ref_pod = next(((r, p) for r, p in ((image_ids.agent_image_ref(p), p) for p in server.pods)
                              if r is not None), (None, None))
+        if server.external and server.listing:
+            ref = _registry().parse_image_id(server.listing.get("image"))
         if registry_access and source_of(server) and ref is not None:
-            os, arch = image_ids.pod_platform(ref_pod)
+            os, arch = image_ids.pod_platform(ref_pod) if ref_pod is not None else image_ids.DEFAULT_PLATFORM
             reads[server.name] = (ref, os, arch)
             pool.submit(("sources", str(ref), os, arch), reader.read_sources, ref, _summarize, os, arch)
     # Each destination is asked where `ask_origin` puts it and keyed by that,
     # so the same bare name in two namespaces is two destinations; it is
     # listed as it was written (the sidecar's spelling too), with `asked_as`.
+    # A server outside the cluster is asked by default (RC-619): it is a
+    # destination the agent's own config names, which the sidecar asks too.
+    # --probe-external widens it to the upstreams beyond.
+    external_asks = {server.ask_as for server in servers if server.external}
+
     def in_scope(ask: str) -> bool:
-        return probe_external or cluster_local(ask)
+        return probe_external or cluster_local(ask) or ask in external_asks
 
     # A server behind a context path (`/finretail/mcp`) serves its spec there
     # too (`/finretail/v3/api-docs`): its mount paths are asked as the
     # sidecar asks them (RC-512), at most SPEC_MOUNT_PATHS_MAX a destination.
     mounts: dict[str, list[str]] = {}
     for ask, _, via, server, _ in probes:
-        if via == "service" and server.mount and server.mount not in mounts.setdefault(ask, []) \
+        if via in ("service", "external") and server.mount and server.mount not in mounts.setdefault(ask, []) \
                 and len(mounts[ask]) < spec.SPEC_MOUNT_PATHS_MAX:
             mounts[ask].append(server.mount)
     for ask, _, _, _, _ in probes:
         if ask and in_scope(ask):
             pool.submit(("spec", ask), spec.probe_openapi, ask, spec.OPENAPI_PATH_TIMEOUT_SECONDS,
-                        tuple(mounts.get(ask, ())))
+                        tuple(mounts.get(ask, ())), opener)
 
     def probed(ask: str, written: str) -> dict[str, Any]:
         if not in_scope(ask):
             return _skipped_entry(written, redact_text)
         entry = dict(pool.wait(("spec", ask), _unanswered_entry(written, redact_text)))
+        if ask in external_asks and entry.get("status") == "BLIND" and entry.get("reason") == "NO_SOURCE_ACCESS":
+            entry["note"] = "; ".join(filter(None, [entry.get("note"), SPEC_TARGETS_NOTE]))
         if ask != written:
             entry.update(destination=redact_text(written), asked_as=redact_text(ask))
         return entry
@@ -433,6 +564,10 @@ def mcp_attributes(agent_pod: dict[str, Any], mcp_pods: Iterable[dict[str, Any]]
             entry["servers"].append(server.name)
     http_operations = http_operations_from(list(destinations.values()), len(servers), spec, b)
     http_operations["method"] = SPEC_METHOD
+    # A BLIND attribute lists no destinations, so the hint an unreached
+    # outside server's entry carries is said on the attribute too.
+    if any(SPEC_TARGETS_NOTE in (entry.get("note") or "") for entry in destinations.values()):
+        http_operations["note"] = "; ".join(filter(None, [http_operations.get("note"), SPEC_TARGETS_NOTE]))
 
     # tool_capability_envelope: one entry per server.
     entries = []
@@ -445,8 +580,13 @@ def mcp_attributes(agent_pod: dict[str, Any], mcp_pods: Iterable[dict[str, Any]]
         ref = read[0] if read is not None else None
         if source:
             entry["source"] = redact_source(source, redact_text)
-        if not registry_access:
+        if server.external and not server.listing:
+            entry.update(status="BLIND", reason="NO_SOURCE_ACCESS", note=EXTERNAL_NO_IMAGE_NOTE)
+        elif not registry_access:
             entry.update(status="BLIND", reason="NO_SOURCE_ACCESS", note="--no-registry-access: the image isn't read")
+        elif server.external and ref is None:
+            entry.update(status="BLIND", reason="NO_SOURCE_ACCESS",
+                         note="its gkeScan.externalMcpServers entry names no image by digest")
         elif not source:
             entry.update(status="BLIND", reason="NO_SOURCE_ACCESS",
                          note=f"no {SOURCE_ANNOTATION} annotation on the server's pods, so nothing says its image "

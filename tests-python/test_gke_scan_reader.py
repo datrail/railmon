@@ -339,6 +339,32 @@ class ConfigTest(unittest.TestCase):
                     gke_scan.parse_config([], {**REQUIRED_ENV, variable: value})
                 self.assertIn(named, str(raised.exception))
 
+    def test_the_probe_ca_and_the_external_servers_files_are_read_at_start(self):
+        # RC-619: unset is nothing; a file set but unreadable or malformed is
+        # an error at start, naming its flag, never an empty setting.
+        config = gke_scan.parse_config([], REQUIRED_ENV)
+        self.assertEqual((config.probe_ca, config.external_mcp_servers), ((), None))
+        with tempfile.TemporaryDirectory() as tmp:
+            servers = Path(tmp, "servers.json")
+            servers.write_text(json.dumps([{"url": "https://mcp.example.com/mcp",
+                                            "image": "r.example/x@sha256:" + "c" * 64}]))
+            config = gke_scan.parse_config([], {**REQUIRED_ENV, "RAIL_EXTERNAL_MCP_SERVERS_FILE": str(servers)})
+            self.assertEqual(list(config.external_mcp_servers), ["https://mcp.example.com"])
+            not_pem = Path(tmp, "ca.pem")
+            not_pem.write_text("not a certificate")
+            servers.write_text(json.dumps([{"url": "https://mcp.example.com", "image": "r.example/x:latest"}]))
+            for variable, value, named in (
+                    ("RAIL_PROBE_CA_FILE", str(Path(tmp, "missing.pem")), "--probe-ca-file/RAIL_PROBE_CA_FILE"),
+                    ("RAIL_PROBE_CA_FILE", str(not_pem), "--probe-ca-file/RAIL_PROBE_CA_FILE"),
+                    ("RAIL_EXTERNAL_MCP_SERVERS_FILE", str(Path(tmp, "missing.json")),
+                     "--external-mcp-servers-file/RAIL_EXTERNAL_MCP_SERVERS_FILE"),
+                    ("RAIL_EXTERNAL_MCP_SERVERS_FILE", str(servers),
+                     "--external-mcp-servers-file/RAIL_EXTERNAL_MCP_SERVERS_FILE")):
+                with self.subTest(variable=variable, value=value):
+                    with self.assertRaises(gke_scan.ConfigError) as raised:
+                        gke_scan.parse_config([], {**REQUIRED_ENV, variable: value})
+                    self.assertIn(named, str(raised.exception))
+
     def test_a_bad_value_exits_2(self):
         env = {"PATH": os.environ.get("PATH", ""), **REQUIRED_ENV, "RAIL_INTERVAL_SECONDS": "soon"}
         done = subprocess.run([sys.executable, str(CENTRAL / "gke_scan.py")], capture_output=True, text=True, env=env)

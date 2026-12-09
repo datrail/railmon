@@ -46,6 +46,7 @@ test-python:
 		tools/scan/gke/sidecar/agent_process.py \
 		tools/scan/gke/sidecar/spec_probe.py \
 		tools/scan/gke/sidecar/probe_pool.py \
+		tools/scan/gke/sidecar/probe_net.py \
 		tools/scan/gke/sidecar/harness/harness_sources.py \
 		tools/scan/gke/sidecar/harness/reader.py \
 		tools/scan/gke/sidecar/harness/generic.py \

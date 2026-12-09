@@ -176,7 +176,7 @@ spec:
       terminationGracePeriodSeconds: 30
       containers:
         - name: gke-scan
-          image: "us-docker.pkg.dev/datrail/railmon/scan-sidecar:ci"
+          image: "ghcr.io/datrail/railmon/scan-sidecar:ci"
           args: ["gke-scan"]
           # Its settings (gke-scan-settings.yaml); a variable under env wins
           # over one of the same name here.

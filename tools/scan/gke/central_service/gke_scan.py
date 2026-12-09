@@ -50,7 +50,17 @@ Configuration, each flag also read from its environment variable:
 * `--layer-budget` / RAIL_LAYER_BUDGET: the bytes of image layers read per
   image, default 2Gi; a number of bytes, or with Ki, Mi or Gi (RC-553).
 * `--probe-external`, `--no-probe-external` / RAIL_PROBE_EXTERNAL: whether
-  API specs are fetched from hosts outside the cluster, default no (RC-554).
+  API specs are fetched from the upstreams of an agent's MCP servers outside
+  the cluster, default no (RC-554). The servers an agent declares are asked
+  either way (RC-619).
+* `--probe-ca-file` / RAIL_PROBE_CA_FILE: certificates the spec probes trust
+  beyond the agent's own, which its sidecar reports (the chart's `probeCa`,
+  RC-619); none by default. A set file that can't be read, or holds no PEM
+  certificate, exits 2.
+* `--external-mcp-servers-file` / RAIL_EXTERNAL_MCP_SERVERS_FILE: the image
+  each listed MCP server outside the cluster runs, for its envelope (the
+  chart's `gkeScan.externalMcpServers`, RC-619, as JSON); none by default. A
+  malformed file, or an image not by digest, exits 2.
 * `--data-guardrail-url` / RAIL_DATA_GUARDRAIL_URL: Rail Center's
   /data-guardrail route; none by default, and nothing is sent there.
 * `--sidecar-interval` / RAIL_SIDECAR_INTERVAL_SECONDS: the sidecars' scan
@@ -138,6 +148,15 @@ def scanner() -> ModuleType:
     if str(SCAN_DIR) not in sys.path:
         sys.path.append(str(SCAN_DIR))
     return _load("scan_agent_environment", SCAN_DIR / "scan_agent_environment.py")
+
+
+def probe_net_module() -> ModuleType:
+    """sidecar/probe_net.py, under the name the scanner loads it by."""
+    return _load("gke_probe_net", SCAN_DIR / "gke" / "sidecar" / "probe_net.py")
+
+
+def mcp_servers_module() -> ModuleType:
+    return _load("gke_scan_mcp_servers", HERE / "mcp_servers.py")
 
 
 def intake_module() -> ModuleType:
@@ -254,6 +273,8 @@ class Config:
     register_without_sidecar: bool
     state_dir: str | None = None
     metrics_listen: tuple[str, int] | None = None
+    probe_ca: tuple[bytes, ...] = ()
+    external_mcp_servers: dict[str, dict[str, Any]] | None = None
 
 
 def parse_namespaces(value: str) -> tuple[str, ...]:
@@ -288,6 +309,22 @@ def parse_bool(value: str) -> bool:
     if word in FALSE_WORDS:
         return False
     raise ValueError(f"true or false, got {value!r}")
+
+
+def parse_probe_ca_file(value: str) -> tuple[bytes, ...]:
+    return tuple(probe_net_module().read_override({"RAIL_PROBE_CA_FILE": value}))
+
+
+def parse_external_servers_file(value: str) -> dict[str, dict[str, Any]]:
+    try:
+        with open(value, encoding="utf-8") as handle:
+            text = handle.read(1024 * 1024)
+    except OSError as exc:
+        raise ValueError(f"{value} can't be read: {exc}") from None
+    try:
+        return mcp_servers_module().parse_external_servers(text)
+    except ValueError as exc:
+        raise ValueError(f"{value}: {exc}") from None
 
 
 def parse_http_url(value: str) -> str:
@@ -352,6 +389,9 @@ def parse_config(argv: list[str] | None, env: Any) -> Config:
         state_dir=value("--state-dir", "RAIL_STATE_DIR") or DEFAULT_STATE_DIR,
         metrics_listen=parsed("--metrics-listen", "RAIL_METRICS_LISTEN", parse_listen,
                               parse_listen(DEFAULT_METRICS_LISTEN)),
+        probe_ca=parsed("--probe-ca-file", "RAIL_PROBE_CA_FILE", parse_probe_ca_file, ()),
+        external_mcp_servers=parsed("--external-mcp-servers-file", "RAIL_EXTERNAL_MCP_SERVERS_FILE",
+                                    parse_external_servers_file, None),
     )
 
 
@@ -385,7 +425,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--layer-budget", help="Bytes of image layers read per image (Ki, Mi, Gi allowed). "
                         "Also RAIL_LAYER_BUDGET; default 2Gi.")
     parser.add_argument("--probe-external", action=argparse.BooleanOptionalAction, default=None,
-                        help="Fetch API specs from hosts outside the cluster. Also RAIL_PROBE_EXTERNAL; default no.")
+                        help="Also fetch API specs from the upstreams of MCP servers outside the cluster (the "
+                        "servers the agents declare are asked either way). Also RAIL_PROBE_EXTERNAL; default no.")
+    parser.add_argument("--probe-ca-file", help="PEM certificates the spec probes trust beyond each agent's own. "
+                        "Also RAIL_PROBE_CA_FILE; default none.")
+    parser.add_argument("--external-mcp-servers-file", help="JSON naming the image of MCP servers outside the "
+                        "cluster, for their envelope. Also RAIL_EXTERNAL_MCP_SERVERS_FILE; default none.")
     parser.add_argument("--data-guardrail-url", help="Rail Center's /data-guardrail route. Also "
                         "RAIL_DATA_GUARDRAIL_URL; default none.")
     parser.add_argument("--sidecar-interval", help="The sidecars' scan interval in seconds. Also "
@@ -440,7 +485,9 @@ def main(argv: list[str] | None = None) -> int:
         probe_pool=lambda: scan._probe_pool().ProbePool(workers=4, deadline=time.monotonic() + BUILD_DEADLINE_SECONDS))
     builder = bundle_mod.BundleBuilder(cluster_name, reader, store, scan, sources,
                                        registry_access=config.registry_access, probe_external=config.probe_external,
-                                       register_without_sidecar=config.register_without_sidecar)
+                                       register_without_sidecar=config.register_without_sidecar,
+                                       probe_ca=list(config.probe_ca),
+                                       external_mcp_servers=config.external_mcp_servers)
     delivery = delivery_module().Delivery(make_poster(config.center_url), config.interval, config.state_dir,
                                           event=telemetry.event)
 

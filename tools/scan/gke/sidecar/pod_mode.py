@@ -589,6 +589,15 @@ def bundle_attributes(context: dict[str, Any], payload: dict[str, Any],
         attributes["http_operations"] = _spec_probe().http_operations_attribute(
             context["http_operations"], tool_schemas, {"answered": answered, "blind": blind, **builders},
             servers=context.get("http_operations_servers") or 0)
+    # RC-619: a CA setting of the agent's the probes couldn't use, or a
+    # proxy they don't, is said on the attributes the probes fill.
+    network = context.get("probe_network")
+    if network is not None and network.notes:
+        said = "probes: " + "; ".join(network.notes)
+        for name in ("tool_schemas", "http_operations"):
+            attribute = attributes.get(name)
+            if isinstance(attribute, dict):
+                attribute["note"] = "; ".join(filter(None, [attribute.get("note"), said]))
     if context.get("subject") is None:
         reason = context.get("subject_reason") or "no agent process"
         attributes.update(subject_blind(blind, reason))

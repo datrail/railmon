@@ -43,6 +43,10 @@ class Report:
     workload: str          # namespace/workload, the bundle's checked sandbox_name
     bundle: dict[str, Any]
     received_at: float     # the store's clock when the intake kept it
+    # RC-619: the agent's probe trust and route, as the sidecar posted them
+    # beside its bundle, never part of it (sidecar/probe_net.py).
+    probe_trust: Any = None
+    probe_route: Any = None
 
 
 class ReportStore:
@@ -55,9 +59,10 @@ class ReportStore:
         self._reports: dict[str, Report] = {}
         self._seen: set[str] = set()   # pod UIDs the reader has had since their report arrived
 
-    def put(self, pod_uid: str, namespace: str, pod_name: str, workload: str, bundle: dict[str, Any]) -> Report:
+    def put(self, pod_uid: str, namespace: str, pod_name: str, workload: str, bundle: dict[str, Any],
+            probe_trust: Any = None, probe_route: Any = None) -> Report:
         """Keep `bundle` as the pod's latest report, and mark its workload changed."""
-        report = Report(pod_uid, namespace, pod_name, workload, bundle, self.clock())
+        report = Report(pod_uid, namespace, pod_name, workload, bundle, self.clock(), probe_trust, probe_route)
         with self._lock:
             previous = self._reports.get(pod_uid)
             self._reports[pod_uid] = report

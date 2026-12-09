@@ -201,7 +201,7 @@ REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
 def fetch_openapi_document(
-    url: str, timeout: float = OPENAPI_PATH_TIMEOUT_SECONDS
+    url: str, timeout: float = OPENAPI_PATH_TIMEOUT_SECONDS, opener: Any = None
 ) -> tuple[int | None, bytes | None, bool]:
     """GET one spec path, without credentials: `(status, body, over_cap)`.
 
@@ -212,7 +212,8 @@ def fetch_openapi_document(
     more. Only http and https URLs are opened (urllib would read a file://
     one). A redirect is followed here, to the same origin only and at most
     SPEC_REDIRECTS_MAX times, from its Location header alone: a 3xx's body
-    is never read. Never raises.
+    is never read. Never raises. `opener` is the agent's trust and route
+    (probe_net.py, RC-619), with _NoFollow; else _SPEC_OPENER.
     """
     if http_origin(url) is None:
         return None, None, False
@@ -220,7 +221,7 @@ def fetch_openapi_document(
     for hop in range(SPEC_REDIRECTS_MAX + 1):
         if time.monotonic() - started > timeout:
             return None, None, False
-        status, location, answer = _fetch_once(url, started, timeout)
+        status, location, answer = _fetch_once(url, started, timeout, opener)
         if location is None:
             return answer
         target = urljoin(url, location)
@@ -230,14 +231,14 @@ def fetch_openapi_document(
     return None, None, False
 
 
-def _fetch_once(url: str, started: float, timeout: float
+def _fetch_once(url: str, started: float, timeout: float, opener: Any = None
                 ) -> tuple[int | None, str | None, tuple[int | None, bytes | None, bool]]:
     """One GET of a spec path: its status, the Location of a redirect (or
     None), and `fetch_openapi_document`'s answer when it isn't one."""
     remaining = max(0.1, timeout - (time.monotonic() - started))
     request = Request(url, headers={"Accept": "application/json"}, method="GET")
     try:
-        with _SPEC_OPENER.open(request, timeout=remaining) as response:
+        with (opener or _SPEC_OPENER).open(request, timeout=remaining) as response:
             chunks: list[bytes] = []
             size = 0
             while size <= OPENAPI_MAX_BYTES:
@@ -755,7 +756,7 @@ def _spec_operations(document: dict[str, Any]) -> tuple[list[dict[str, Any]], bo
 
 
 def probe_openapi(destination: str, timeout: float = OPENAPI_PATH_TIMEOUT_SECONDS,
-                  mount_paths: Iterable[str] = ()) -> dict[str, Any]:
+                  mount_paths: Iterable[str] = (), opener: Any = None) -> dict[str, Any]:
     """One HTTP destination's entry in http_operations: OPENAPI_PATHS asked
     in order, without credentials, `timeout` seconds each, at the origin and
     then under each of `mount_paths` (`spec_mount_paths`: where the
@@ -770,7 +771,9 @@ def probe_openapi(destination: str, timeout: float = OPENAPI_PATH_TIMEOUT_SECOND
     credential is ever sent); BLIND, NO_SOURCE_ACCESS when the destination
     didn't answer or answered 5xx; ABSENT when it answered and serves no
     spec at any path. A destination that is not http or https is never
-    asked. Never raises."""
+    asked. Never raises. `opener` is what each path is asked through: the
+    agent's trust and route (probe_net.py, RC-619) in pod mode and in
+    gke-scan; else _SPEC_OPENER."""
     origin = http_origin(destination)
     if origin is None:
         return {"destination": _s.redact_url(destination) or _s.UNPARSEABLE, "status": "BLIND",
@@ -782,7 +785,7 @@ def probe_openapi(destination: str, timeout: float = OPENAPI_PATH_TIMEOUT_SECOND
     mounts = [mount for mount in dict.fromkeys(mount_paths) if isinstance(mount, str) and mount.startswith("/")]
     candidates = [mount + path for mount in ["", *mounts[:SPEC_MOUNT_PATHS_MAX]] for path in OPENAPI_PATHS]
     for path in candidates:
-        status, body, over_cap = fetch_openapi_document(origin + path, timeout)
+        status, body, over_cap = fetch_openapi_document(origin + path, timeout, opener)
         if status is None:
             failed.append(path)
             break  # nothing answered: the same host's other paths won't either
@@ -917,7 +920,7 @@ def json_element_cut(body: bytes, limit: int) -> int | None:
 
 HTTP_OPERATIONS_NO_DESTINATION = "no HTTP destination in the MCP config"
 HTTP_OPERATIONS_METHOD = ("GET /openapi.json, /v3/api-docs, /swagger.json and /api-docs on each MCP server's "
-                          "origin, without credentials, in pod mode")
+                          "origin, without credentials, trusting and routing as the agent does, in pod mode")
 
 Builder = Callable[..., dict[str, Any]]
 

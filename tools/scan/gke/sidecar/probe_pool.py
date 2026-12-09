@@ -128,6 +128,7 @@ def run_pod_probes(
     declared: dict[str, Any] | None,
     schemas: list[dict[str, Any]],
     deadline: float | None,
+    network: Any = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
     """Pod mode's probe stage, after the harness reader has settled the MCP
     servers (`declared`): every planned MCP server (without the agent's
@@ -136,8 +137,16 @@ def run_pod_probes(
     (`schemas` gets tool_schemas' entries), http_operations' destinations,
     and how many MCP servers were planned: with no destination, that tells
     "servers, none with an origin to ask" (command servers, or URLs carrying
-    a credential) from "no server found"."""
+    a credential) from "no server found".
+
+    `network` (gke/sidecar/probe_net.py's ProbeNetwork, RC-619) is the
+    agent's trust and route, which every probe here uses; with none, the
+    scanner's own trust store, and no proxy."""
     plan = _s.mcp_probe_plan(mcp_configs, env, declared)
+    if network is None:
+        network = _s._gke("probe_net").ProbeNetwork()
+    mcp_opener = network.opener(_s._NoRedirect)
+    spec_opener = network.opener(_spec._NoFollow)
     destinations = _spec.spec_destinations(plan)
     mounts = _spec.spec_mount_paths(plan)
     mcp_deadline = (None, "unreachable", False, True)
@@ -146,7 +155,7 @@ def run_pod_probes(
     scan_budget = _s.JsonElementBudget(_s.MCP_SCAN_MAX_ELEMENTS)
 
     def ask(url: str) -> tuple[Any, ...]:
-        return _s.probe_mcp_server(url, None, scan_budget=scan_budget)
+        return _s.probe_mcp_server(url, None, scan_budget=scan_budget, opener=mcp_opener)
 
     with ProbePool(PROBE_POOL_WORKERS, deadline) as pool:
         for _, spec, *_ in plan:
@@ -155,7 +164,7 @@ def run_pod_probes(
                 pool.submit(("mcp", request[0]), ask, request[0])
         for origin in destinations:
             pool.submit(("spec", origin), _spec.probe_openapi, origin, _spec.OPENAPI_PATH_TIMEOUT_SECONDS,
-                        tuple(mounts.get(origin, ())))
+                        tuple(mounts.get(origin, ())), spec_opener)
 
         def probe(url: str, headers: dict[str, str] | None) -> tuple[Any, ...]:
             pool.submit(("mcp", url), ask, url)  # already submitted above; never a header

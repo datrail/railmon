@@ -171,6 +171,7 @@ def preload(scanner: Any) -> None:
         load()
     scanner._spec_probe()
     scanner._probe_pool()
+    scanner._gke("probe_net")
 
 
 def builders() -> dict[str, Callable[..., dict[str, Any]]]:
@@ -425,7 +426,8 @@ class Sources:
 class BundleBuilder:
     def __init__(self, cluster_name: str, reader: Any, reports: Any, scanner: Any, sources: Sources,
                  registry_access: bool = True, probe_external: bool = False, register_without_sidecar: bool = False,
-                 clock: Callable[[], float] = time.time, max_bytes: int = MAX_BUNDLE_BYTES):
+                 clock: Callable[[], float] = time.time, max_bytes: int = MAX_BUNDLE_BYTES,
+                 probe_ca: list[bytes] | None = None, external_mcp_servers: dict[str, dict[str, Any]] | None = None):
         self.cluster_name = cluster_name
         self.reader = reader
         self.reports = reports
@@ -436,6 +438,10 @@ class BundleBuilder:
         self.register_without_sidecar = register_without_sidecar
         self.clock = clock
         self.max_bytes = max_bytes
+        # RC-619: gke-scan's own probeCa, added to each agent's reported
+        # trust, and gkeScan.externalMcpServers, by origin.
+        self.probe_ca = list(probe_ca or [])
+        self.external_mcp_servers = external_mcp_servers or {}
         preload(scanner)
         self.b = builders()
 
@@ -473,9 +479,12 @@ class BundleBuilder:
 
     # ── assembling ──
 
-    def _cluster_view(self, members: list[dict[str, Any]], pod: dict[str, Any], now: float) -> dict[str, Any]:
+    def _cluster_view(self, members: list[dict[str, Any]], pod: dict[str, Any], now: float,
+                      report: Any = None) -> dict[str, Any]:
         """gke-scan's own attributes over the revision's Ready pods; image and
-        MCP fields from `pod`, the in-pod view's (or the first Ready one)."""
+        MCP fields from `pod`, the in-pod view's (or the first Ready one).
+        `report` is that pod's sidecar report, whose declared MCP servers and
+        probe trust and route (RC-619) the MCP probes use."""
         r = reader_module()
         namespace = str(_metadata(pod).get("namespace") or "")
 
@@ -495,23 +504,28 @@ class BundleBuilder:
         if "egress_containment" not in attributes:
             attributes["egress_containment"] = self.b["blind"](
                 "NO_SOURCE_ACCESS", "observed", note="whether the cluster enforces NetworkPolicies isn't read")
-        report = None
+        image_report = None
         if self.sources.image_reader is not None:
             # Read for the pod's platform (image_fields.pod_platform), not a fixed
             # linux/amd64, so an arm64 pod's multi-arch image is its arm64 build.
-            report = image_fields().read_agent_image(self.sources.image_reader, pod, self.registry_access)
+            image_report = image_fields().read_agent_image(self.sources.image_reader, pod, self.registry_access)
         shapers = {name: getattr(self.scanner, name) for name in
                    ("looks_secret", "is_benign_secret_name", "classify_secret_type", "url_carries_credential",
                     "redact_url")}
         attributes.update(image_fields().image_field_attributes(
-            pod, report, self.registry_access and self.sources.image_reader is not None, self.b, shapers))
+            pod, image_report, self.registry_access and self.sources.image_reader is not None, self.b, shapers))
         if self.sources.probe_pool is not None:
+            declared = ((getattr(report, "bundle", None) or {}).get("attributes") or {}).get("mcp_servers_declared")
+            network = self.scanner._gke("probe_net").from_report(
+                getattr(report, "probe_trust", None), getattr(report, "probe_route", None), self.probe_ca)
             pool = self.sources.probe_pool()
             try:
                 attributes.update(mcp_servers().mcp_attributes(
                     pod, self.reader.objects(r.MCP_SERVERS), self.reader.objects(r.SERVICES),
                     self.sources.image_reader, pool, self.scanner, self.b, probe_external=self.probe_external,
-                    registry_access=self.registry_access and self.sources.image_reader is not None))
+                    registry_access=self.registry_access and self.sources.image_reader is not None,
+                    declared=declared.get("value") if isinstance(declared, dict) else None, network=network,
+                    listings=self.external_mcp_servers))
             finally:
                 pool.close()
         else:
@@ -529,7 +543,7 @@ class BundleBuilder:
         fields = pod_fields()
         ready = [pod for pod in members if fields.is_ready(pod)]
         pod = view.pod if view is not None else ready[0]
-        cluster = self._cluster_view(members, pod, now)
+        cluster = self._cluster_view(members, pod, now, view.report if view is not None else None)
         image_report = cluster.pop("_image_report")
         b = self.b
         attributes: dict[str, Any] = {}

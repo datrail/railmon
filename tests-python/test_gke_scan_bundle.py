@@ -47,6 +47,7 @@ import threading
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCAN = ROOT / "tools" / "scan"
@@ -784,6 +785,41 @@ class ProbeTest(BuildCase):
         self.assertEqual((envelope["status"], envelope["note"]), ("ABSENT", mcp.NO_SERVER_NOTE))
         self.assertEqual(self.attrs(outcome)["http_operations"]["status"], "ABSENT")
         self.assertEqual(len(pools), 1, "one pool per build")
+
+    def test_the_sidecar_reports_declared_servers_trust_and_route_reach_the_mcp_probes(self):
+        # RC-619: the in-pod view's report gives the servers the agent
+        # declares and what its probes trust and go through.
+        pod = make_pod(f"agent-{OLD}-aaaaa")
+        declared = [{"name": "outside", "url": "https://mcp.example.com/mcp"}]
+
+        def change(attributes):
+            attributes["mcp_servers_declared"] = {"status": "ANSWERED", "tier": "declared",
+                                                  "authored_by": "subject", "value": declared}
+
+        self.store.put(pod["metadata"]["uid"], NAMESPACE, pod["metadata"]["name"], WORKLOAD,
+                       report_for(pod, change), probe_route={"https": "http://proxy:3128", "no_proxy": ".svc"})
+        seen: dict[str, Any] = {}
+
+        def mcp_attributes(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            seen.update(kwargs)
+            note = {"note": "recorded"}
+            return {"tool_capability_envelope": scanner_b("absent", note), "http_operations": scanner_b("absent", note)}
+
+        builder = bundle_mod.BundleBuilder(CLUSTER, FakeReader([pod]), self.store, scanner,
+                                           bundle_mod.Sources(enforcement=Enforced(),
+                                                              probe_pool=lambda: scanner._probe_pool().ProbePool(1)),
+                                           registry_access=False, clock=self.clock,
+                                           external_mcp_servers={"https://mcp.example.com": {"image": "x"}})
+        with mock.patch.object(bundle_mod.mcp_servers(), "mcp_attributes", mcp_attributes):
+            builder.build(WORKLOAD)
+        self.assertEqual(seen["declared"], declared)
+        self.assertEqual(seen["network"].route.proxies(), {"https": "http://proxy:3128"})
+        self.assertEqual(seen["network"].route.no_proxy, ".svc")
+        self.assertEqual(seen["listings"], {"https://mcp.example.com": {"image": "x"}})
+
+
+def scanner_b(name: str, extra: dict[str, Any]) -> dict[str, Any]:
+    return {"status": "ABSENT", "tier": "declared", "method": "test", **extra}
 
 
 # ── the platform an image is read for ───────────────────────────────────────
