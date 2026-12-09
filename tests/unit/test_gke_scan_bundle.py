@@ -301,6 +301,8 @@ class MergeTest(BuildCase):
         self.assertEqual(outcome.bundle["sandbox_name"], WORKLOAD)
         self.assertNotEqual(outcome.bundle["bundle_id"], REPORT_TEMPLATE["bundle_id"])
         self.assertEqual(outcome.bundle["rule_pack_version"], evidence.RULE_PACK_VERSION)
+        # DR-366: the URL redaction rule gke-scan's own values passed.
+        self.assertEqual(outcome.bundle["redaction_version"], scanner._asp_redaction.REDACTION_VERSION)
         self.assertEqual(outcome.bundle["inputs_attempted"]["runtime"], REPORT_TEMPLATE["inputs_attempted"]["runtime"])
         self.assertEqual(outcome.bundle["inputs_attempted"]["image"],
                          {"attempted": False, "reason": "NO_SOURCE_ACCESS"}, "--no-registry-access")

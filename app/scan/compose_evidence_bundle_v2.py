@@ -144,6 +144,7 @@ def compose_from_scopes(
     sandbox_attributes: dict[str, Any],
     agent_entries: list[dict[str, Any]],
     attestations: list[dict[str, Any]] | None = None,
+    redaction_version: int | None = None,
 ) -> dict[str, Any]:
     """Assemble one v2 collection from pieces a caller already scoped
     correctly — the real `--target-manifest` collection path (DR-109 M2).
@@ -156,6 +157,10 @@ def compose_from_scopes(
     some `not_found`/`ambiguous`/scope-unresolved placeholders `run_one_collection`
     builds for a declared agent it could not (yet) isolate evidence for. There
     is nothing left to merge or agree on, only to validate, sort, and wrap.
+
+    `redaction_version` (DR-366) is the URL redaction rule the scopes were
+    redacted by; the scanner passes its own. None leaves it out of the
+    envelope, where the schema has it optional.
     """
     if not agent_entries:
         raise ValueError("at least one agent entry is required")
@@ -167,10 +172,17 @@ def compose_from_scopes(
         "sandbox_name": sandbox_name,
         "collected_at": datetime.now(timezone.utc).isoformat(),
         "rule_pack_version": rule_pack_version,
+        **_redaction_version_field(redaction_version),
         "sandbox": {"inputs_attempted": sandbox_inputs, "attributes": with_window(sandbox_attributes)},
         "agents": sorted(_with_window_entries(agent_entries), key=lambda entry: entry["agent_key"]),
         "attestations": list(attestations or []),
     }
+
+
+def _redaction_version_field(redaction_version: int | None) -> dict[str, int]:
+    """The envelope's `redaction_version` (DR-366), right after
+    `rule_pack_version`, or nothing when the version is not known."""
+    return {} if redaction_version is None else {"redaction_version": redaction_version}
 
 
 def compose(
@@ -194,6 +206,12 @@ def compose(
     rule_pack: int | None = None
     attestations: dict[str, dict[str, Any]] = {}
     validate_agent_keys(list(agents))
+    # DR-366: a source from before the field carries none; every source
+    # names the same one, or none does.
+    redactions = {bundle.get("redaction_version") for bundle in agents.values()}
+    if len(redactions) > 1:
+        raise ValueError("all source bundles must use one redaction_version")
+    redaction = redactions.pop()
     for key in sorted(agents):
         bundle = agents[key]
         if bundle.get("bundle_version") != 1:
@@ -240,6 +258,7 @@ def compose(
         "sandbox_name": sandbox_name,
         "collected_at": datetime.now(timezone.utc).isoformat(),
         "rule_pack_version": rule_pack,
+        **_redaction_version_field(redaction),
         "sandbox": {"inputs_attempted": shared_inputs or {}, "attributes": with_window(shared)},
         "agents": entries,
         "attestations": [attestations[key] for key in sorted(attestations)],

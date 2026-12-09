@@ -23,7 +23,10 @@ It uses only the standard library. RailMon's scanner imports it from here.
 
 **Versioning.** `REDACTION_VERSION` moves only with RailMon's
 `rule_pack_version`: any change to this rule changes what a bundle carries, so
-it is a rule-pack bump on RailMon's side, never a silent one.
+it is a rule-pack bump on RailMon's side, never a silent one. Each evidence
+bundle names it in its envelope as `redaction_version`, beside
+`rule_pack_version` (DR-366), so a consumer reads it from the bundle rather
+than mapping rule packs to it.
 """
 
 from __future__ import annotations

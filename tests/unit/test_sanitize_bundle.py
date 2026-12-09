@@ -363,7 +363,8 @@ class BuildVerifiedBundleTest(unittest.TestCase):
     def test_the_labels_a_bundle_is_filed_under_are_never_changed(self):
         raw = self.build(docker_context())
         out = self.build(docker_context(sanitizer=sanitizer()))
-        for key in ("bundle_version", "host_id", "sandbox_name", "rule_pack_version", "inputs_attempted"):
+        for key in ("bundle_version", "host_id", "sandbox_name", "rule_pack_version", "redaction_version",
+                    "inputs_attempted"):
             with self.subTest(key):
                 self.assertEqual(out[key], raw[key])
         for name in ("container_identity", "deployment", "agent_type", "sandbox_type", "image_digest"):
