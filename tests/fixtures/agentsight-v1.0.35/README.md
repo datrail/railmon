@@ -23,7 +23,7 @@ of which listens and writes a file. After it, a process entered with `nsenter
 outside the namespace does both, which neither probe may report. The path
 of `workload.py` is rewritten to `/parity/workload.py`.
 
-`tests-python/test_agentsight_adapter.py` checks that the scanner reads the
+`tests/unit/test_agentsight_adapter.py` checks that the scanner reads the
 same listeners, peers and files from the adapted capture as from the probes'.
 
 ## Two TLS connections on one thread (DR-246)

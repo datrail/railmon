@@ -678,7 +678,7 @@ GitHub Security Advisories.
 | `schemas/` | The bundle schemas the scanner loads, and the vectors both languages test against |
 | `deploy/` | The GKE chart and manifests |
 | `tools/` | Development and demo scripts (`local-demo`, which the stack's demo agent runs) |
-| `tests-python/`, `tests/` | Unit tests, and the acceptance scripts with their fixtures |
+| `tests/` | The acceptance scripts and their fixtures; `tests/unit/` holds the unit tests and theirs |
 
 ```bash
 make test-python

@@ -87,7 +87,7 @@ test-python:
 	RAILMON_ROOT="$(CURDIR)" ./entrypoint.sh skills --help >/dev/null
 	RAILMON_ROOT="$(CURDIR)" ./entrypoint.sh forward --help >/dev/null
 	RAILMON_ROOT="$(CURDIR)" ./entrypoint.sh openshell --help >/dev/null
-	python3 -m unittest discover -s tests-python
+	python3 -m unittest discover -s tests/unit
 	# asp_spelling (with asp_normalize and asp_redaction) is its own package (Rail Center installs it, RailDash vendors it),
 	# so its tests run from its own directory.
 	python3 -m unittest discover -s python/asp_spelling/tests

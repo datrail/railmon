@@ -379,7 +379,7 @@ What the probes found goes to gke-scan beside the bundle, on that post only:
 64 KB (those past it are left out, with a note), and `probe_route`, the
 proxies used. gke-scan's probes for the same agent use both, and they never
 reach Rail Center ([the intake](../central_service/README.md#sidecar-intake-rc-515)).
-`tests-python/test_probe_net.py` covers it, with a CA, a TLS server and a
+`tests/unit/test_probe_net.py` covers it, with a CA, a TLS server and a
 CONNECT proxy made for the run.
 
 ### The probe pool and the scan deadline

@@ -4,7 +4,7 @@ reader.load_profiles.
 
 As Claude Code 2.1.325 lays its files out and reads them (checked against a
 real install of the npm package in a container, set up with
-tests-python/fixtures/claude-code/claude-code-setup.sh; see the README
+tests/unit/fixtures/claude-code/claude-code-setup.sh; see the README
 there):
 
 * Settings, highest precedence first: /etc/claude-code/managed-settings.d/

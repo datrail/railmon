@@ -395,7 +395,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tests/extract_sidecar_spec.py "$RUNNER_TEMP/railmon-gke.yaml" > "$RUNNER_TEMP/sidecar.json"
-          RAILMON_SIDECAR_SPEC="$RUNNER_TEMP/sidecar.json" python3 -m unittest tests-python/test_scan_webhook.py
+          RAILMON_SIDECAR_SPEC="$RUNNER_TEMP/sidecar.json" python3 -m unittest tests/unit/test_scan_webhook.py
 
       # RC-557: gke-scan reads only what it needs, never a Secret or a write,
       # and in kube-system only the enforcers; its settings are checked.
