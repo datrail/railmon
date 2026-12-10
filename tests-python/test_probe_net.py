@@ -1,4 +1,4 @@
-"""RC-619: the probes trust and route as the agent does (tools/scan/gke/sidecar/probe_net.py).
+"""RC-619: the probes trust and route as the agent does (app/scan/gke/sidecar/probe_net.py).
 
 Trust: each CA variable the common runtimes honour (and none), a missing or
 non-PEM file (skipped, noted), SSL_CERT_DIR, the image's system bundle, the
@@ -34,7 +34,7 @@ from urllib.error import URLError
 from urllib.request import Request
 
 ROOT = Path(__file__).resolve().parents[1]
-SIDECAR = ROOT / "tools" / "scan" / "gke" / "sidecar"
+SIDECAR = ROOT / "app" / "scan" / "gke" / "sidecar"
 
 
 def _load(name: str, path: Path):
@@ -429,8 +429,8 @@ class SidecarTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        sys.path.insert(0, str(ROOT / "tools" / "scan"))
-        cls.scanner = _load("scan_agent_environment", ROOT / "tools" / "scan" / "scan_agent_environment.py")
+        sys.path.insert(0, str(ROOT / "app" / "scan"))
+        cls.scanner = _load("scan_agent_environment", ROOT / "app" / "scan" / "scan_agent_environment.py")
 
     def context(self, env: dict[str, str], root: str | None, settings: dict[str, str] | None = None) -> dict[str, Any]:
         return {"env": env, "settings_env": settings or {"PATH": "/usr/bin"},

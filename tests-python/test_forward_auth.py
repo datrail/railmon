@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
-SPEC = importlib.util.spec_from_file_location("forward", ROOT / "tools" / "forward" / "forward.py")
+SPEC = importlib.util.spec_from_file_location("forward", ROOT / "app" / "forward" / "forward.py")
 forward = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(forward)
 

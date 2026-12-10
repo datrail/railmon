@@ -29,7 +29,7 @@ from typing import Any
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-WEBHOOK = ROOT / "tools" / "scan" / "gke" / "webhook"
+WEBHOOK = ROOT / "app" / "scan" / "gke" / "webhook"
 
 
 def _load(name: str, path: Path):

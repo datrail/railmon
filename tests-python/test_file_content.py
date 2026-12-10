@@ -23,7 +23,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-SCANNER_DIR = ROOT / "tools" / "scan"
+SCANNER_DIR = ROOT / "app" / "scan"
 SCANNER = SCANNER_DIR / "scan_agent_environment.py"
 VECTORS = json.loads((ROOT / "schemas" / "vectors" / "content-tokens.json").read_text(encoding="utf-8"))
 
@@ -37,7 +37,7 @@ def _load(name: str, path: Path):
     return module
 
 
-content = _load("railmon_file_content", ROOT / "tools" / "listen" / "file_content.py")
+content = _load("railmon_file_content", ROOT / "app" / "listen" / "file_content.py")
 scanner = _load("scan_agent_environment", SCANNER)
 evidence_bundle = _load("evidence_bundle", SCANNER_DIR / "evidence_bundle.py")
 composer = _load("compose_evidence_bundle_v2", SCANNER_DIR / "compose_evidence_bundle_v2.py")

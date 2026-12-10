@@ -1,4 +1,4 @@
-"""tools/scan/gke/tls_reload.py: the webhook's and gke-scan's certificate
+"""app/scan/gke/tls_reload.py: the webhook's and gke-scan's certificate
 follows its files, so a certificate the chart renews reaches a running pod
 without a restart (RC-518)."""
 
@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("gke_tls_reload", ROOT / "tools" / "scan" / "gke" / "tls_reload.py")
+spec = importlib.util.spec_from_file_location("gke_tls_reload", ROOT / "app" / "scan" / "gke" / "tls_reload.py")
 assert spec is not None and spec.loader is not None
 tls_reload = importlib.util.module_from_spec(spec)
 sys.modules["gke_tls_reload"] = tls_reload

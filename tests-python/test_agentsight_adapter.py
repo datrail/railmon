@@ -30,8 +30,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "agentsight-adapter"
 RELEASE = ROOT / "tests" / "fixtures" / "agentsight-v1.0.35"
-ADAPTER = ROOT / "tools" / "listen" / "agentsight_adapter.py"
-SUPERVISOR = ROOT / "tools" / "listen" / "follow_container.py"
+ADAPTER = ROOT / "app" / "listen" / "agentsight_adapter.py"
+SUPERVISOR = ROOT / "app" / "listen" / "follow_container.py"
 
 
 def _load(name: str, path: Path):
@@ -44,8 +44,8 @@ def _load(name: str, path: Path):
 
 
 adapter = _load("agentsight_adapter", ADAPTER)
-scanner = _load("scan_agent_environment", ROOT / "tools" / "scan" / "scan_agent_environment.py")
-evidence_bundle = _load("evidence_bundle", ROOT / "tools" / "scan" / "evidence_bundle.py")
+scanner = _load("scan_agent_environment", ROOT / "app" / "scan" / "scan_agent_environment.py")
+evidence_bundle = _load("evidence_bundle", ROOT / "app" / "scan" / "evidence_bundle.py")
 follow = _load("follow_container", SUPERVISOR)
 
 # Just after the fixtures' last heartbeat (10:00:04Z, every 2s): fresh.

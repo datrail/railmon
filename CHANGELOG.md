@@ -28,6 +28,7 @@ Each PR adds its line under `## Unreleased`.
 
 ### Changed
 
+- The Python RailMon runs moves from `tools/` to `app/` (`app/scan`, `app/listen`, `app/collect`, `app/forward`, `app/openshell`, `app/skills`), so `tools/` holds only development and demo scripts (DR-372). In the image it is under `/opt/railmon/app/`; the commands (`railmon scan`, `railmon forward`, …) are unchanged, and the demo agent's `/opt/railmon/tools/local-demo` stays where it was. A deployment that calls a script by its path under `/opt/railmon/tools/` calls it under `/opt/railmon/app/`.
 - A release tag also pushes the scan-sidecar image to `ghcr.io/datrail/railmon/scan-sidecar` under the release's tags (attested), then the `railmon-gke` chart to `oci://ghcr.io/datrail/charts/railmon-gke` with the tag's version as its `version` and `appVersion`, and the Release notes give both (RC-619). The Artifact Registry push is unchanged, still skipped until `SCAN_SIDECAR_IMAGE` is set. The chart's `image.repository` defaults to the ghcr image; a cluster pulling through an Artifact Registry remote repository names that path.
 
 ## [v0.1.0-m23] - 2026-12-07

@@ -13,11 +13,11 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location("railmon_preflight_test", ROOT / "tools/listen/preflight.py")
+_spec = importlib.util.spec_from_file_location("railmon_preflight_test", ROOT / "app/listen/preflight.py")
 preflight = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(preflight)
 _tls_spec = importlib.util.spec_from_file_location(
-    "follow_container_tls_preflight_test", ROOT / "tools/collect/follow_container_tls.py")
+    "follow_container_tls_preflight_test", ROOT / "app/collect/follow_container_tls.py")
 tls = importlib.util.module_from_spec(_tls_spec)
 _tls_spec.loader.exec_module(tls)
 

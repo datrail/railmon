@@ -1,5 +1,5 @@
 """RC-553: gke-scan's registry reader and the image fields
-(tools/scan/gke/central_service/registry.py and image_fields.py).
+(app/scan/gke/central_service/registry.py and image_fields.py).
 
 The ticket's exit criteria, against a local registry (an OCI distribution
 API on loopback, with an anonymous-token endpoint, a private repository, a
@@ -41,7 +41,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-SCAN = ROOT / "tools" / "scan"
+SCAN = ROOT / "app" / "scan"
 CENTRAL = SCAN / "gke" / "central_service"
 sys.path.insert(0, str(SCAN))
 

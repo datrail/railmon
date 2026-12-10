@@ -21,7 +21,7 @@
 //!
 //! A policy says which classes of value are removed, replaced or kept, and
 //! whether the capture changes a record at all. `Policy::load` reads it as
-//! the scanner does (`tools/scan/sanitize.py`): the default policy the
+//! the scanner does (`app/scan/sanitize.py`): the default policy the
 //! scanner ships, built in here, with an operator's own file laid over it,
 //! unless `RAIL_SANITIZE=off`. `tests/fixtures/sanitize-policy-v1.json`
 //! lists settings and files with what each loader must make of them.
@@ -704,7 +704,7 @@ pub const OPERATOR_POLICY_PATH: &str = "/etc/rail/sanitize.json";
 /// The default policy: what each class does on a host whose operator has
 /// written nothing. It is the file the scanner ships beside its module, built
 /// in, so the capture and the scanner hold one file.
-const DEFAULT_POLICY: &str = include_str!("../tools/scan/sanitize.default.json");
+const DEFAULT_POLICY: &str = include_str!("../app/scan/sanitize.default.json");
 const DEFAULT_SOURCE: &str = "the default policy";
 
 /// The member a policy file names a key of the operator's own in. A file

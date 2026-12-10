@@ -1,4 +1,4 @@
-"""The scanner's sanitizer (tools/scan/sanitize.py): the policy, the rules for
+"""The scanner's sanitizer (app/scan/sanitize.py): the policy, the rules for
 an evidence bundle and the lookup file. The markers it writes are
 `python/rail_sanitize`'s, which has its own tests."""
 
@@ -28,7 +28,7 @@ def _load(name: str, path: str):
     return module
 
 
-sanitize = _load("sanitize", "tools/scan/sanitize.py")
+sanitize = _load("sanitize", "app/scan/sanitize.py")
 
 
 rail_sanitize = _load("rail_sanitize", "python/rail_sanitize/__init__.py")
@@ -77,9 +77,9 @@ class LibraryTest(unittest.TestCase):
         # unsanitized. The module fails as it is loaded, so no scan is
         # handed a sanitizer that writes nothing.
         with tempfile.TemporaryDirectory() as directory:
-            alone = Path(directory) / "tools" / "scan" / "sanitize.py"
+            alone = Path(directory) / "app" / "scan" / "sanitize.py"
             alone.parent.mkdir(parents=True)
-            alone.write_bytes((ROOT / "tools" / "scan" / "sanitize.py").read_bytes())
+            alone.write_bytes((ROOT / "app" / "scan" / "sanitize.py").read_bytes())
             spec = importlib.util.spec_from_file_location("sanitize_alone", alone)
             module = importlib.util.module_from_spec(spec)
             assert spec.loader is not None
@@ -273,7 +273,7 @@ class DefaultPolicyFileTest(unittest.TestCase):
         return str(path)
 
     def test_the_shipped_file_is_beside_the_module_and_passes_the_loaders_rules(self):
-        shipped = ROOT / "tools" / "scan" / "sanitize.default.json"
+        shipped = ROOT / "app" / "scan" / "sanitize.default.json"
         self.assertEqual(Path(sanitize.SHIPPED_POLICY_PATH), shipped)
         document, data = sanitize.default_policy()
         self.assertEqual(data, shipped.read_bytes())
@@ -297,7 +297,7 @@ class DefaultPolicyFileTest(unittest.TestCase):
         self.assertIn(missing, str(refused.exception))
 
     def test_a_default_policy_that_fails_a_check_stops_the_load(self):
-        whole = json.loads((ROOT / "tools" / "scan" / "sanitize.default.json").read_bytes())
+        whole = json.loads((ROOT / "app" / "scan" / "sanitize.default.json").read_bytes())
 
         def with_classes(**changed) -> bytes:
             return json.dumps({**whole, "classes": {**whole["classes"], **changed}}).encode()

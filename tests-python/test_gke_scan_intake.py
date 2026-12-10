@@ -1,7 +1,7 @@
 """RC-515: gke-scan's sidecar intake checks who sent each bundle; RC-555: it
 keeps a checked bundle as the pod's latest report, in place of the relay.
 
-The intake (tools/scan/gke/central_service/intake.py) runs on loopback with a
+The intake (app/scan/gke/central_service/intake.py) runs on loopback with a
 mocked TokenReview and pod read, and keeps what passes in the real report
 store (reports.py), so what is asserted is what was kept and what the
 sidecar got back. The first tests are the exit criteria: a valid bundle is
@@ -33,7 +33,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-CENTRAL = ROOT / "tools" / "scan" / "gke" / "central_service"
+CENTRAL = ROOT / "app" / "scan" / "gke" / "central_service"
 
 
 def _load(name: str, path: Path):

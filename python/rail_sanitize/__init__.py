@@ -15,7 +15,7 @@ a vendor's key, an email address, a phone number, a US social security
 number, a card number. A rule reads how a value is written and nothing else.
 It finds no name and no place, and a value written another way is left.
 
-RailMon's scanner (`tools/scan/sanitize.py`) and its capture
+RailMon's scanner (`app/scan/sanitize.py`) and its capture
 (`src/sanitize.rs`) write these markers, and whatever reads RailMon's output
 meets them. `vectors.json`, beside this module, lists what each function
 gives for which input, and every implementation is tested against it.

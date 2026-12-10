@@ -30,7 +30,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-CENTRAL = ROOT / "tools" / "scan" / "gke" / "central_service"
+CENTRAL = ROOT / "app" / "scan" / "gke" / "central_service"
 
 
 def _load(name: str, path: Path):

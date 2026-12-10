@@ -1,5 +1,5 @@
 """RC-554: MCP servers are discovered, and their tool_capability_envelope and
-http_operations are read (tools/scan/gke/central_service/mcp_servers.py).
+http_operations are read (app/scan/gke/central_service/mcp_servers.py).
 
 The ticket's exit criteria:
 
@@ -38,7 +38,7 @@ from typing import Any
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-SCAN = ROOT / "tools" / "scan"
+SCAN = ROOT / "app" / "scan"
 CENTRAL = SCAN / "gke" / "central_service"
 FIXTURES = ROOT / "tests-python" / "fixtures" / "gke-scan"
 sys.path.insert(0, str(SCAN))

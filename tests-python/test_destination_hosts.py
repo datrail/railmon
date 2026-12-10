@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def _load(name: str):
     """A private copy, not registered in `sys.modules`: discovery imports every
     test file before any runs, and the other files register their own copies."""
-    spec = importlib.util.spec_from_file_location(name, ROOT / "tools" / "scan" / f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, ROOT / "app" / "scan" / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(module)

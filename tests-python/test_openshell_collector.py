@@ -25,7 +25,7 @@ FIXTURES = ROOT / "tests" / "fixtures" / "openshell-0.1.3"
 
 def _load():
     """A private copy, never put in sys.modules (see test_egress_containment)."""
-    spec = importlib.util.spec_from_file_location("openshell_collector", ROOT / "tools/openshell/collector.py")
+    spec = importlib.util.spec_from_file_location("openshell_collector", ROOT / "app/openshell/collector.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -353,9 +353,9 @@ class CollectorTest(OpenShellCliTest):
         self.assertGreater(json.loads(path.read_text())["read_at"], first["read_at"])
         self.assertEqual(list(Path(self.tmp.name).glob(".for-scan.json.*")), [])
         # What the scan makes of it.
-        sys.path.insert(0, str(ROOT / "tools" / "scan"))
+        sys.path.insert(0, str(ROOT / "app" / "scan"))
         try:
-            spec = importlib.util.spec_from_file_location("egress_for_collector", ROOT / "tools/scan/egress_containment.py")
+            spec = importlib.util.spec_from_file_location("egress_for_collector", ROOT / "app/scan/egress_containment.py")
             egress = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(egress)
         finally:
@@ -367,9 +367,9 @@ class CollectorTest(OpenShellCliTest):
     def test_rules_the_collector_cannot_read_never_reach_the_scan_as_no_rules(self):
         # DR-266: an endpoint whose rules are all deny-style or malformed,
         # stripped to none, would read as no L7 restriction.
-        sys.path.insert(0, str(ROOT / "tools" / "scan"))
+        sys.path.insert(0, str(ROOT / "app" / "scan"))
         try:
-            spec = importlib.util.spec_from_file_location("egress_for_rules", ROOT / "tools/scan/egress_containment.py")
+            spec = importlib.util.spec_from_file_location("egress_for_rules", ROOT / "app/scan/egress_containment.py")
             egress = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(egress)
         finally:

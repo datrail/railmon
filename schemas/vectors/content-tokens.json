@@ -2,7 +2,7 @@
   "description": "How RailMon turns text into tokens and digests, on both sides of the written-file content match (DR-337 part 2, design section 4.2): NFKC, lower case, split on Unicode White_Space, and general-category P* punctuation stripped from each token's ends, a token that was only punctuation dropped. A served value is kept when its tokens, joined by one space, are 6 to 256 characters and it is 1 to 8 tokens; `messages` are what it is stored under: the joined tokens, and for a value whose every token is only digits (Nd) and separators (P* or S*), its digits alone, when that is 6 to 256 characters too. A file's text is digested as every run of 1 to 8 of its tokens, spelled the same way. Each message is stored as HMAC-SHA256(install key, its UTF-8 bytes); `hmac` pins that with a fixed test key.",
   "readers": [
     "src/served.rs normalize_tokens, value_messages and hmac_sha256, run by its tests",
-    "tools/listen/file_content.py tokens, value_messages and digest, run by tests-python/test_file_content.py"
+    "app/listen/file_content.py tokens, value_messages and digest, run by tests-python/test_file_content.py"
   ],
   "tokens": [
     {

@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-SCANNER_DIR = ROOT / "tools" / "scan"
+SCANNER_DIR = ROOT / "app" / "scan"
 
 
 def _load(name: str):
@@ -421,7 +421,7 @@ class AllowListTest(unittest.TestCase):
     def view(self):
         import json
 
-        sys.path.insert(0, str(ROOT / "tools" / "openshell"))
+        sys.path.insert(0, str(ROOT / "app" / "openshell"))
         try:
             import collector
         finally:

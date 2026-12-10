@@ -1,5 +1,5 @@
 {{- $ns := .Release.Namespace -}}
-# The admission webhook (tools/scan/gke/webhook/). It calls nothing and holds
+# The admission webhook (app/scan/gke/webhook/). It calls nothing and holds
 # no credential: no Kubernetes API token is mounted.
 apiVersion: v1
 kind: ServiceAccount

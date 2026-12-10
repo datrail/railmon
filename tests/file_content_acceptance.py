@@ -29,7 +29,7 @@ import time
 BINARY = pathlib.Path(os.environ.get("RAILMON_BIN", "target/debug/railmon")).resolve()
 HERE = pathlib.Path(__file__).resolve().parent.parent
 TOOLS = pathlib.Path(os.environ.get("RAILMON_ROOT") or
-                     (HERE if (HERE / "tools" / "listen" / "file_content.py").exists() else "/opt/railmon"))
+                     (HERE if (HERE / "app" / "listen" / "file_content.py").exists() else "/opt/railmon"))
 
 PROFILE = {"name": "Rosa Galloway", "email": "rosa.galloway57@example.com",
            "phone": "+1-202-555-0157", "age": 41}
@@ -86,7 +86,7 @@ def collect(root: pathlib.Path, state: pathlib.Path, switch: str) -> None:
 
 
 def main() -> None:
-    content = load("railmon_file_content", TOOLS / "tools" / "listen" / "file_content.py")
+    content = load("railmon_file_content", TOOLS / "app" / "listen" / "file_content.py")
     with tempfile.TemporaryDirectory() as name:
         tmp = pathlib.Path(name)
 
@@ -123,7 +123,7 @@ def main() -> None:
         env = {k: v for k, v in os.environ.items() if not k.startswith("RAIL_")}
         env.update({"RAIL_FILE_CONTENT": "on", "RAIL_FILE_CONTENT_DIR": str(state)})
         scan = subprocess.run(
-            ["python3", str(TOOLS / "tools" / "scan" / "scan_agent_environment.py"), "--mode", "self",
+            ["python3", str(TOOLS / "app" / "scan" / "scan_agent_environment.py"), "--mode", "self",
              "--host-id", "h-1", "--sandbox-name", "s-1", "--files-file", str(tmp / "files.jsonl"),
              "--feature-output", str(tmp / "features.json"),
              "--evidence-bundle-output", str(tmp / "bundle.json")],

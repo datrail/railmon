@@ -25,8 +25,8 @@ def _load(name: str, path: Path):
     return module
 
 
-scanner = _load("scan_agent_environment_prompt_test", ROOT / "tools" / "scan" / "scan_agent_environment.py")
-sources = _load("gke_harness_sources_prompt_test", ROOT / "tools" / "scan" / "gke" / "sidecar" / "harness" / "harness_sources.py")
+scanner = _load("scan_agent_environment_prompt_test", ROOT / "app" / "scan" / "scan_agent_environment.py")
+sources = _load("gke_harness_sources_prompt_test", ROOT / "app" / "scan" / "gke" / "sidecar" / "harness" / "harness_sources.py")
 
 
 class FlagTest(unittest.TestCase):

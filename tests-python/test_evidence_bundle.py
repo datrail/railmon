@@ -30,7 +30,7 @@ from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-SCANNER_DIR = ROOT / "tools" / "scan"
+SCANNER_DIR = ROOT / "app" / "scan"
 SCANNER = SCANNER_DIR / "scan_agent_environment.py"
 
 _spec = importlib.util.spec_from_file_location("scan_agent_environment", SCANNER)
@@ -1275,7 +1275,7 @@ class ObservedListenersBundleTest(unittest.TestCase):
     def test_listeners_are_sandbox_scoped_in_a_multi_agent_bundle(self):
         # One PID namespace's events, not attributable to one agent.
         spec = importlib.util.spec_from_file_location(
-            "compose_evidence_bundle_v2", ROOT / "tools/scan/compose_evidence_bundle_v2.py")
+            "compose_evidence_bundle_v2", ROOT / "app/scan/compose_evidence_bundle_v2.py")
         composer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(composer)
 
@@ -1370,7 +1370,7 @@ class ObservedIngressPeersBundleTest(unittest.TestCase):
 
     def test_peers_are_sandbox_scoped_in_a_multi_agent_bundle(self):
         spec = importlib.util.spec_from_file_location(
-            "compose_evidence_bundle_v2", ROOT / "tools/scan/compose_evidence_bundle_v2.py")
+            "compose_evidence_bundle_v2", ROOT / "app/scan/compose_evidence_bundle_v2.py")
         composer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(composer)
         self.assertIn("observed_ingress_peers", composer.SANDBOX_ATTRIBUTES)
@@ -1578,7 +1578,7 @@ class ObservedFileAccessBundleTest(unittest.TestCase):
 
     def test_file_access_is_sandbox_scoped_in_a_multi_agent_bundle(self):
         spec = importlib.util.spec_from_file_location(
-            "compose_evidence_bundle_v2", ROOT / "tools/scan/compose_evidence_bundle_v2.py")
+            "compose_evidence_bundle_v2", ROOT / "app/scan/compose_evidence_bundle_v2.py")
         composer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(composer)
         self.assertIn("observed_file_access", composer.SANDBOX_ATTRIBUTES)
@@ -1613,7 +1613,7 @@ class WindowMemberTest(unittest.TestCase):
     @staticmethod
     def composer():
         spec = importlib.util.spec_from_file_location(
-            "compose_evidence_bundle_v2", ROOT / "tools/scan/compose_evidence_bundle_v2.py")
+            "compose_evidence_bundle_v2", ROOT / "app/scan/compose_evidence_bundle_v2.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
@@ -2525,7 +2525,7 @@ class RegistrationParityTest(unittest.TestCase):
         # system_info differs between agents in one sandbox (each has its own
         # process), and a sandbox-scoped attribute that differs fails compose.
         spec = importlib.util.spec_from_file_location(
-            "compose_evidence_bundle_v2", ROOT / "tools/scan/compose_evidence_bundle_v2.py")
+            "compose_evidence_bundle_v2", ROOT / "app/scan/compose_evidence_bundle_v2.py")
         composer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(composer)
         for name in ("agent_type", "owner", "llm_provider", "sandbox_type", "system_info", "user_info",

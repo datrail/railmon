@@ -24,7 +24,7 @@
 {{- if and (eq $auth "bearer") (not $token.secretName) (not $token.volume) -}}
 {{- fail "gkeScan.authMode bearer needs gkeScan.authToken.secretName (a Secret holding the Rail Center service token) or gkeScan.authToken.volume" -}}
 {{- end -}}
-# gke-scan, the central service (tools/scan/gke/central_service/): the sidecar
+# gke-scan, the central service (app/scan/gke/central_service/): the sidecar
 # intake (RC-515) and one merged bundle per workload (RC-555). Its RBAC is
 # what that README lists.
 apiVersion: v1

@@ -28,7 +28,7 @@ shift
 # the kernel's tracing folder (DR-301). It reports and never blocks.
 preflight() {
     if [ "${RAIL_PREFLIGHT:-1}" != "0" ]; then
-        python3 "$root/tools/listen/preflight.py" "$@" || true
+        python3 "$root/app/listen/preflight.py" "$@" || true
     fi
 }
 
@@ -39,26 +39,26 @@ case "$command_name" in
         # TLS library, runs the collector scoped to it and to the container's
         # process tree, and re-attaches after the agent restarts (DR-187).
         if [ -n "${RAIL_COLLECT_CONTAINER:-}" ]; then
-            exec python3 "$root/tools/collect/follow_container_tls.py" \
+            exec python3 "$root/app/collect/follow_container_tls.py" \
                 --collector "$collector" "$RAIL_COLLECT_CONTAINER" "$@"
         fi
         exec "$collector" "$@"
         ;;
     scan)
-        exec python3 "$root/tools/scan/scan_agent_environment.py" "$@"
+        exec python3 "$root/app/scan/scan_agent_environment.py" "$@"
         ;;
     gke-scan)
         # The central GKE service, one per cluster in rail-system (RC-515,
         # RC-555): merges each workload's cluster view with its scan
         # sidecar's report into one bundle and sends it to Rail Center.
-        # tools/scan/gke/central_service/README.md.
-        exec python3 "$root/tools/scan/gke/central_service/gke_scan.py" "$@"
+        # app/scan/gke/central_service/README.md.
+        exec python3 "$root/app/scan/gke/central_service/gke_scan.py" "$@"
         ;;
     skills)
-        exec python3 "$root/tools/skills/skill_scanner.py" "$@"
+        exec python3 "$root/app/skills/skill_scanner.py" "$@"
         ;;
     forward)
-        exec python3 "$root/tools/forward/forward.py" "$@"
+        exec python3 "$root/app/forward/forward.py" "$@"
         ;;
     listen)
         # One JSON line per socket the agent opens to accept inbound traffic
@@ -67,7 +67,7 @@ case "$command_name" in
         # eBPF privilege. The probe is AgentSight's process probe (DR-170),
         # --pidns-of the agent so other namespaces' sockets stay out of the
         # file, its events written in listensnoop's lines by
-        # tools/listen/agentsight_adapter.py; --heartbeat lets the scan see a
+        # app/listen/agentsight_adapter.py; --heartbeat lets the scan see a
         # probe that stopped (RAIL_LISTEN_HEARTBEAT).
         #
         # With RAIL_LISTEN_CONTAINER (and --pid host plus the Docker
@@ -85,14 +85,14 @@ case "$command_name" in
         case "${RAIL_LISTEN_SOURCE:-agentsight}" in
             agentsight)
                 if [ -n "${RAIL_LISTEN_CONTAINER:-}" ]; then
-                    exec python3 "$root/tools/listen/follow_container.py" --source agentsight \
+                    exec python3 "$root/app/listen/follow_container.py" --source agentsight \
                         --heartbeat "$heartbeat" --snapshot-listeners "$RAIL_LISTEN_CONTAINER" "$@"
                 fi
                 if [ -n "${RAIL_LISTEN_FILE:-}" ]; then
-                    exec python3 "$root/tools/listen/agentsight_adapter.py" --mode listen \
+                    exec python3 "$root/app/listen/agentsight_adapter.py" --mode listen \
                         --heartbeat "$heartbeat" "$@" >> "$RAIL_LISTEN_FILE"
                 fi
-                exec python3 "$root/tools/listen/agentsight_adapter.py" --mode listen \
+                exec python3 "$root/app/listen/agentsight_adapter.py" --mode listen \
                     --heartbeat "$heartbeat" "$@"
                 ;;
             listensnoop)
@@ -108,7 +108,7 @@ case "$command_name" in
                 ;;
         esac
         if [ -n "${RAIL_LISTEN_CONTAINER:-}" ]; then
-            exec python3 "$root/tools/listen/follow_container.py" --source probe --probe "$listensnoop" \
+            exec python3 "$root/app/listen/follow_container.py" --source probe --probe "$listensnoop" \
                 --snapshot-listeners "$RAIL_LISTEN_CONTAINER" -n -H "$heartbeat" "$@"
         fi
         if [ -n "${RAIL_LISTEN_FILE:-}" ]; then
@@ -132,15 +132,15 @@ case "$command_name" in
         case "${RAIL_FILES_SOURCE:-agentsight}" in
             agentsight)
                 if [ -n "${RAIL_FILES_CONTAINER:-}" ]; then
-                    exec python3 "$root/tools/listen/follow_container.py" --source agentsight \
+                    exec python3 "$root/app/listen/follow_container.py" --source agentsight \
                         --command files --output "${RAIL_FILES_FILE:-}" --distinct-opens \
                         --heartbeat "$heartbeat" "$RAIL_FILES_CONTAINER" "$@"
                 fi
                 if [ -n "${RAIL_FILES_FILE:-}" ]; then
-                    exec python3 "$root/tools/listen/agentsight_adapter.py" --mode files \
+                    exec python3 "$root/app/listen/agentsight_adapter.py" --mode files \
                         --heartbeat "$heartbeat" "$@" >> "$RAIL_FILES_FILE"
                 fi
-                exec python3 "$root/tools/listen/agentsight_adapter.py" --mode files \
+                exec python3 "$root/app/listen/agentsight_adapter.py" --mode files \
                     --heartbeat "$heartbeat" "$@"
                 ;;
             filesnoop)
@@ -156,7 +156,7 @@ case "$command_name" in
                 ;;
         esac
         if [ -n "${RAIL_FILES_CONTAINER:-}" ]; then
-            exec python3 "$root/tools/listen/follow_container.py" --source probe \
+            exec python3 "$root/app/listen/follow_container.py" --source probe \
                 --command files --probe "$filesnoop" --output "${RAIL_FILES_FILE:-}" --distinct-opens \
                 "$RAIL_FILES_CONTAINER" -n -H "$heartbeat" "$@"
         fi
@@ -168,12 +168,12 @@ case "$command_name" in
     openshell)
         # DR-249: the opt-in collector that posts an OpenShell sandbox's
         # policy and the denials its supervisor logged to RailDash.
-        exec python3 "$root/tools/openshell/collector.py" "$@"
+        exec python3 "$root/app/openshell/collector.py" "$@"
         ;;
     lookup)
         # What a pseudonym in a sanitized bundle stands for, from the lookup
-        # file this host's sanitization policy names (tools/scan/README.md).
-        exec python3 "$root/tools/scan/sanitize.py" "$@"
+        # file this host's sanitization policy names (app/scan/README.md).
+        exec python3 "$root/app/scan/sanitize.py" "$@"
         ;;
     demo)
         # BDL-F4's local quickstart: self-scan plus a real, offline, local

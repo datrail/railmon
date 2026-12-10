@@ -25,7 +25,7 @@ set, then as root with none. Checked, the first two times:
    and never the variable's value or the config's apiKey;
 4. the third time, the agent's process is BLIND: the kernel won't let a
    process with fewer capabilities read it, which is why the webhook mirrors
-   a root agent's (tools/scan/gke/webhook/patch.py);
+   a root agent's (app/scan/gke/webhook/patch.py);
 5. the image is slim: no pip, Docker CLI, curl, openssl or collector, and its
    entrypoint offers only the scan-sidecar image's commands.
 

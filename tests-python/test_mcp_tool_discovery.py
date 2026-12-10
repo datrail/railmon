@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCANNER = ROOT / "tools" / "scan" / "scan_agent_environment.py"
+SCANNER = ROOT / "app" / "scan" / "scan_agent_environment.py"
 
 _spec = importlib.util.spec_from_file_location("scan_agent_environment", SCANNER)
 scanner = importlib.util.module_from_spec(_spec)
@@ -484,7 +484,7 @@ class MalformedMcpResponseTest(unittest.TestCase):
 # ── RC-511: tool_schemas ─────────────────────────────────────────────────────
 
 _evidence_spec = importlib.util.spec_from_file_location(
-    "evidence_bundle", ROOT / "tools" / "scan" / "evidence_bundle.py"
+    "evidence_bundle", ROOT / "app" / "scan" / "evidence_bundle.py"
 )
 evidence_bundle = importlib.util.module_from_spec(_evidence_spec)
 assert _evidence_spec.loader is not None

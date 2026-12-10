@@ -20,7 +20,7 @@ COPY src/ ./src/
 # src/sanitize.rs), each the one the scanner reads, so the two hold one copy:
 # the key shapes of the sanitizer's text rules, and the default policy.
 COPY python/rail_sanitize/key-shapes.json ./python/rail_sanitize/key-shapes.json
-COPY tools/scan/sanitize.default.json ./tools/scan/sanitize.default.json
+COPY app/scan/sanitize.default.json ./app/scan/sanitize.default.json
 # cargo skips a rebuild when only mtime changed, so touch the real entrypoint to
 # force it — otherwise the stub above is what gets shipped.
 RUN touch src/main.rs && cargo build --release --locked
@@ -137,20 +137,23 @@ COPY --from=build /src/target/release/railmon /usr/local/bin/railmon-collector
 # (util-linux, in the base image); fail here rather than at first use.
 RUN command -v nsenter
 
+# app/ is the Python RailMon runs; tools/ holds the demo agent's scripts,
+# which the stack's demo agent runs from /opt/railmon/tools/local-demo.
+COPY app/ /opt/railmon/app/
 COPY tools/ /opt/railmon/tools/
 # The evidence-bundle schemas are the scanner's own contract, read (not merely
-# tested against) at import time by tools/scan/evidence_bundle.py — both
+# tested against) at import time by app/scan/evidence_bundle.py — both
 # versions have to ship, unlike schemas/'s other,
 # test-only copies. A missing one is a FileNotFoundError on every scan, which
 # is what v2 was until CI started running a scan in the built image.
 COPY schemas/evidence-bundle-v1.schema.json schemas/evidence-bundle-v2.schema.json /opt/railmon/schemas/
 # The URL redaction rule lives in the asp_spelling package (Rail Center and the
 # proxy import it), and the scanner loads it by path from the same place
-# relative to tools/ as in the checkout. Only that one file: the rest of the
+# relative to app/ as in the checkout. Only that one file: the rest of the
 # package is its consumers', not the scanner's.
 COPY python/asp_spelling/asp_redaction.py /opt/railmon/python/asp_spelling/asp_redaction.py
 # The markers and the pseudonym live in the rail_sanitize package, which other
-# components share, and tools/scan/sanitize.py loads it by path the same way.
+# components share, and app/scan/sanitize.py loads it by path the same way.
 # The module, and the key shapes it reads as it is loaded: without that file
 # the module does not load. Its vectors and its tests are not read at run time.
 COPY python/rail_sanitize/__init__.py python/rail_sanitize/key-shapes.json /opt/railmon/python/rail_sanitize/
