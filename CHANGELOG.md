@@ -24,6 +24,10 @@ Each PR adds its line under `## Unreleased`.
 
 - A release tag also pushes the scan-sidecar image to `ghcr.io/datrail/railmon/scan-sidecar` under the release's tags (attested), then the `railmon-gke` chart to `oci://ghcr.io/datrail/charts/railmon-gke` with the tag's version as its `version` and `appVersion`, and the Release notes give both (RC-619). The Artifact Registry push is unchanged, still skipped until `SCAN_SIDECAR_IMAGE` is set. The chart's `image.repository` defaults to the ghcr image; a cluster pulling through an Artifact Registry remote repository names that path.
 
+### Removed
+
+- RailScan's command names and script paths, deprecated since RailMon took over the scanner (DR-84): `agent-environment-scanner`, `skills-scanner` and `rail-collector` as commands, the `tools/agent-environment-scanner` and `tools/skills-scanner` links and `rail-collector/rail_collector.py` (DR-371). Use `scan`, `skills` and `forward`, and `tools/scan/`, `tools/skills/` and `tools/forward/forward.py`. The forwarder still drains a spool left at RailScan's `.datrail/rail-guardian/rail-collector/`. `docs/archive` is gone too; its pages are in the history.
+
 ## [v0.1.0-m23] - 2026-12-07
 
 ### Added

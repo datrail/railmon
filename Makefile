@@ -87,13 +87,6 @@ test-python:
 	RAILMON_ROOT="$(CURDIR)" ./entrypoint.sh skills --help >/dev/null
 	RAILMON_ROOT="$(CURDIR)" ./entrypoint.sh forward --help >/dev/null
 	RAILMON_ROOT="$(CURDIR)" ./entrypoint.sh openshell --help >/dev/null
-	# The deprecated RailScan-era names and paths still resolve.
-	RAILMON_ROOT="$(CURDIR)" ./entrypoint.sh agent-environment-scanner --help >/dev/null
-	RAILMON_ROOT="$(CURDIR)" ./entrypoint.sh skills-scanner --help >/dev/null
-	RAILMON_ROOT="$(CURDIR)" ./entrypoint.sh rail-collector --help >/dev/null
-	python3 tools/agent-environment-scanner/scan_agent_environment.py --help >/dev/null
-	python3 tools/skills-scanner/skill_scanner.py --help >/dev/null
-	python3 rail-collector/rail_collector.py --help >/dev/null
 	python3 -m unittest discover -s tests-python
 	# asp_spelling (with asp_normalize and asp_redaction) is its own package (Rail Center installs it, RailDash vendors it),
 	# so its tests run from its own directory.

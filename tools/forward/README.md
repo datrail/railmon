@@ -91,8 +91,3 @@ directory; `--spool-dir` sets it). It used to be
 RailScan's `rail-collector`: where that directory exists and the new one does
 not, it is still used, with a deprecation note on stderr, so events pending
 from before an upgrade are delivered rather than stranded.
-
-## Old names
-
-`railmon rail-collector` and `rail-collector/rail_collector.py` still work as
-deprecated aliases for `railmon forward` and `tools/forward/forward.py`.

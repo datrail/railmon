@@ -690,9 +690,12 @@ loads it by path from there.
 
 ## Related projects
 
-- [RailDash](https://github.com/datrail/raildash) visualizes captures.
-- [DatRail Proxy](https://github.com/datrail/proxy) injects agent identity.
-- [DatRail Gateway](https://github.com/datrail/gateway) enforces policy.
+- [RailDash](https://github.com/datrail/raildash) turns evidence bundles into
+  ASPs, baselines and drift.
+- [datrail-project](https://github.com/datrail/datrail-project) installs and
+  runs the whole stack.
+- [RailGuard](https://github.com/datrail/railguard) carries the agent's
+  identity on its requests and enforces policy on them.
 
 ## License
 

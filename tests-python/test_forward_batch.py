@@ -25,8 +25,8 @@ from pathlib import Path
 ROOT = Path(__file__).parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
 SPEC = importlib.util.spec_from_file_location("forward", ROOT / "tools" / "forward" / "forward.py")
-rail_collector = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(rail_collector)
+forward_mod = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(forward_mod)
 
 SCHEMA = json.loads((FIXTURES / "rail-center" / "interaction-batch-request.schema.json").read_text())
 EXPECTED = json.loads((FIXTURES / "rail-center" / "interaction-batch.valid.json").read_text())
@@ -150,8 +150,8 @@ class ForwardEnvelopeTest(unittest.TestCase):
 
     def drain(self, events, **kwargs):
         for event in events:
-            rail_collector.spool_event(rail_collector.validate_event(event), self.spool / "pending")
-        return rail_collector.drain_pending(
+            forward_mod.spool_event(forward_mod.validate_event(event), self.spool / "pending")
+        return forward_mod.drain_pending(
             self.spool / "pending", self.spool / "sent", self.url, 5.0, False, None, **kwargs
         )
 
@@ -217,26 +217,26 @@ class ForwardEnvelopeTest(unittest.TestCase):
         event = json.loads(json.dumps(EVENTS[0]))
         event["raw"]["request"]["path"] = "/" + "a" * 5000
         event["raw"]["railmon_session_id"] = "s" * 100
-        item = rail_collector.to_interaction_item(event)
+        item = forward_mod.to_interaction_item(event)
         self.assertEqual(len(item["request"]["path"]), 2048)
-        self.assertEqual(len(rail_collector.event_session(event)[0]), 64)
+        self.assertEqual(len(forward_mod.event_session(event)[0]), 64)
         event["raw"]["request"]["method"] = "M" * 17
-        self.assertNotIn("request", rail_collector.to_interaction_item(event))
+        self.assertNotIn("request", forward_mod.to_interaction_item(event))
 
     def test_a_capture_start_that_is_not_a_real_instant_is_left_out(self):
         event = json.loads(json.dumps(EVENTS[0]))
         for bad in ("2026-13-02T17:00:00Z", "2026-10-02T25:00:00Z", "2026-02-30T00:00:00Z", "yesterday"):
             event["raw"]["railmon_capture_start"] = bad
-            self.assertIsNone(rail_collector.event_session(event)[1], bad)
+            self.assertIsNone(forward_mod.event_session(event)[1], bad)
         for good in ("2026-10-02T17:00:00Z", "2026-10-02t17:00:00.123456789z", "2026-10-02T17:00:00+00:00"):
             event["raw"]["railmon_capture_start"] = good
-            self.assertEqual(rail_collector.event_session(event)[1], good)
+            self.assertEqual(forward_mod.event_session(event)[1], good)
 
     def test_integers_rail_center_cannot_store_are_left_out(self):
         event = json.loads(json.dumps(EVENTS[0]))
         event["raw"].update(pid=2**31, tid=-(2**31) - 1, request_size=2**31 - 1)
         event["raw"]["response"]["status_code"] = 2**40
-        item = rail_collector.to_interaction_item(event)
+        item = forward_mod.to_interaction_item(event)
         self.assertNotIn("pid", item)
         self.assertNotIn("tid", item)
         self.assertEqual(item["request_size"], 2**31 - 1)
@@ -264,16 +264,12 @@ class ForwardEnvelopeTest(unittest.TestCase):
             self.assertEqual(problems(body, SCHEMA), [])
         self.assertIn("forwarded 3 interaction(s)", result.stderr)
 
-    def test_the_old_path_is_this_same_forwarder(self):
-        legacy = ROOT / "rail-collector" / "rail_collector.py"
-        self.assertEqual(legacy.resolve(), (ROOT / "tools" / "forward" / "forward.py").resolve())
-
     def test_an_event_without_raw_still_makes_a_valid_item(self):
         event = {k: v for k, v in EVENTS[0].items() if k != "raw"}
-        item = rail_collector.to_interaction_item(event)
+        item = forward_mod.to_interaction_item(event)
         self.assertEqual(item["request"], {"method": "POST", "path": "/v1/messages"})
         self.assertEqual(item["response"], {"status_code": 200})
-        envelope = rail_collector.batch_envelope(rail_collector.event_session(event), [item])
+        envelope = forward_mod.batch_envelope(forward_mod.event_session(event), [item])
         self.assertEqual(envelope["session_id"], "unknown")
         self.assertNotIn("capture_start", envelope)
         self.assertEqual(problems(envelope, SCHEMA), [])
