@@ -5722,7 +5722,9 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", choices=["self", "docker", "pod"], default="self",
                         help="pod: a sidecar in a Kubernetes pod (app/scan/gke/sidecar/README.md)")
     parser.add_argument("--container", help="Docker container name/id to scan when --mode docker is used, "
-                        "or openshell:<sandbox> for an OpenShell sandbox's current container")
+                        "or openshell:<sandbox> for an OpenShell sandbox's current container. Several, "
+                        "comma-separated, are each scanned in one run, every output path suffixed with the "
+                        "container's name (DR-375)")
     parser.add_argument("--output", "-o", help="Write JSON payload to this file instead of stdout")
     parser.add_argument("--agent-type", default="personal", choices=["personal", "service"])
     parser.add_argument("--owner", help="Owner identity override")
@@ -6097,6 +6099,43 @@ def _write_deferred_feature_file(scan_args: argparse.Namespace, registered: bool
     return write_feature_file(scan_args, context, payload, identity)
 
 
+def docker_containers(args: argparse.Namespace) -> list[str]:
+    """The containers a docker-mode run scans: `--container`, split on commas
+    (DR-375). A Docker name can't hold a comma, nor can an OpenShell sandbox's."""
+    if args.mode != "docker" or not args.container:
+        return []
+    return list(dict.fromkeys(name.strip() for name in args.container.split(",") if name.strip()))
+
+
+def each_container(run: Callable[[argparse.Namespace], int], containers: list[str]) -> Callable[[argparse.Namespace], int]:
+    """`run` once per container, each on its own copy of the arguments, its
+    local outputs suffixed with the container's name so none overwrites
+    another's (DR-375). One failing doesn't stop the rest; the run returns the
+    last non-zero exit, else 0, as a target manifest's agent scans do."""
+
+    def run_each(args: argparse.Namespace) -> int:
+        import evidence_bundle  # lazy: breaks the import cycle
+
+        exit_code = 0
+        for container in containers:
+            one = copy.copy(args)
+            one.container = container
+            one.feature_output = _keyed_path(feature_output_path(args), container)
+            one.registration_output = _keyed_path(registration_output_path(args), container)
+            one.evidence_bundle_output = _keyed_path(evidence_bundle.evidence_bundle_output_path(args), container)
+            if args.output:
+                one.output = _keyed_path(Path(args.output).expanduser(), container)
+            try:
+                code = run(one)
+            except ScannerError as exc:
+                print(f"agent-environment-scanner: {container}: {exc}", file=sys.stderr)
+                code = 2
+            exit_code = code if code != 0 else exit_code
+        return exit_code
+
+    return run_each
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = make_parser()
     args = parser.parse_args(argv)
@@ -6115,6 +6154,16 @@ def main(argv: list[str] | None = None) -> int:
     # `configured_target_manifest`'s absence preserves the exact legacy
     # single-target call below, for every existing caller that never names one.
     run_collection = run_one_collection if configured_target_manifest(args) else run_one_scan
+    containers = docker_containers(args)
+    if len(containers) > 1:
+        refused = [name for name, value in (
+            ("--sandbox-name", args.sandbox_name),
+            ("--agent-key or RAIL_AGENT_KEY", first_nonempty(args.agent_key, os.environ.get("RAIL_AGENT_KEY"))),
+            ("--target-manifest or RAIL_TARGET_MANIFEST", configured_target_manifest(args)),
+        ) if value]
+        if refused:
+            parser.error(f"{', '.join(refused)} names one agent; scan one container per run to use it")
+        run_collection = each_container(run_collection, containers)
     if interval is None:
         return run_collection(args)
     if args.mode == "pod":
