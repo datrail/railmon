@@ -470,13 +470,20 @@ the record is written or sent
 
 | What | Where in the record | What happens with no setting | Written as | What changes it |
 | --- | --- | --- | --- | --- |
-| A vendor's key, in one of the shapes in [`key-shapes.json`](../../python/rail_sanitize/key-shapes.json) | Anywhere in the request's body, and in the reply's where the reply was not streamed. A tool call's arguments are included | Replaced | `[redacted:credential]` | `RAIL_SANITIZE=off`, or `"free_text_detection": {"enabled": false}` in a policy file |
-| An email address | The string values of `text`, `content`, `thinking`, `system`, `instructions`, `prompt` and `output`, and of a top-level `input`, in the request and in a reply that was not streamed | Replaced | `[redacted:person]` | The two above, or `"person": "keep"` in a policy file |
+| A vendor's key, in one of the shapes in [`key-shapes.json`](../../python/rail_sanitize/key-shapes.json) | Every string value in the request's body, a tool call's arguments included, and in the reply's where the reply was not streamed. Not the request's tool definitions (its top-level `tools`), and not encoded data | Replaced | `[redacted:credential]` | `RAIL_SANITIZE=off`, or `"free_text_detection": {"enabled": false}` in a policy file |
+| An email address | The string values of `text`, `content`, `thinking`, `system`, `instructions`, `prompt` and `output`, and of a top-level `input`, in the request and in a reply that was not streamed. Not inside a tool call's arguments (an `input`, `arguments` or `args` object), where only a key is looked for, and not in encoded data | Replaced | `[redacted:person]` | The two above, or `"person": "keep"` in a policy file |
 | A phone number | The same members | Replaced | `[redacted:person]` | The same |
 | A US social security number | The same members | Replaced | `[redacted:person]` | The same |
 | A card number | The same members | Replaced | `[redacted:person]` | The same |
 | Any of those five in a request the capture cut at 1 MiB | `request.body.raw`, the request as text | Replaced wherever it stands, a tool call's arguments and the tool definitions included | `[redacted:credential]`, `[redacted:person]` | As for each kind |
 
+The table is what the step takes out, and it leaves the rest of such a
+record as captured: the tool definitions, encoded data, a personal value in
+a tool call's arguments or under a member of another name, a reply that was
+streamed or did not parse, and a whole request the collector could not
+parse.
+[Sanitized conversation text](../../README.md#sanitized-conversation-text)
+has that list in full, under "What the step leaves in a model conversation".
 [`python/rail_sanitize`](../../python/rail_sanitize/README.md#the-text-rules)
 says how each of the five kinds has to be written to be found.
 
