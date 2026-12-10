@@ -438,6 +438,55 @@ The scanner writes one line as it starts, which says what it runs under:
 agent-environment-scanner: sanitization is on; policy: the default policy
 ```
 
+### What is sanitized, where, and how
+
+One row for each value the sanitizer takes out of what leaves the host:
+where the value sits, what happens to it with no setting, what it is written
+as, and what a policy file of your own may set in its place
+([The default policy and a file of your own](#the-default-policy-and-a-file-of-your-own)).
+
+#### In an evidence bundle
+
+[`sanitize.py`](sanitize.py) (`RULES`) applies these to a bundle's own
+attributes, to `sandbox.attributes` and to each `agents[].attributes`.
+
+| What | Where in the bundle | What happens with no setting | Written as | Policy class, and what a file of your own may set |
+| --- | --- | --- | --- | --- |
+| Git user name | `user_info.git_user_name` | Removed | `[redacted:person]` | `person`: remove, keep |
+| Git user email | `user_info.git_user_email` | Removed | `[redacted:person]` | `person`: remove, keep |
+| An owner read from a git email or a login name | `owner.owner` and `user_info.owner`, where the source beside it is `GIT_AUTHOR_EMAIL`, `git user.email`, `USER` or `LOGNAME` | Not read: `owner` comes from `--owner` or `RAIL_OWNER`, and is `ABSENT` without them. One that is in a bundle all the same is removed | `[redacted:person]` | `person`: remove, keep |
+| Login name | `user_info.username`, `user_info.container_username` | Replaced by a pseudonym. `root` and a numeric uid stay | `[pseudonym:account:<16 hex>]` | `account`: pseudonym, keep, remove |
+| The user a container runs as | `user`, written `user` or `user:group` | The user half is replaced where it is a login name, and a group of the same name with it. `root` and a uid stay | `[pseudonym:account:<16 hex>]` | `account`: pseudonym, keep, remove |
+| The user segment of a home path (`/home/<user>/…`, `/Users/<user>/…`) | `agent_instance.process.cwd`, `user_info.home`, `mounts[].source`, `mounts[].target`, `observed_file_access[].path`, `egress_containment.observations.runtime_socket_mounts[]`, `egress_containment.allow_list[].binaries[]`, `system_info.capture_files[]`, `tool_schemas[].source` | The segment is replaced. The rest of the path, `/root` and every path outside a home directory stay | `/home/[pseudonym:path-user:<16 hex>]/…` | `path-user`: pseudonym, keep, remove. A file keeps `account` and `path-user` together or neither |
+| A home path quoted in text | Every string and key under `approval_policy`, `permissions` and `tool_allow_deny`; `egress_containment.reasons[]`; every attribute's `method` and `note` | The user segment of each path is replaced. Every other word stays | `/home/[pseudonym:path-user:<16 hex>]/…` | `path-user`, as above |
+
+`RAIL_SANITIZE=off` turns every row off.
+
+#### In a captured record
+
+The capture applies these to a record of a conversation with a model, before
+the record is written or sent
+([Sanitized conversation text](../../README.md#sanitized-conversation-text)).
+
+| What | Where in the record | What happens with no setting | Written as | What changes it |
+| --- | --- | --- | --- | --- |
+| A vendor's key, in one of the shapes in [`key-shapes.json`](../../python/rail_sanitize/key-shapes.json) | Every string value in the request's body, a tool call's arguments included, and in the reply's where the reply was not streamed. Not the request's tool definitions (its top-level `tools`), and not encoded data | Replaced | `[redacted:credential]` | `RAIL_SANITIZE=off`, or `"free_text_detection": {"enabled": false}` in a policy file |
+| An email address | The string values of `text`, `content`, `thinking`, `system`, `instructions`, `prompt` and `output`, and of a top-level `input`, in the request and in a reply that was not streamed. Not inside a tool call's arguments (an `input`, `arguments` or `args` object), where only a key is looked for, and not in encoded data | Replaced | `[redacted:person]` | The two above, or `"person": "keep"` in a policy file |
+| A phone number | The same members | Replaced | `[redacted:person]` | The same |
+| A US social security number | The same members | Replaced | `[redacted:person]` | The same |
+| A card number | The same members | Replaced | `[redacted:person]` | The same |
+| Any of those five in a request the capture cut at 1 MiB | `request.body.raw`, the request as text | Replaced wherever it stands, a tool call's arguments and the tool definitions included | `[redacted:credential]`, `[redacted:person]` | As for each kind |
+
+The table is what the step takes out, and it leaves the rest of such a
+record as captured: the tool definitions, encoded data, a personal value in
+a tool call's arguments or under a member of another name, a reply that was
+streamed or did not parse, and a whole request the collector could not
+parse.
+[Sanitized conversation text](../../README.md#sanitized-conversation-text)
+has that list in full, under "What the step leaves in a model conversation".
+[`python/rail_sanitize`](../../python/rail_sanitize/README.md#the-text-rules)
+says how each of the five kinds has to be written to be found.
+
 ### Settings
 
 | Setting | When it is not set | What it does |

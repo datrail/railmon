@@ -107,6 +107,9 @@ streamed:
 
 [`python/rail_sanitize`](python/rail_sanitize/README.md#the-text-rules) says
 how each of the five has to be written to be found, and what is not.
+[What is sanitized, where, and how](tools/scan/README.md#what-is-sanitized-where-and-how)
+has each of them in one table, beside what is taken out of an evidence
+bundle.
 
 A record is a model conversation when one of four things holds: its request
 went to a model provider's host; it went to a model API's path and its reply
