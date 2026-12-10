@@ -135,14 +135,20 @@ and registered in turn, in one run and on every `--interval` tick; one that
 fails doesn't stop the others, and the run exits non-zero. Every local output
 (feature file, registration state, evidence bundle, `--output`) gets the
 container's name as a suffix, e.g. `.rail/railmon/registration.json.agent-a`.
-`--sandbox-name`, `--agent-key` and `--target-manifest` name one agent, so
-they are refused with several containers. The image's entrypoint runs `scan`,
-so a compose service needs no entrypoint of its own:
+Without `--output` the payloads print one after another. Settings that name
+one agent are refused with several containers: `--sandbox-name`,
+`--agent-key`, `--target-manifest`, and the probe files (`--listen-file`,
+`--files-file`, `--observed-file`, `--file-content-dir`, `--capture-file` and
+their `RAIL_*` variables). The image's entrypoint runs `scan`, so a compose
+service needs no entrypoint of its own (`pid: host` and `SYS_PTRACE` let the
+scan read each agent's files through `/proc/<pid>/root`):
 
 ```yaml
 services:
   railmon:
     image: ghcr.io/datrail/railmon:<tag>
+    pid: host
+    cap_add: [SYS_PTRACE]
     volumes: [/var/run/docker.sock:/var/run/docker.sock]
     environment: {RAIL_CENTER_URL: "...", RAIL_AUTH_MODE: bearer, RAIL_AUTH_TOKEN: "..."}
     command: [scan, --mode, docker, --container, "agent-a,agent-b,agent-c", --register, --interval, "300"]

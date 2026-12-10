@@ -15,7 +15,7 @@ Each PR adds its line under `## Unreleased`.
 
 ### Added
 
-- `railmon scan --mode docker --container a,b,c` scans and registers several containers in one run, and on every `--interval` tick (DR-375). Each container's local outputs get its name as a suffix; one failing doesn't stop the rest, and the run exits non-zero. `--sandbox-name`, `--agent-key` and `--target-manifest` are refused with several containers. A compose service can now run the image's own entrypoint (`command: [scan, …]`) instead of a shell loop. No bundle changes, so no rule pack bump.
+- `railmon scan --mode docker --container a,b,c` scans and registers several containers in one run, and on every `--interval` tick (DR-375). Each container's local outputs get its name as a suffix; one failing doesn't stop the rest, and the run exits non-zero. `--sandbox-name`, `--agent-key`, `--target-manifest` and the probe files (`--listen-file`, `--files-file`, `--observed-file`, `--file-content-dir`, `--capture-file`, and their variables) name one agent, so they are refused with several containers. A compose service can now run the image's own entrypoint (`command: [scan, …]`) instead of a shell loop. No bundle changes, so no rule pack bump.
 
 ### Changed
 

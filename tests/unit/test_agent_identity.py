@@ -1260,8 +1260,16 @@ class SeveralContainersTest(unittest.TestCase):
     """DR-375: `--container a,b` scans each container in one run, every
     local output keyed by the container, a failure not stopping the rest."""
 
+    ENV = (
+        "RAIL_SCAN_INTERVAL_IN_SECONDS", "RAIL_AGENT_KEY", "RAIL_TARGET_MANIFEST", "RAIL_RAILDASH_URL",
+        "RAIL_LISTEN_FILE", "RAIL_FILES_FILE", "RAIL_OBSERVED_FILE", "RAIL_FILE_CONTENT_DIR",
+    )
+
     def setUp(self):
-        for name in ("RAIL_SCAN_INTERVAL_IN_SECONDS", "RAIL_AGENT_KEY", "RAIL_TARGET_MANIFEST"):
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in self.ENV:
             os.environ.pop(name, None)
 
     def _run(self, argv, side_effect=None):
@@ -1339,17 +1347,24 @@ class SeveralContainersTest(unittest.TestCase):
         self.assertEqual([args.container for args in calls], ["a", "b", "a", "b"])
 
     def test_per_agent_settings_refused(self):
-        for extra in (["--sandbox-name", "x"], ["--agent-key", "k"], ["--target-manifest", "/m.json"]):
+        for extra in (
+            ["--sandbox-name", "x"], ["--agent-key", "k"], ["--target-manifest", "/m.json"],
+            ["--listen-file", "/l.jsonl"], ["--files-file", "/f.jsonl"], ["--observed-file", "/o.json"],
+            ["--file-content-dir", "/d"], ["--capture-file", "/c.jsonl"],
+        ):
             with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as raised:
                     self._run(["--mode", "docker", "--container", "a,b", *extra])
                 self.assertEqual(raised.exception.code, 2)
-        os.environ["RAIL_AGENT_KEY"] = "k"
-        try:
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                self._run(["--mode", "docker", "--container", "a,b"])
-        finally:
-            os.environ.pop("RAIL_AGENT_KEY", None)
+        for name in ("RAIL_AGENT_KEY", "RAIL_LISTEN_FILE"):
+            with self.subTest(env=name), mock.patch.dict(os.environ, {name: "x"}):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    self._run(["--mode", "docker", "--container", "a,b"])
+
+    def test_a_repeated_name_is_one_container(self):
+        _, calls = self._run(["--mode", "docker", "--container", "a,a", "--feature-output", "/tmp/f.json"])
+        self.assertEqual([args.container for args in calls], ["a"])
+        self.assertEqual(calls[0].feature_output, "/tmp/f.json")
 
 
 class _FakeHttpResponse:

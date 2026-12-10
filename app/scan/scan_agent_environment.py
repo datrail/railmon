@@ -6160,10 +6160,20 @@ def main(argv: list[str] | None = None) -> int:
             ("--sandbox-name", args.sandbox_name),
             ("--agent-key or RAIL_AGENT_KEY", first_nonempty(args.agent_key, os.environ.get("RAIL_AGENT_KEY"))),
             ("--target-manifest or RAIL_TARGET_MANIFEST", configured_target_manifest(args)),
+            # A probe's file is one agent's: read for each container, it would give
+            # every bundle that agent's listeners, files and reach.
+            ("--listen-file or RAIL_LISTEN_FILE", resolve_listen_file(args)),
+            ("--files-file or RAIL_FILES_FILE", resolve_files_file(args)),
+            ("--observed-file or RAIL_OBSERVED_FILE", resolve_observed_file(args)),
+            ("--file-content-dir or RAIL_FILE_CONTENT_DIR",
+             first_nonempty(args.file_content_dir, os.environ.get("RAIL_FILE_CONTENT_DIR"))),
+            ("--capture-file", args.capture_file),
         ) if value]
         if refused:
             parser.error(f"{', '.join(refused)} names one agent; scan one container per run to use it")
         run_collection = each_container(run_collection, containers)
+    elif containers:
+        args.container = containers[0]  # `a,a` or `a,`: one container
     if interval is None:
         return run_collection(args)
     if args.mode == "pod":
