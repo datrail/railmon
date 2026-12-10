@@ -1,20 +1,10 @@
 #!/bin/sh
-# One container, four jobs (DR-84 / RM-F7).
+# RailMon's one image carries the collector, the scanner, the forwarder and
+# the probes; this dispatches to whichever of them was asked for.
 #
-# RailMon now carries the scanner and the forwarder that used to live in
-# railscan, so a stack pulls one image instead of two. This dispatches to
-# whichever of them was asked for.
-#
-# Backwards compatibility matters here in two directions:
-#
-#   * RailMon's image previously ran the collector directly as its entrypoint,
-#     so `docker run railmon --mode http …` must keep working. Anything that
-#     starts with a dash, and the empty invocation, go to the collector.
-#   * RailScan's image used long command names (`agent-environment-scanner`,
-#     `skills-scanner`, `rail-collector`). Those are kept as deprecated
-#     aliases so a compose file that switches image does not also have to
-#     rewrite its command, and so are the old script paths under
-#     $RAILMON_ROOT (symlinks to tools/scan, tools/skills, tools/forward).
+# RailMon's image first ran the collector directly as its entrypoint,
+# so `docker run railmon --mode http …` must keep working. Anything that
+# starts with a dash, and the empty invocation, go to the collector.
 set -eu
 
 root="${RAILMON_ROOT:-/opt/railmon}"
@@ -54,7 +44,7 @@ case "$command_name" in
         fi
         exec "$collector" "$@"
         ;;
-    scan|agent-environment-scanner)
+    scan)
         exec python3 "$root/tools/scan/scan_agent_environment.py" "$@"
         ;;
     gke-scan)
@@ -64,10 +54,10 @@ case "$command_name" in
         # tools/scan/gke/central_service/README.md.
         exec python3 "$root/tools/scan/gke/central_service/gke_scan.py" "$@"
         ;;
-    skills|skills-scanner)
+    skills)
         exec python3 "$root/tools/skills/skill_scanner.py" "$@"
         ;;
-    forward|rail-collector)
+    forward)
         exec python3 "$root/tools/forward/forward.py" "$@"
         ;;
     listen)
@@ -210,9 +200,6 @@ Commands:
 Called with no command, or with a flag first, RailMon runs the collector —
 so `railmon --mode http --output x.jsonl` still means what it used to.
 
-RailScan's command names (agent-environment-scanner, skills-scanner,
-rail-collector) are still accepted as aliases, but are deprecated: use
-scan, skills and forward.
 EOF
         ;;
     python|python3|sh|/bin/sh)
