@@ -133,8 +133,8 @@ RC-387, before this POST.
 `--container` takes several names, comma-separated. Each container is scanned
 and registered in turn, in one run and on every `--interval` tick; one that
 fails doesn't stop the others, and the run exits non-zero. Every local output
-(feature file, registration state, evidence bundle, `--output`) gets the
-container's name as a suffix, e.g. `.rail/railmon/registration.json.agent-a`.
+(feature file, registration state, evidence bundle, `--output`) carries the
+container's name before its extension, e.g. `.rail/railmon/registration.agent-a.json`.
 Without `--output` the payloads print one after another. Settings that name
 one agent are refused with several containers: `--sandbox-name`,
 `--agent-key`, `--target-manifest`, and the probe files (`--listen-file`,

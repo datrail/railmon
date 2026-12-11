@@ -1296,15 +1296,15 @@ class SeveralContainersTest(unittest.TestCase):
         self.assertEqual([args.container for args in calls], ["agent-a", "agent-b"])
         for args in calls:
             name = args.container
-            self.assertEqual(args.feature_output, f"{out}/features.json.{name}")
-            self.assertEqual(args.registration_output, f"{out}/registration.json.{name}")
-            self.assertEqual(args.evidence_bundle_output, f"{out}/bundle.json.{name}")
-            self.assertEqual(args.output, f"{out}/payload.json.{name}")
+            self.assertEqual(args.feature_output, f"{out}/features.{name}.json")
+            self.assertEqual(args.registration_output, f"{out}/registration.{name}.json")
+            self.assertEqual(args.evidence_bundle_output, f"{out}/bundle.{name}.json")
+            self.assertEqual(args.output, f"{out}/payload.{name}.json")
 
     def test_default_paths_are_keyed_too(self):
         _, calls = self._run(["--mode", "docker", "--container", "a,b", "--no-feature-file"])
-        self.assertTrue(calls[0].registration_output.endswith(".a"))
-        self.assertTrue(calls[1].evidence_bundle_output.endswith(".b"))
+        self.assertTrue(calls[0].registration_output.endswith("registration.a.json"))
+        self.assertTrue(calls[1].evidence_bundle_output.endswith(".b.json"))
         self.assertIsNone(calls[0].output)
 
     def test_one_failing_does_not_stop_the_rest(self):

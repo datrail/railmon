@@ -5723,8 +5723,8 @@ def make_parser() -> argparse.ArgumentParser:
                         help="pod: a sidecar in a Kubernetes pod (app/scan/gke/sidecar/README.md)")
     parser.add_argument("--container", help="Docker container name/id to scan when --mode docker is used, "
                         "or openshell:<sandbox> for an OpenShell sandbox's current container. Several, "
-                        "comma-separated, are each scanned in one run, every output path suffixed with the "
-                        "container's name (DR-375)")
+                        "comma-separated, are each scanned in one run, every output file named with the "
+                        "container before its extension (DR-375)")
     parser.add_argument("--output", "-o", help="Write JSON payload to this file instead of stdout")
     parser.add_argument("--agent-type", default="personal", choices=["personal", "service"])
     parser.add_argument("--owner", help="Owner identity override")
@@ -6104,12 +6104,20 @@ def docker_containers(args: argparse.Namespace) -> list[str]:
     (DR-375). A Docker name can't hold a comma, nor can an OpenShell sandbox's."""
     if args.mode != "docker" or not args.container:
         return []
-    return list(dict.fromkeys(name.strip() for name in args.container.split(",") if name.strip()))
+    names = [name.strip() for name in args.container.split(",")]
+    return list(dict.fromkeys(name for name in names if name))
+
+
+def _container_path(path: Path, container: str) -> str:
+    """The same default path with the container's name before its extension,
+    `features.json` -> `features.agent-a.json`, so each container's outputs
+    keep their file type (DR-375)."""
+    return str(path.with_name(f"{path.stem}.{container}{path.suffix}"))
 
 
 def each_container(run: Callable[[argparse.Namespace], int], containers: list[str]) -> Callable[[argparse.Namespace], int]:
     """`run` once per container, each on its own copy of the arguments, its
-    local outputs suffixed with the container's name so none overwrites
+    local outputs named with the container so none overwrites
     another's (DR-375). One failing doesn't stop the rest; the run returns the
     last non-zero exit, else 0, as a target manifest's agent scans do."""
 
@@ -6120,11 +6128,11 @@ def each_container(run: Callable[[argparse.Namespace], int], containers: list[st
         for container in containers:
             one = copy.copy(args)
             one.container = container
-            one.feature_output = _keyed_path(feature_output_path(args), container)
-            one.registration_output = _keyed_path(registration_output_path(args), container)
-            one.evidence_bundle_output = _keyed_path(evidence_bundle.evidence_bundle_output_path(args), container)
+            one.feature_output = _container_path(feature_output_path(args), container)
+            one.registration_output = _container_path(registration_output_path(args), container)
+            one.evidence_bundle_output = _container_path(evidence_bundle.evidence_bundle_output_path(args), container)
             if args.output:
-                one.output = _keyed_path(Path(args.output).expanduser(), container)
+                one.output = _container_path(Path(args.output).expanduser(), container)
             try:
                 code = run(one)
             except ScannerError as exc:
