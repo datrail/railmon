@@ -446,8 +446,8 @@ aside; an attribute that differs gets a note naming the pods.
 | Everything else, `agent_type` included | The report |
 
 The envelope is gke-scan's: `host_id` is `--cluster-name`, `sandbox_name` the
-workload's key, a new `bundle_id`, the build's `collected_at` and gke-scan's
-rule pack. `attestations` and `inputs_attempted` are the report's, with
+workload's key, a new `bundle_id`, the build's `collected_at`, gke-scan's
+rule pack and its `redaction_version`. `attestations` and `inputs_attempted` are the report's, with
 `image` and `manifest` gke-scan's. Each gke-scan attribute that carries a
 value has `authored_by` `platform`, but `http_operations` (tier
 `interrogated`) and `tool_capability_envelope`, `external`. A bundle that

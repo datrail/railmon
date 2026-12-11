@@ -616,6 +616,7 @@ class BundleBuilder:
             "sandbox_name": workload,
             "collected_at": iso(now),
             "rule_pack_version": e.RULE_PACK_VERSION,
+            "redaction_version": self.scanner.REDACTION_VERSION,
             "inputs_attempted": {key: inputs[key] for key in sorted(inputs)},
             "attestations": attestations,
             "attributes": {key: attributes[key] for key in sorted(attributes)},

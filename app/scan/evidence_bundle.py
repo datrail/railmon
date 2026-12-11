@@ -1803,6 +1803,8 @@ def build_evidence_bundle(
         "sandbox_name": sandbox_name,
         "collected_at": datetime.now(timezone.utc).isoformat(),
         "rule_pack_version": RULE_PACK_VERSION,
+        # DR-366: the URL redaction rule its values passed (asp_redaction).
+        "redaction_version": scanner.REDACTION_VERSION,
         "inputs_attempted": inputs,
         # Reserved: the schema field, not a claim. This pack has no
         # attestation producer, and an empty list is not a missing one —

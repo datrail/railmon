@@ -94,7 +94,9 @@ redact_url("https://gw.example.com/mcp/sk-live-abc12345/sse?api_key=x")
   percent-encoded, so a marker only ever comes from redaction.
 
 `REDACTION_VERSION` moves only with RailMon's `rule_pack_version`: changing the
-rule changes what a bundle carries.
+rule changes what a bundle carries. Each evidence bundle names it in its
+envelope as `redaction_version`, beside `rule_pack_version` (DR-366), so a
+consumer reads which rule a bundle's URLs passed from the bundle itself.
 
 ## Using it
 

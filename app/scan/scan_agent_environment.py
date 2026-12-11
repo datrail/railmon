@@ -67,6 +67,9 @@ is_secret_token = _asp_redaction.is_secret_token
 looks_like_secret_segment = _asp_redaction.looks_like_secret_segment
 redact_path_segment = _asp_redaction.redact_path_segment
 redact_url = _asp_redaction.redact_url
+# DR-366: the evidence bundle's envelope carries it beside rule_pack_version,
+# so Rail Center reads which rule a bundle's URLs were redacted by.
+REDACTION_VERSION = _asp_redaction.REDACTION_VERSION
 
 
 LOCAL_BASE_HOSTS = (
@@ -4871,6 +4874,7 @@ def _deliver_v2_collection(
             },
             agent_entries=agent_entries,
             attestations=sandbox_v1.get("attestations"),
+            redaction_version=REDACTION_VERSION,
         )
         # Each scope was sanitized where its scan built it. The collection
         # passes the policy once more, whole, so a scope put together here

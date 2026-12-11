@@ -47,6 +47,9 @@ def _load(name: str, path: Path):
 scanner = _load("scan_agent_environment", SCANNER)
 evidence_bundle = _load("evidence_bundle", SCANNER_DIR / "evidence_bundle.py")
 composer = _load("compose_evidence_bundle_v2", SCANNER_DIR / "compose_evidence_bundle_v2.py")
+# The rule's own module, loaded on its own, so the tests below anchor on it
+# and not on the scanner's re-export.
+asp_redaction = _load("asp_redaction_dr366", ROOT / "python" / "asp_spelling" / "asp_redaction.py")
 
 # The scanner's lazy imports must resolve to the objects above, for this
 # file's run only (see test_agent_identity.py's note on the same pattern).
@@ -452,6 +455,59 @@ class InProcessTest(unittest.TestCase):
         # file says the collection carrying it was registered.
         self.assertFalse(Path(self.tmp, "registration.json").exists())
         self.assertEqual(self.feature()["scan"]["registration_status"], "registered")
+
+    def test_the_bundle_rail_center_gets_names_its_redaction_version(self):
+        """DR-366: the v1 bundle and the v2 collection the scan sends both
+        carry asp_redaction's version beside rule_pack_version, and each
+        still passes its schema."""
+        with mock.patch.object(scanner, "post_registration",
+                               return_value={"status": 201, "body": v1_answer()}) as post:
+            self.assertEqual(scanner.run_one_scan(self.args()), 0, self.stderr.getvalue())
+        v1 = json.loads(post.call_args.args[1])
+        answer = {"status": 201, "body": v2_answer(["planner", "executor"])}
+        code, post = self.collect(self.args("--target-manifest", "/manifest.yaml"),
+                                  {"return_value": self.TARGETS}, {"return_value": answer})
+        self.assertEqual(code, 0, self.stderr.getvalue())
+        v2 = json.loads(post.call_args.args[1])
+        self.assertEqual(asp_redaction.REDACTION_VERSION, 1)
+        for name, bundle in (("v1", v1), ("v2", v2)):
+            with self.subTest(name):
+                self.assertEqual(bundle["redaction_version"], asp_redaction.REDACTION_VERSION)
+        self.assertEqual(evidence_bundle.contract_problems(v1), [])
+        self.assertEqual(evidence_bundle.contract_problems_v2(v2), [])
+
+    def test_the_schemas_take_redaction_version_as_optional(self):
+        """An older bundle, with no redaction_version, still validates; one
+        below 1 or not an integer does not."""
+        bundle = evidence_bundle.build_verified_bundle(*self.fake_v1_inputs())
+        older = {key: value for key, value in bundle.items() if key != "redaction_version"}
+        self.assertEqual(evidence_bundle.contract_problems(older), [])
+        for bad in (0, "1", 1.5):
+            with self.subTest(bad=bad):
+                self.assertNotEqual(evidence_bundle.contract_problems({**bundle, "redaction_version": bad}), [])
+        for version in (1, 2):
+            schema = json.loads((ROOT / "schemas" / f"evidence-bundle-v{version}.schema.json").read_text())
+            with self.subTest(schema=version):
+                self.assertNotIn("redaction_version", schema["required"])
+                self.assertEqual(schema["properties"]["redaction_version"]["type"], "integer")
+                self.assertEqual(schema["properties"]["redaction_version"]["minimum"], 1)
+
+    def fake_v1_inputs(self):
+        args = self.args()
+        context, payload, identity = self.fake_scan(args)
+        return args, context, payload, identity
+
+    def test_composing_keeps_the_redaction_version_its_sources_name(self):
+        """compose_evidence_bundle_v2 carries the sources' redaction_version,
+        leaves it out when none names one, and refuses sources that differ."""
+        source = evidence_bundle.build_verified_bundle(*self.fake_v1_inputs())
+        source = {**source, "host_id": "host-01", "sandbox_name": "shared"}
+        older = {key: value for key, value in source.items() if key != "redaction_version"}
+        composed = composer.compose("host-01", "shared", {"planner": source, "executor": source})
+        self.assertEqual(composed["redaction_version"], asp_redaction.REDACTION_VERSION)
+        self.assertNotIn("redaction_version", composer.compose("host-01", "shared", {"planner": older}))
+        with self.assertRaisesRegex(ValueError, "one redaction_version"):
+            composer.compose("host-01", "shared", {"planner": source, "executor": older})
 
     def test_an_agent_the_answer_does_not_name_fails_on_its_own(self):
         answer = {"status": 201, "body": v2_answer(["planner"])}
