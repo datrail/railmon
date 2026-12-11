@@ -941,6 +941,15 @@ class DockerScanSpecProbeTest(unittest.TestCase):
         field = attributes["agent"]["http_operations"]
         self.assertEqual((field["status"], field["note"]), ("ABSENT", spec_probe.HTTP_OPERATIONS_NO_HTTP_SERVER))
 
+    def test_a_config_server_skipped_for_its_credential_stays_absent(self):
+        # The probe planned it and didn't ask it, as pod mode doesn't; the
+        # declared entry's URL is redacted, but it is no unasked server.
+        attributes = self.scan({"agent": None}, {"crm": {
+            "type": "http", "url": f"http://127.0.0.1:9/mcp?api_key={KEY}"}})["agent"]
+        operations = attributes["http_operations"]
+        self.assertEqual(operations["status"], "ABSENT")
+        self.assertNotIn("didn't ask", json.dumps(operations))
+
     def test_no_mcp_server_at_all_is_absent_with_no_destination(self):
         field = self.scan({"agent": None})["agent"]["http_operations"]
         self.assertEqual((field["status"], field["note"]), ("ABSENT", spec_probe.HTTP_OPERATIONS_NO_DESTINATION))

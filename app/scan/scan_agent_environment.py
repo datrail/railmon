@@ -779,6 +779,17 @@ def probe_api_specs(mcp_configs: list[Path], env: dict[str, str], mode: str) -> 
     return spec.cap_http_operations(operations), len(plan)
 
 
+def planned_spec_origins(mcp_configs: list[Path], env: dict[str, str]) -> list[str]:
+    """Every HTTP origin among the MCP servers `probe_api_specs` planned,
+    as the bundle writes an origin (`redact_text`), those it didn't ask for
+    carrying a credential included. Read from the raw URLs: redaction drops
+    the userinfo or query that shows a credential. evidence_bundle.py names
+    a declared server outside these, one the probe never planned (DR-376)."""
+    spec = _spec_probe()
+    origins = (spec.http_origin(server.get("url")) for _, server, *_ in mcp_probe_plan(mcp_configs, env))
+    return list(dict.fromkeys(redact_text(origin) for origin in origins if origin))
+
+
 def _agent_process() -> Any:
     """The agent's own process, read through the pod's shared process
     namespace (RC-509)."""
@@ -4281,6 +4292,7 @@ def build_registration_payload(
         # pod mode asks them, for evidence_bundle.py's http_operations.
         context["http_operations"], context["http_operations_servers"] = probe_api_specs(
             mcp_paths, env, context.get("mode") or "self")
+        context["http_operations_planned"] = planned_spec_origins(mcp_paths, env)
     identity["tool_schemas"] = cap_tool_schemas(tool_schemas)
     identity["tool_schemas_unread"] = unread_mcp_config(declared)
     scanned_skills = collect_skills_from_files(skill_files)

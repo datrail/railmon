@@ -1810,10 +1810,13 @@ def build_evidence_bundle(
             method=spec.HTTP_OPERATIONS_SCANNER_METHOD.format(mode=context.get("mode") or "self"))
         # A docker scan reads the servers a harness declares in its own config
         # (DOCKER_HARNESS_FIELDS) after the probes ran, so an HTTP origin among
-        # them that the probe didn't ask isn't covered: ABSENT becomes BLIND
-        # and ANSWERED becomes PARTIAL, naming the servers (a URL carrying a
-        # credential is no destination, as in spec_destinations).
-        asked = {entry.get("destination") for entry in context["http_operations"]}
+        # them that the probe never planned isn't covered: ABSENT becomes BLIND
+        # and ANSWERED becomes PARTIAL, naming the servers. A planned server
+        # the probe didn't ask for its credential is covered, as in pod mode
+        # (planned_spec_origins reads that from the raw URL); so is a declared
+        # URL whose redacted form still shows one.
+        asked = {entry.get("destination") for entry in context["http_operations"]} \
+            | set(context.get("http_operations_planned") or ())
         unasked = list(dict.fromkeys(
             str(entry.get("name") or entry.get("url"))
             for entry in (attributes.get("mcp_servers_declared") or {}).get("value") or []
