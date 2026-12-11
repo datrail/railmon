@@ -777,6 +777,121 @@ class RecordToolSchemaTest(unittest.TestCase):
         self.assertEqual((field["status"], field["reason"]), ("BLIND", "NOT_COLLECTED_BY_PACK"))
 
 
+class CarryUnreachableToolsTest(unittest.TestCase):
+    """DR-377: a server still configured but not reached carries the tools of
+    the last scan that reached it, marked with `tools_read_at`."""
+
+    def setUp(self):
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmp.name)
+        self.config = self.dir / ".mcp.json"
+        self.readings = scanner.tool_readings_path(self.dir / "evidence-bundle.json")
+        scanner._tool_readings.clear()
+
+    def tearDown(self):
+        scanner._tool_readings.clear()
+        self._tmp.cleanup()
+
+    def scan(self, servers: dict, read_at: str, *, restart: bool = False) -> list[dict]:
+        """One scan of this scope, as build_registration_payload runs it."""
+        if restart:
+            scanner._tool_readings.clear()
+        self.config.write_text(json.dumps({"mcpServers": servers}))
+        schemas: list[dict] = []
+        scanner.collect_skills([self.config], {}, send_headers=True, schemas=schemas)
+        import contextlib
+        import io
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            carried = scanner.carry_unreachable_tools(schemas, self.readings, read_at)
+        return scanner.cap_tool_schemas(carried)
+
+    def test_a_server_down_carries_its_last_tools_with_the_time_they_were_read(self):
+        with FakeMcpServer(FINRETAIL_TOOLS) as server:
+            url = server.url
+            (live,) = self.scan({"finretail": {"url": url}}, "2026-12-11T10:00:00+00:00")
+        self.assertNotIn("tools_read_at", live)
+        (down,) = self.scan({"finretail": {"url": url}}, "2026-12-11T11:00:00+00:00")
+        self.assertEqual(down["reachability"], "unreachable")
+        self.assertEqual(down["tools"], live["tools"])
+        self.assertEqual(down["tools_read_at"], "2026-12-11T10:00:00+00:00")
+        field = evidence_bundle.tool_schemas_attribute([down], [])
+        self.assertEqual((field["status"], field["reason"]), ("PARTIAL", "NO_SOURCE_ACCESS"))
+        self.assertEqual(field["value"], [down])
+        self.assertIn("finretail (tools read 2026-12-11T10:00:00+00:00)", field["note"])
+        self.assertNotIn("not reached: ", field["note"])
+        # A longer outage keeps the first reading's time, so the bundle does
+        # not change from one interval to the next.
+        (still,) = self.scan({"finretail": {"url": url}}, "2026-12-11T12:00:00+00:00")
+        self.assertEqual(still, down)
+
+    def test_the_reading_survives_a_restart_in_an_owner_only_file(self):
+        with FakeMcpServer(FINRETAIL_TOOLS) as server:
+            url = server.url
+            self.scan({"finretail": {"url": url}}, "2026-12-11T10:00:00+00:00")
+        self.assertEqual(self.readings.name, "evidence-bundle.tool-readings.json")
+        self.assertEqual(self.readings.stat().st_mode & 0o777, 0o600)
+        (down,) = self.scan({"finretail": {"url": url}}, "2026-12-11T11:00:00+00:00", restart=True)
+        self.assertEqual([t["name"] for t in down["tools"]], [t["name"] for t in FINRETAIL_TOOLS])
+        self.assertEqual(down["tools_read_at"], "2026-12-11T10:00:00+00:00")
+
+    def test_a_server_reached_again_is_live_and_its_reading_is_renewed(self):
+        with FakeMcpServer(FINRETAIL_TOOLS) as server:
+            url = server.url
+            self.scan({"finretail": {"url": url}}, "2026-12-11T10:00:00+00:00")
+            (live,) = self.scan({"finretail": {"url": url}}, "2026-12-11T11:00:00+00:00")
+        self.assertNotIn("tools_read_at", live)
+        (down,) = self.scan({"finretail": {"url": url}}, "2026-12-11T12:00:00+00:00")
+        self.assertEqual(down["tools_read_at"], "2026-12-11T11:00:00+00:00")
+
+    def test_a_server_taken_out_of_the_config_is_not_carried(self):
+        with FakeMcpServer(FINRETAIL_TOOLS) as server:
+            url = server.url
+            self.scan({"finretail": {"url": url}}, "2026-12-11T10:00:00+00:00")
+        self.assertEqual(self.scan({}, "2026-12-11T11:00:00+00:00"), [])
+        # Put back while down: its old reading went with it.
+        (down,) = self.scan({"finretail": {"url": url}}, "2026-12-11T12:00:00+00:00")
+        self.assertEqual((down["tools"], "tools_read_at" in down), ([], False))
+        field = evidence_bundle.tool_schemas_attribute([down], [])
+        self.assertEqual((field["status"], field["reason"]), ("BLIND", "NO_SOURCE_ACCESS"))
+
+    def test_a_server_that_now_refuses_or_declares_nothing_is_not_carried(self):
+        with FakeMcpServer(FINRETAIL_TOOLS) as server:
+            self.scan({"crm": {"url": server.url}}, "2026-12-11T10:00:00+00:00")
+        with FakeMcpServer(FINRETAIL_TOOLS, require_auth="Bearer x") as server:
+            (refused,) = self.scan({"crm": {"url": server.url}}, "2026-12-11T11:00:00+00:00")
+        self.assertEqual((refused["reachability"], refused["tools"], "tools_read_at" in refused),
+                         ("auth_refused", [], False))
+        with FakeMcpServer([]) as server:
+            url = server.url
+            self.scan({"crm": {"url": url}}, "2026-12-11T12:00:00+00:00")
+        (down,) = self.scan({"crm": {"url": url}}, "2026-12-11T13:00:00+00:00")
+        self.assertEqual((down["tools"], "tools_read_at" in down), ([], False))
+
+    def test_one_server_down_beside_one_up_names_only_the_carried_one(self):
+        with FakeMcpServer(FINRETAIL_TOOLS) as a, FakeMcpServer(FINRETAIL_TOOLS[:1]) as b:
+            servers = {"a": {"url": a.url}, "b": {"url": b.url}}
+            self.scan(servers, "2026-12-11T10:00:00+00:00")
+            b_url = b.url
+        with FakeMcpServer(FINRETAIL_TOOLS) as a:
+            servers = {"a": {"url": a.url}, "b": {"url": b_url}}
+            entries = self.scan(servers, "2026-12-11T11:00:00+00:00")
+        by_name = {entry["server"]: entry for entry in entries}
+        self.assertEqual((by_name["a"]["reachability"], "tools_read_at" in by_name["a"]), ("reached", False))
+        self.assertEqual(by_name["b"]["tools_read_at"], "2026-12-11T10:00:00+00:00")
+        field = evidence_bundle.tool_schemas_attribute(entries, [])
+        self.assertEqual((field["status"], field["reason"]), ("PARTIAL", "NO_SOURCE_ACCESS"))
+
+    def test_an_unreadable_readings_file_is_ignored(self):
+        self.readings.write_text("{not json")
+        with FakeMcpServer(FINRETAIL_TOOLS) as server:
+            url = server.url
+        (down,) = self.scan({"finretail": {"url": url}}, "2026-12-11T11:00:00+00:00", restart=True)
+        self.assertEqual((down["tools"], "tools_read_at" in down), ([], False))
+
+
 class PodModeToolSchemasTest(unittest.TestCase):
     """The real scanner in pod mode, as a subprocess, against a local fake
     MCP server named in the agent's .mcp.json with a credential header."""

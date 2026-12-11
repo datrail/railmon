@@ -1622,6 +1622,17 @@ and descriptions that source's server gave, never merged (DR-294; a server
 read twice from the same source keeps the entry that reached it).
 `skills_inventory` still merges them into one skill per tool.
 
+An `unreachable` entry carries the tools of the last scan that reached that
+server, with `tools_read_at`, that scan's time (DR-377), so an outage changes
+neither the ASP nor what Rail Center builds from it. A live entry has no
+`tools_read_at`. Each scope keeps the readings beside its evidence bundle, in
+`<bundle name>.tool-readings.json` (owner-only, as the bundle is; in memory
+only with `--no-evidence-bundle`), so they survive a restart. A server taken
+out of the config, one that now refuses for a credential, and one that now
+declares no tools are not carried. `tool_schemas` is then `PARTIAL` with
+`NO_SOURCE_ACCESS`, its `note` naming each carried server with the time its
+tools were read.
+
 Where an entry was read from is `source` and `source_kind`:
 
 | `source_kind` | `source` |
