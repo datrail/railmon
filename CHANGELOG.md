@@ -21,6 +21,7 @@ Each PR adds its line under `## Unreleased`.
 
 ### Changed
 
+- **Rule pack 25:** an `http://` MCP server that gives no usable answer (anything but 401 or 403) is asked again at the same URL over `https://`, and the API spec probe does the same for an http origin whose first path gets no answer or a 400 (DR-378). A proxy that upgrades the agent's calls to HTTPS (DatRail Proxy's `PROTECTED_HOSTS`) left such a server `unreachable` before. The bundle names the server and origin as the config writes them.
 - The Python RailMon runs moves from `tools/` to `app/` (`app/scan`, `app/listen`, `app/collect`, `app/forward`, `app/openshell`, `app/skills`), so `tools/` holds only development and demo scripts (DR-372). In the image it is under `/opt/railmon/app/`; the commands (`railmon scan`, `railmon forward`, …) are unchanged, and the demo agent's `/opt/railmon/tools/local-demo` stays where it was. A deployment that calls a script by its path under `/opt/railmon/tools/` calls it under `/opt/railmon/app/`.
 
 ### Removed
