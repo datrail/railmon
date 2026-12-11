@@ -130,6 +130,30 @@ python3 app/scan/scan_agent_environment.py \
 Rail Center must be running with database migrations applied, and include
 RC-387, before this POST.
 
+`--container` takes several names, comma-separated. Each container is scanned
+and registered in turn, in one run and on every `--interval` tick; one that
+fails doesn't stop the others, and the run exits non-zero. Every local output
+(feature file, registration state, evidence bundle, `--output`) carries the
+container's name before its extension, e.g. `.rail/railmon/registration.agent-a.json`.
+Without `--output` the payloads print one after another. Settings that name
+one agent are refused with several containers: `--sandbox-name`,
+`--agent-key`, `--target-manifest`, and the probe files (`--listen-file`,
+`--files-file`, `--observed-file`, `--file-content-dir`, `--capture-file` and
+their `RAIL_*` variables). The image's entrypoint runs `scan`, so a compose
+service needs no entrypoint of its own (`pid: host` and `SYS_PTRACE` let the
+scan read each agent's files through `/proc/<pid>/root`):
+
+```yaml
+services:
+  railmon:
+    image: ghcr.io/datrail/railmon:<tag>
+    pid: host
+    cap_add: [SYS_PTRACE]
+    volumes: [/var/run/docker.sock:/var/run/docker.sock]
+    environment: {RAIL_CENTER_URL: "...", RAIL_AUTH_MODE: bearer, RAIL_AUTH_TOKEN: "..."}
+    command: [scan, --mode, docker, --container, "agent-a,agent-b,agent-c", --register, --interval, "300"]
+```
+
 The scanner accepts either a raw `SkillInput[]` JSON file or a full
 `RegisterAgentRequest` JSON object with a `skills` field. It merges those skills
 with any MCP skills discovered from `.mcp.json`.

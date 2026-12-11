@@ -1256,6 +1256,117 @@ class MainIntervalLoopTest(unittest.TestCase):
         self.assertEqual(code, 2)
 
 
+class SeveralContainersTest(unittest.TestCase):
+    """DR-375: `--container a,b` scans each container in one run, every
+    local output keyed by the container, a failure not stopping the rest."""
+
+    ENV = (
+        "RAIL_SCAN_INTERVAL_IN_SECONDS", "RAIL_AGENT_KEY", "RAIL_TARGET_MANIFEST", "RAIL_RAILDASH_URL",
+        "RAIL_LISTEN_FILE", "RAIL_FILES_FILE", "RAIL_OBSERVED_FILE", "RAIL_FILE_CONTENT_DIR",
+    )
+
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in self.ENV:
+            os.environ.pop(name, None)
+
+    def _run(self, argv, side_effect=None):
+        calls = []
+
+        def fake_scan(args):
+            calls.append(args)
+            return side_effect(args) if side_effect else 0
+
+        with mock.patch.object(scanner, "run_one_scan", side_effect=fake_scan), mock.patch.object(scanner, "time"):
+            code = scanner.main(argv)
+        return code, calls
+
+    def test_each_container_scanned_with_its_own_outputs(self):
+        with tempfile.TemporaryDirectory() as out:
+            code, calls = self._run([
+                "--mode", "docker", "--container", "agent-a, agent-b,agent-a",
+                "--feature-output", f"{out}/features.json",
+                "--registration-output", f"{out}/registration.json",
+                "--evidence-bundle-output", f"{out}/bundle.json",
+                "--output", f"{out}/payload.json",
+            ])
+        self.assertEqual(code, 0)
+        self.assertEqual([args.container for args in calls], ["agent-a", "agent-b"])
+        for args in calls:
+            name = args.container
+            self.assertEqual(args.feature_output, f"{out}/features.{name}.json")
+            self.assertEqual(args.registration_output, f"{out}/registration.{name}.json")
+            self.assertEqual(args.evidence_bundle_output, f"{out}/bundle.{name}.json")
+            self.assertEqual(args.output, f"{out}/payload.{name}.json")
+
+    def test_default_paths_are_keyed_too(self):
+        _, calls = self._run(["--mode", "docker", "--container", "a,b", "--no-feature-file"])
+        self.assertTrue(calls[0].registration_output.endswith("registration.a.json"))
+        self.assertTrue(calls[1].evidence_bundle_output.endswith(".b.json"))
+        self.assertIsNone(calls[0].output)
+
+    def test_one_failing_does_not_stop_the_rest(self):
+        code, calls = self._run(
+            ["--mode", "docker", "--container", "a,b,c"],
+            side_effect=lambda args: 2 if args.container == "a" else 0,
+        )
+        self.assertEqual([args.container for args in calls], ["a", "b", "c"])
+        self.assertEqual(code, 2)
+
+    def test_scanner_error_in_one_is_reported_and_the_rest_run(self):
+        def fail_b(args):
+            if args.container == "b":
+                raise scanner.ScannerError("no such container")
+            return 0
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code, calls = self._run(["--mode", "docker", "--container", "a,b,c"], side_effect=fail_b)
+        self.assertEqual(code, 2)
+        self.assertEqual(len(calls), 3)
+        self.assertIn("b: no such container", stderr.getvalue())
+
+    def test_one_container_runs_as_before(self):
+        _, calls = self._run(["--mode", "docker", "--container", "a", "--feature-output", "/tmp/f.json"])
+        self.assertEqual(calls[0].container, "a")
+        self.assertEqual(calls[0].feature_output, "/tmp/f.json")
+
+    def test_interval_scans_every_container_each_tick(self):
+        ticks = {"n": 0}
+
+        def scan(args):
+            if args.container == "b":
+                ticks["n"] += 1
+                if ticks["n"] >= 2:
+                    raise KeyboardInterrupt
+            return 0
+
+        _, calls = self._run(["--mode", "docker", "--container", "a,b", "--interval", "5"], side_effect=scan)
+        self.assertEqual([args.container for args in calls], ["a", "b", "a", "b"])
+
+    def test_per_agent_settings_refused(self):
+        for extra in (
+            ["--sandbox-name", "x"], ["--agent-key", "k"], ["--target-manifest", "/m.json"],
+            ["--listen-file", "/l.jsonl"], ["--files-file", "/f.jsonl"], ["--observed-file", "/o.json"],
+            ["--file-content-dir", "/d"], ["--capture-file", "/c.jsonl"],
+        ):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as raised:
+                    self._run(["--mode", "docker", "--container", "a,b", *extra])
+                self.assertEqual(raised.exception.code, 2)
+        for name in ("RAIL_AGENT_KEY", "RAIL_LISTEN_FILE"):
+            with self.subTest(env=name), mock.patch.dict(os.environ, {name: "x"}):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    self._run(["--mode", "docker", "--container", "a,b"])
+
+    def test_a_repeated_name_is_one_container(self):
+        _, calls = self._run(["--mode", "docker", "--container", "a,a", "--feature-output", "/tmp/f.json"])
+        self.assertEqual([args.container for args in calls], ["a"])
+        self.assertEqual(calls[0].feature_output, "/tmp/f.json")
+
+
 class _FakeHttpResponse:
     """A minimal stand-in for `http.client.HTTPResponse` as a context manager."""
 
