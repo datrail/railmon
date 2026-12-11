@@ -2423,11 +2423,19 @@ TOOL_READINGS_VERSION = 1
 _tool_readings: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
 
 
-def tool_readings_path(bundle_path: Path) -> Path:
+def tool_readings_path(bundle_path: Path, agent_key: str | None = None) -> Path:
     """Where a scope's tool readings live: beside its evidence bundle, with
     the bundle's own name (`evidence-bundle.agent-a.json` keeps
-    `evidence-bundle.agent-a.tool-readings.json`)."""
-    return bundle_path.with_name(bundle_path.stem + TOOL_READINGS_SUFFIX)
+    `evidence-bundle.agent-a.tool-readings.json`). An agent scope of a
+    manifest-scoped run (`agent_key`, set by run_one_collection) has its own
+    file, `evidence-bundle.<key>.tool-readings.json`, whether its bundle is
+    the collection's one or its own `_keyed_path` (`evidence-bundle.json.<key>`):
+    the scopes of one collection never share readings."""
+    name = bundle_path.name
+    if agent_key and name.endswith(f".{agent_key}"):
+        name = name[: -len(agent_key) - 1]
+    stem = Path(name).stem
+    return bundle_path.with_name(stem + (f".{agent_key}" if agent_key else "") + TOOL_READINGS_SUFFIX)
 
 
 def _load_tool_readings(path: Path | None, cache_key: str) -> dict[tuple[str, str], dict[str, Any]]:
@@ -4399,12 +4407,13 @@ def build_registration_payload(
     # reached it, kept beside this scope's evidence bundle.
     import evidence_bundle  # lazy: breaks the import cycle
 
+    readings_path = tool_readings_path(evidence_bundle.evidence_bundle_output_path(args),
+                                       getattr(args, "_tool_readings_scope", None))
     tool_schemas = carry_unreachable_tools(
         tool_schemas,
-        None if getattr(args, "no_evidence_bundle", False)
-        else tool_readings_path(evidence_bundle.evidence_bundle_output_path(args)),
+        None if getattr(args, "no_evidence_bundle", False) else readings_path,
         datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        cache_key=str(evidence_bundle.evidence_bundle_output_path(args)),
+        cache_key=str(readings_path),
     )
     identity["tool_schemas"] = cap_tool_schemas(tool_schemas)
     identity["tool_schemas_unread"] = unread_mcp_config(declared)
@@ -5300,6 +5309,9 @@ def _collect(
             continue
         target_args = copy.copy(args)
         target_args.agent_key = agent_key
+        # DR-377: this agent's MCP tool readings are its own, not the
+        # sandbox scope's or another agent's.
+        target_args._tool_readings_scope = agent_key
         target_args.config_path = config_roots
         target_args.feature_output = _keyed_path(feature_output_path(args), agent_key)
         target_args.registration_output = _keyed_path(registration_output_path(args), agent_key)

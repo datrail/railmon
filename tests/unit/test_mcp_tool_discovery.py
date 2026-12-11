@@ -884,6 +884,43 @@ class CarryUnreachableToolsTest(unittest.TestCase):
         field = evidence_bundle.tool_schemas_attribute(entries, [])
         self.assertEqual((field["status"], field["reason"]), ("PARTIAL", "NO_SOURCE_ACCESS"))
 
+    def test_every_scope_of_a_collection_has_its_own_readings_file(self):
+        path = scanner.tool_readings_path
+        self.assertEqual(path(Path("/o/evidence-bundle.json")).name, "evidence-bundle.tool-readings.json")
+        self.assertEqual(path(Path("/o/evidence-bundle.agent-a.json")).name,
+                         "evidence-bundle.agent-a.tool-readings.json")
+        # A manifest's agent scope, on the collection's bundle path or on
+        # its own keyed one (_keyed_path), never on the sandbox scope's.
+        self.assertEqual(path(Path("/o/evidence-bundle.json"), "planner").name,
+                         "evidence-bundle.planner.tool-readings.json")
+        self.assertEqual(path(Path("/o/evidence-bundle.json.planner"), "planner").name,
+                         "evidence-bundle.planner.tool-readings.json")
+        self.assertEqual(path(Path("/o/evidence-bundle.json.executor"), "executor").name,
+                         "evidence-bundle.executor.tool-readings.json")
+
+    def test_scopes_of_one_collection_carry_their_own_servers(self):
+        import contextlib
+        import io
+
+        def scan(scope: str, servers: dict, read_at: str) -> list[dict]:
+            config = self.dir / f"{scope}.mcp.json"
+            config.write_text(json.dumps({"mcpServers": servers}))
+            schemas: list[dict] = []
+            scanner.collect_skills([config], {}, send_headers=True, schemas=schemas)
+            readings = scanner.tool_readings_path(self.dir / "evidence-bundle.json", scope or None)
+            with contextlib.redirect_stderr(io.StringIO()):
+                return scanner.carry_unreachable_tools(schemas, readings, read_at, cache_key=str(readings))
+
+        with FakeMcpServer(FINRETAIL_TOOLS) as sandbox, FakeMcpServer(FINRETAIL_TOOLS[:1]) as a1:
+            urls = {"": sandbox.url, "a1": a1.url}
+            for scope, url in urls.items():
+                scan(scope, {"s": {"url": url}}, "2026-12-11T10:00:00+00:00")
+        scanner._tool_readings.clear()  # and a restart in between
+        (down_sandbox,) = scan("", {"s": {"url": urls[""]}}, "2026-12-11T11:00:00+00:00")
+        (down_a1,) = scan("a1", {"s": {"url": urls["a1"]}}, "2026-12-11T11:00:00+00:00")
+        self.assertEqual(len(down_sandbox["tools"]), len(FINRETAIL_TOOLS))
+        self.assertEqual(len(down_a1["tools"]), 1)
+
     def test_an_unreadable_readings_file_is_ignored(self):
         self.readings.write_text("{not json")
         with FakeMcpServer(FINRETAIL_TOOLS) as server:
