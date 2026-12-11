@@ -1,6 +1,6 @@
 """RC-520: any other harness gets the fields that need no profile.
 
-The generic reader (tools/scan/gke/sidecar/harness/generic.py), which the shared
+The generic reader (app/scan/gke/sidecar/harness/generic.py), which the shared
 reader runs when no profile matches the agent, read against the config folder
 of a made-up harness no profile knows (fixtures/generic/README.md): through
 the reader with local files, through pod mode's harness attributes, and in a
@@ -23,7 +23,7 @@ from typing import Any
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-SCAN = ROOT / "tools" / "scan"
+SCAN = ROOT / "app" / "scan"
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "generic"
 
 

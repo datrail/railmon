@@ -1,5 +1,5 @@
 """RC-553: in_layer_deleted_secrets from an image's layers
-(tools/scan/image_layers.py), ported with the RC-406 prototype's tests, plus
+(app/scan/image_layers.py), ported with the RC-406 prototype's tests, plus
 the streamed reads gke-scan's registry reader makes (layer_entries,
 deleted_across)."""
 
@@ -14,7 +14,7 @@ import tracemalloc
 import unittest
 from pathlib import Path
 
-SCAN = Path(__file__).resolve().parents[1] / "tools" / "scan"
+SCAN = Path(__file__).resolve().parents[1] / "app" / "scan"
 
 
 def _module(name: str):

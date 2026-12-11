@@ -1,6 +1,6 @@
 """RC-551: gke-scan's workload key, agent container, revision and sidecar,
 agent_type, and the fields read from the pod spec and the objects around it
-(tools/scan/gke/central_service/pod_fields.py).
+(app/scan/gke/central_service/pod_fields.py).
 
 The ticket's exit criteria:
 
@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-CENTRAL = ROOT / "tools" / "scan" / "gke" / "central_service"
+CENTRAL = ROOT / "app" / "scan" / "gke" / "central_service"
 FIXTURES = ROOT / "tests-python" / "fixtures" / "gke-scan"
 CLUSTERS = ("gke-test", "gke-auto", "gke-sandbox")
 
@@ -53,8 +53,8 @@ def _load(name: str, path: Path):
 
 fields = _load("gke_scan_pod_fields", CENTRAL / "pod_fields.py")
 workload = _load("gke_scan_workload", CENTRAL / "workload.py")
-pod_mode = _load("gke_pod_mode", ROOT / "tools" / "scan" / "gke" / "sidecar" / "pod_mode.py")
-evidence = _load("evidence_bundle", ROOT / "tools" / "scan" / "evidence_bundle.py")
+pod_mode = _load("gke_pod_mode", ROOT / "app" / "scan" / "gke" / "sidecar" / "pod_mode.py")
+evidence = _load("evidence_bundle", ROOT / "app" / "scan" / "evidence_bundle.py")
 
 B = {"answered": evidence._answered, "partial": evidence._partial,
      "blind": evidence._blind, "absent": evidence._absent}

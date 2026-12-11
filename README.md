@@ -107,7 +107,7 @@ streamed:
 
 [`python/rail_sanitize`](python/rail_sanitize/README.md#the-text-rules) says
 how each of the five has to be written to be found, and what is not.
-[What is sanitized, where, and how](tools/scan/README.md#what-is-sanitized-where-and-how)
+[What is sanitized, where, and how](app/scan/README.md#what-is-sanitized-where-and-how)
 has each of them in one table, beside what is taken out of an evidence
 bundle.
 
@@ -178,7 +178,7 @@ text it cannot tell them apart in.
 
 The policy file is the scanner's (`RAIL_SANITIZE_POLICY_FILE`, else
 `/etc/rail/sanitize.json`; see
-[Sanitization](tools/scan/README.md#sanitization)). The collector finds and
+[Sanitization](app/scan/README.md#sanitization)). The collector finds and
 checks it as the scanner does, and a file the scanner stops on stops the
 collector as it starts.
 
@@ -425,7 +425,7 @@ start it before the agent. Only the `listen`
 container is privileged. The agent can't reach the
 volume, so it can't edit its own record.
 See
-[the scanner's README](tools/scan/README.md#observed-listeners-optional)
+[the scanner's README](app/scan/README.md#observed-listeners-optional)
 for what the attribute holds.
 
 ### Opened files
@@ -480,7 +480,7 @@ PARTIAL, as for listeners. The probe does not report files already open when
 it attaches, so start `files` before the agent. It reports paths, never file
 content, but paths can be sensitive; the volume holding them should be as
 private as the agent's own files. See
-[the scanner's README](tools/scan/README.md#observed-file-access-optional)
+[the scanner's README](app/scan/README.md#observed-file-access-optional)
 for what the attribute holds and how it is bounded.
 
 ### What a written file holds (`RAIL_FILE_CONTENT`)
@@ -527,7 +527,7 @@ off until Rail Center's bundle schema takes the two fields.
 Both run AgentSight's process probe (`agentsight debug process -- -m 0
 --pidns-of <agent pid> [--trace-net] --heartbeat N`) from the image's pinned
 release, the same binary `collect` uses.
-[`tools/listen/agentsight_adapter.py`](tools/listen/agentsight_adapter.py)
+[`app/listen/agentsight_adapter.py`](app/listen/agentsight_adapter.py)
 writes its events as listensnoop's and filesnoop's lines, and each start
 record names the probe, `"probe": "agentsight"`, which the bundle repeats in
 the attribute's method and notes. A missing or stopped heartbeat makes the
@@ -607,8 +607,8 @@ The ones you are most likely to set:
 | `RAIL_LISTEN_SOURCE`, `RAIL_FILES_SOURCE` | `listen`, `files` | `agentsight` | `listensnoop` / `filesnoop` runs your own probe from `LISTENSNOOP_PATH` / `FILESNOOP_PATH` instead; see [The probe behind `listen` and `files`](#the-probe-behind-listen-and-files). |
 | `RAIL_TARGET_MANIFEST` | `scan` (`--target-manifest`) | none | The multi-agent target manifest; see [docs/multi-agent-targets.md](docs/multi-agent-targets.md). |
 | `RAIL_EVIDENCE_BUNDLE_OUTPUT` | `scan` (`--evidence-bundle-output`) | `.rail/railmon/evidence-bundle.json` | Where the evidence bundle is written. |
-| `RAIL_SANITIZE` | `scan`, `collect` | on | Every evidence bundle is sanitized before it is written or sent: a person's git identity is removed and login names are replaced by pseudonyms. And every record of a model conversation is, before `collect` writes or sends it: see [Sanitized conversation text](#sanitized-conversation-text). `off` turns both off, and the bundle says `mode: none`; anything but `on`, `off` or nothing stops the scan and the collector. See [Sanitization](tools/scan/README.md#sanitization). |
-| `RAIL_SANITIZE_POLICY_FILE` | `scan`, `collect`, `lookup` | `/etc/rail/sanitize.json`, where there is one | A policy file of your own, laid over the default policy (`tools/scan/sanitize.default.json`). A path named here with no file behind it stops the scan and the collector. `lookup` reads it for the lookup file's path. |
+| `RAIL_SANITIZE` | `scan`, `collect` | on | Every evidence bundle is sanitized before it is written or sent: a person's git identity is removed and login names are replaced by pseudonyms. And every record of a model conversation is, before `collect` writes or sends it: see [Sanitized conversation text](#sanitized-conversation-text). `off` turns both off, and the bundle says `mode: none`; anything but `on`, `off` or nothing stops the scan and the collector. See [Sanitization](app/scan/README.md#sanitization). |
+| `RAIL_SANITIZE_POLICY_FILE` | `scan`, `collect`, `lookup` | `/etc/rail/sanitize.json`, where there is one | A policy file of your own, laid over the default policy (`app/scan/sanitize.default.json`). A path named here with no file behind it stops the scan and the collector. `lookup` reads it for the lookup file's path. |
 | `AGENTSIGHT_PATH` | collector (`--agentsight`) | `SSLSNIFF_PATH`, else `bin/agentsight` if it exists, else `/usr/local/bin/agentsight`; the image sets its own | The AgentSight probe binary. |
 | `RAIL_COLLECT_SUMMARY_FILE` | `collect` (`--summary-file`) | none | Where `collect` keeps its destinations summary for `scan`'s `RAIL_OBSERVED_FILE`: each host it forwarded requests to, with counts, no paths. |
 | `RAIL_COLLECT_CONTAINER` | `collect` | none | Capture one container's agent, or with `openshell:<sandbox>` an OpenShell sandbox's: see [Following a container](#following-a-container). |
@@ -669,6 +669,16 @@ Read [SECURITY.md](SECURITY.md) and report vulnerabilities privately through
 GitHub Security Advisories.
 
 ## Development
+
+| Path | What it holds |
+|---|---|
+| `src/` | The collector (Rust), shipped in the image |
+| `app/` | The Python the image runs: `scan` (with `gke`), `listen`, `collect`, `forward`, `openshell`, `skills` |
+| `python/` | Standalone packages other components install or vendor (`asp_spelling`, `rail_sanitize`) |
+| `schemas/` | The bundle schemas the scanner loads, and the vectors both languages test against |
+| `deploy/` | The GKE chart and manifests |
+| `tools/` | Development and demo scripts (`local-demo`, which the stack's demo agent runs) |
+| `tests-python/`, `tests/` | Unit tests, and the acceptance scripts with their fixtures |
 
 ```bash
 make test-python

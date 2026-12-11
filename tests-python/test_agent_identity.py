@@ -20,7 +20,7 @@ from typing import Any
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-SCANNER_DIR = ROOT / "tools" / "scan"
+SCANNER_DIR = ROOT / "app" / "scan"
 SCANNER = SCANNER_DIR / "scan_agent_environment.py"
 
 _spec = importlib.util.spec_from_file_location("scan_agent_environment", SCANNER)
@@ -2410,7 +2410,7 @@ class FollowContainerProbeTest(unittest.TestCase):
             env = {**os.environ, "RAIL_DOCKER": str(fake_docker), "RAIL_NSENTER": str(fake_nsenter),
                    "RAIL_LISTEN_FILE": str(listen)}
             supervisor = subprocess.Popen(
-                [sys.executable, str(ROOT / "tools/listen/follow_container.py"), "--command", "files",
+                [sys.executable, str(ROOT / "app/listen/follow_container.py"), "--command", "files",
                  "--source", "probe", "--probe", str(probe),
                  "--output", str(files), "agent", "-n", "-H", "5"],
                 env=env, stderr=subprocess.PIPE, text=True)
@@ -2428,7 +2428,7 @@ class FollowContainerProbeTest(unittest.TestCase):
 
 
 _follow_spec = importlib.util.spec_from_file_location(
-    "follow_container", ROOT / "tools/listen/follow_container.py")
+    "follow_container", ROOT / "app/listen/follow_container.py")
 follow_container = importlib.util.module_from_spec(_follow_spec)
 _follow_spec.loader.exec_module(follow_container)
 
@@ -2607,7 +2607,7 @@ class DistinctOpensTest(unittest.TestCase):
             files.write_bytes(b'{"kind":"start"}\n' + old)
             env = {**os.environ, "RAIL_DOCKER": str(fake_docker), "RAIL_NSENTER": str(fake_nsenter)}
             supervisor = subprocess.Popen(
-                [sys.executable, str(ROOT / "tools/listen/follow_container.py"), "--command", "files",
+                [sys.executable, str(ROOT / "app/listen/follow_container.py"), "--command", "files",
                  "--source", "probe", "--probe", str(probe), "--output", str(files), "--distinct-opens", "agent", "-n"],
                 env=env, stderr=subprocess.PIPE, text=True)
             try:
@@ -2703,7 +2703,7 @@ class ClaimOutputTest(unittest.TestCase):
             (tmp_path / "files.jsonl.container").write_text("datrail-demo-agent\n")
             env = {**os.environ, "RAIL_DOCKER": str(fake_docker), "RAIL_NSENTER": str(fake_nsenter)}
             supervisor = subprocess.Popen(
-                [sys.executable, str(ROOT / "tools/listen/follow_container.py"), "--command", "files",
+                [sys.executable, str(ROOT / "app/listen/follow_container.py"), "--command", "files",
                  "--source", "probe", "--probe", str(probe), "--output", str(files), "my-agent", "-n"],
                 env=env, stderr=subprocess.PIPE, text=True)
             try:

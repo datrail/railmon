@@ -25,7 +25,7 @@ Needs Docker and openssl, as CI's runner has.
 
   python3 tests/gke_scan_container_acceptance.py --image scan-sidecar:ci
 
-`--local` runs tools/scan/gke/central_service/gke_scan.py from the checkout
+`--local` runs app/scan/gke/central_service/gke_scan.py from the checkout
 instead, with no container: the same checks but the read-only and diff ones,
 for running the test where there is no Docker.
 """
@@ -169,7 +169,7 @@ def main() -> int:
         command += [args.image, "gke-scan", *gke_scan_args]
         env = None
     else:
-        command = [sys.executable, str(ROOT / "tools" / "scan" / "gke" / "central_service" / "gke_scan.py"),
+        command = [sys.executable, str(ROOT / "app" / "scan" / "gke" / "central_service" / "gke_scan.py"),
                    *gke_scan_args]
         env = {key: value for key, value in os.environ.items() if not key.startswith("RAIL_")}
         env.update(settings)

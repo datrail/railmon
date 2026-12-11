@@ -29,7 +29,7 @@ def _load(name: str, path: str):
 
 demo = _load("demo_server", "tools/local-demo/demo_server.py")
 client = _load("demo_client", "tools/local-demo/demo_client.py")
-scanner = _load("scan_agent_environment", "tools/scan/scan_agent_environment.py")
+scanner = _load("scan_agent_environment", "app/scan/scan_agent_environment.py")
 
 
 class DemoMcpServer(unittest.TestCase):
@@ -213,7 +213,7 @@ class DemoMcpDeclaration(unittest.TestCase):
     def test_the_local_demo_self_scan_declares_the_same_server(self):
         script = (ROOT / "tools/local-demo/run_local_demo.sh").read_text(encoding="utf-8")
         self.assertIn(f"AGENT_MCP_NAME={demo.MCP_SERVER_NAME} AGENT_MCP_URL={demo.MCP_URL} ", script)
-        self.assertTrue(re.search(r"AGENT_MCP_URL=\S+ \\\npython3 \"\$root/tools/scan/scan_agent_environment.py\"",
+        self.assertTrue(re.search(r"AGENT_MCP_URL=\S+ \\\npython3 \"\$root/app/scan/scan_agent_environment.py\"",
                                   script))
 
 

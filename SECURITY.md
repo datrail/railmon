@@ -147,7 +147,7 @@ vulnerability here means.
   this mode exists for debugging and should not be pointed at a shared sink.
 - **Sanitization covers the scanner's evidence bundle, and in it a person's
   name and email and login names.** It is on unless `RAIL_SANITIZE=off`
-  ([`tools/scan/README.md`](tools/scan/README.md#sanitization)): the git
+  ([`app/scan/README.md`](app/scan/README.md#sanitization)): the git
   name and email are removed from a bundle, `owner` is not read from a git
   email or a login, and a login name and the user segment of a home path are
   replaced by a pseudonym. A policy file of your own can keep or remove the
@@ -161,7 +161,7 @@ vulnerability here means.
     list of likely names and find the one a tag stands for. Where a login
     name must not be found that way, have the two login classes removed in
     a policy file of your own
-    ([`tools/scan/README.md`](tools/scan/README.md#the-pseudonym)).
+    ([`app/scan/README.md`](app/scan/README.md#the-pseudonym)).
   - *The capture, but for the text of a model conversation.* Of the policy
     the capture reads two members: `classes.person`, which keeps or removes
     the four personal kinds, and `free_text_detection.enabled`. The login

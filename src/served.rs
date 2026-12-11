@@ -11,7 +11,7 @@
 //! the JSON field path (`email`, `profiles[].ref`). No URL path, value or
 //! body is kept.
 //!
-//! `railmon files` (tools/listen/file_content.py) reads each file the agent
+//! `railmon files` (app/listen/file_content.py) reads each file the agent
 //! writes, digests its tokens the same way and reports the sources found.
 //! Both sides share one normalization, pinned by
 //! `schemas/vectors/content-tokens.json`.

@@ -50,7 +50,7 @@ The one sidecar spec (the sidecar design's Container spec), which the webhook
 reads from the rail-scan-sidecar-spec ConfigMap. The webhook adds, per pod:
 the agent's config mounts and --config-path, runAsUser, runAsGroup and
 runAsNonRoot, RAIL_SANDBOX_TYPE, restartPolicy Always for a native sidecar,
-and shareProcessNamespace on the pod (tools/scan/gke/webhook/patch.py).
+and shareProcessNamespace on the pod (app/scan/gke/webhook/patch.py).
 */}}
 {{- define "railmon-gke.sidecarSpec" -}}
 containerName: {{ .Values.sidecar.containerName }}

@@ -1,6 +1,6 @@
 """RC-516: OpenClaw's harness profile fills the harness fields.
 
-The shipped profile (tools/scan/gke/sidecar/harness/profiles/openclaw.json and its
+The shipped profile (app/scan/gke/sidecar/harness/profiles/openclaw.json and its
 hooks, openclaw.py), loaded as production loads it, read against an agent laid
 out from fixtures OpenClaw 2026.9.2 wrote itself (fixtures/openclaw/README.md).
 """
@@ -19,7 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-SCAN = ROOT / "tools" / "scan"
+SCAN = ROOT / "app" / "scan"
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "openclaw"
 
 

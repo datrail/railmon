@@ -39,7 +39,7 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-SCAN = ROOT / "tools" / "scan"
+SCAN = ROOT / "app" / "scan"
 CENTRAL = SCAN / "gke" / "central_service"
 sys.path.insert(0, str(SCAN))
 

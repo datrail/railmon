@@ -21,7 +21,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-HARNESS = ROOT / "tools" / "scan" / "gke" / "sidecar" / "harness"
+HARNESS = ROOT / "app" / "scan" / "gke" / "sidecar" / "harness"
 
 
 def load(name: str, path: Path):

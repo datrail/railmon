@@ -42,7 +42,7 @@ sanitize_text("mail alice@example.com, key sk-live-abc12345", ["key", "email"])
 Where a rule is applied is the caller's to say: which member of which
 document holds a login name, which strings are text, and what the policy in
 force does with each. The module holds no policy and reads no setting.
-RailMon's are in `tools/scan/sanitize.py`.
+RailMon's are in `app/scan/sanitize.py`.
 
 ## The text rules
 

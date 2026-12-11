@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "tools/collect/follow_container_tls.py"
+SCRIPT = ROOT / "app/collect/follow_container_tls.py"
 _spec = importlib.util.spec_from_file_location("follow_container_tls", SCRIPT)
 tls = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tls)

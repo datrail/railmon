@@ -4,7 +4,7 @@ This is the operator's page for `--target-manifest`: how to write the
 manifest, what RailMon reports while it runs, how to diagnose a target that is
 not being captured, and how to go back to single-agent mode. The scanner's
 side — per-agent scans, keyed artifacts, delivery — is in
-[the scanner README](../tools/scan/README.md#multi-agent-target-manifest).
+[the scanner README](../app/scan/README.md#multi-agent-target-manifest).
 
 ## Writing the manifest
 

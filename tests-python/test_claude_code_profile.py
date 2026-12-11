@@ -1,6 +1,6 @@
 """RC-526: Claude Code's harness profile fills the harness fields.
 
-The shipped profile (tools/scan/gke/sidecar/harness/profiles/claude-code.json and its
+The shipped profile (app/scan/gke/sidecar/harness/profiles/claude-code.json and its
 hooks, claude-code.py), loaded as production loads it, read against an agent
 laid out from fixtures Claude Code 2.1.325 wrote itself
 (fixtures/claude-code/README.md).
@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCAN = ROOT / "tools" / "scan"
+SCAN = ROOT / "app" / "scan"
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "claude-code"
 
 

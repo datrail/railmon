@@ -204,7 +204,7 @@ def main() -> int:
             user = b.get("user_info", {}).get("value", {})
             # The scan ran with no sanitization setting, so the name is a
             # pseudonym as the default policy leaves one: a SHA-256 with no
-            # key (tools/scan/sanitize.py). A uid is no login name and stays.
+            # key (app/scan/sanitize.py). A uid is no login name and stays.
             nobody = hashlib.sha256(b"account\0nobody").hexdigest()[:16]
             checks["the exec user, from the container's passwd, its name as the default policy leaves one"] = (
                 user.get("container_username"), user.get("container_uid")

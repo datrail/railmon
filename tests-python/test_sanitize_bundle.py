@@ -1,4 +1,4 @@
-"""The scanner and its sanitization policy (tools/scan/sanitize.py).
+"""The scanner and its sanitization policy (app/scan/sanitize.py).
 
 test_sanitize.py holds the rules on a bundle written by hand. These tests
 hold the places the scanner meets them: the rule table against the
@@ -28,7 +28,7 @@ from typing import Any
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-SCANNER_DIR = ROOT / "tools" / "scan"
+SCANNER_DIR = ROOT / "app" / "scan"
 SCANNER = SCANNER_DIR / "scan_agent_environment.py"
 
 

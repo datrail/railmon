@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-SCAN = ROOT / "tools" / "scan"
+SCAN = ROOT / "app" / "scan"
 CENTRAL = SCAN / "gke" / "central_service"
 FIXTURES = ROOT / "tests-python" / "fixtures" / "gke-scan"
 sys.path.insert(0, str(SCAN))

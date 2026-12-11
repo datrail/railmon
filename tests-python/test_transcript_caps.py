@@ -29,7 +29,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-SCAN = ROOT / "tools" / "scan"
+SCAN = ROOT / "app" / "scan"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 

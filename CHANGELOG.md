@@ -5,13 +5,17 @@ Notable changes to RailMon, newest first. The format follows
 `v0.1.0-mN` milestone tags; each date is the tagged commit's date.
 
 A line marked **Rule pack N** bumps `rule_pack_version`
-(`RULE_PACK_VERSION` in `tools/scan/evidence_bundle.py`). After a bump, a
+(`RULE_PACK_VERSION` in `app/scan/evidence_bundle.py`). After a bump, a
 baseline locked on the previous pack reads `CONTRACT_MISMATCH` until it is
 re-locked.
 
 Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
+
+### Changed
+
+- The Python RailMon runs moves from `tools/` to `app/` (`app/scan`, `app/listen`, `app/collect`, `app/forward`, `app/openshell`, `app/skills`), so `tools/` holds only development and demo scripts (DR-372). In the image it is under `/opt/railmon/app/`; the commands (`railmon scan`, `railmon forward`, …) are unchanged, and the demo agent's `/opt/railmon/tools/local-demo` stays where it was. A deployment that calls a script by its path under `/opt/railmon/tools/` calls it under `/opt/railmon/app/`.
 
 ### Removed
 

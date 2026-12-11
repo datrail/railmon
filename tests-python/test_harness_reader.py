@@ -1,8 +1,8 @@
 """RC-510: the shared harness reader reads any harness's fields from its profile.
 
-The reader (tools/scan/gke/sidecar/harness/reader.py) is tested with a made-up harness,
+The reader (app/scan/gke/sidecar/harness/reader.py) is tested with a made-up harness,
 "toyagent", and local files; no real harness's profile is involved (those are
-tasks 4 and 5). The pod-mode side (tools/scan/gke/sidecar/harness/harness_sources.py) is
+tasks 4 and 5). The pod-mode side (app/scan/gke/sidecar/harness/harness_sources.py) is
 tested against a folder standing in for the agent's root and one for the
 config volume.
 """
@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCAN = ROOT / "tools" / "scan"
+SCAN = ROOT / "app" / "scan"
 
 
 def load(name: str, path: Path):

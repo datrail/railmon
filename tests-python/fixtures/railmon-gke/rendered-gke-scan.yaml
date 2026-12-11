@@ -1,7 +1,7 @@
 ---
 # Source: railmon-gke/templates/gke-scan-settings.yaml
 # gke-scan's settings beyond the intake's (RC-557), as the variables
-# gke_scan.py reads (tools/scan/gke/central_service/README.md, Running it).
+# gke_scan.py reads (app/scan/gke/central_service/README.md, Running it).
 # The Deployment takes them with envFrom, and its pod template carries their
 # checksum, so changing one restarts gke-scan.
 apiVersion: v1

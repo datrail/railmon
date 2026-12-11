@@ -23,8 +23,8 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-SCANNER = ROOT / "tools" / "scan" / "scan_agent_environment.py"
-EVIDENCE_BUNDLE = ROOT / "tools" / "scan" / "evidence_bundle.py"
+SCANNER = ROOT / "app" / "scan" / "scan_agent_environment.py"
+EVIDENCE_BUNDLE = ROOT / "app" / "scan" / "evidence_bundle.py"
 
 _spec = importlib.util.spec_from_file_location("scan_agent_environment", SCANNER)
 scanner = importlib.util.module_from_spec(_spec)
@@ -38,7 +38,7 @@ _evidence_spec.loader.exec_module(evidence_bundle)
 
 KEY = "sk-live-" + "a1B2c3D4" * 4
 
-# The pod-mode modules the moved code lives in (tools/scan/gke/sidecar/), loaded the
+# The pod-mode modules the moved code lives in (app/scan/gke/sidecar/), loaded the
 # way the scanner loads them, so they use this file's scanner.
 spec_probe = scanner._spec_probe()
 probe_pool = scanner._probe_pool()

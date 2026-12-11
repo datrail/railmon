@@ -50,7 +50,7 @@ from typing import Any
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-SCAN = ROOT / "tools" / "scan"
+SCAN = ROOT / "app" / "scan"
 CENTRAL = SCAN / "gke" / "central_service"
 FIXTURES = ROOT / "tests-python" / "fixtures" / "gke-scan"
 CLUSTERS = ("gke-test", "gke-auto", "gke-sandbox")

@@ -14,8 +14,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCANNER = ROOT / "tools" / "scan" / "scan_agent_environment.py"
-EVIDENCE_BUNDLE = ROOT / "tools" / "scan" / "evidence_bundle.py"
+SCANNER = ROOT / "app" / "scan" / "scan_agent_environment.py"
+EVIDENCE_BUNDLE = ROOT / "app" / "scan" / "evidence_bundle.py"
 
 _spec = importlib.util.spec_from_file_location("scan_agent_environment", SCANNER)
 scanner = importlib.util.module_from_spec(_spec)

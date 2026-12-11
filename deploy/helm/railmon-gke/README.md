@@ -5,14 +5,14 @@ RailMon's scanner on a GKE cluster (RC-518): one release per cluster, in
 
 | Part | What it does |
 |---|---|
-| gke-scan | Takes each sidecar's bundle, checks the pod that sent it, and merges it with the cluster's view into one bundle per workload for Rail Center ([`central_service/`](../../../tools/scan/gke/central_service/README.md)) |
-| The admission webhook | Adds the scan sidecar to pods labeled `rail.datrail.io/scan=true` in enrolled namespaces ([`webhook/`](../../../tools/scan/gke/webhook/README.md)) |
+| gke-scan | Takes each sidecar's bundle, checks the pod that sent it, and merges it with the cluster's view into one bundle per workload for Rail Center ([`central_service/`](../../../app/scan/gke/central_service/README.md)) |
+| The admission webhook | Adds the scan sidecar to pods labeled `rail.datrail.io/scan=true` in enrolled namespaces ([`webhook/`](../../../app/scan/gke/webhook/README.md)) |
 | The sidecar spec | The one definition of the sidecar, in the `rail-scan-sidecar-spec` ConfigMap, which the webhook reads |
 | A CA | Signs gke-scan's and the webhook's certificates; each enrolled namespace gets its certificate in the `rail-scan-ca` ConfigMap, which the sidecar trusts gke-scan with |
 | NetworkPolicies | Agent pods reach only gke-scan and DNS; gke-scan accepts only labeled pods |
 
 All three containers run the scan-sidecar image (`Dockerfile.scan-sidecar`):
-Python and `tools/scan`, read-only root filesystem, no capabilities.
+Python and `app/scan`, read-only root filesystem, no capabilities.
 
 ## Install
 
@@ -77,7 +77,7 @@ refused at install.
 The sidecar's MCP and spec probes, and gke-scan's for the same agent, trust
 the CAs the agent does and go through its proxy, found from the agent's
 environment and image with no value set
-([`tools/scan/gke/sidecar/README.md`](../../../tools/scan/gke/sidecar/README.md#trust-and-route-rc-619)).
+([`app/scan/gke/sidecar/README.md`](../../../app/scan/gke/sidecar/README.md#trust-and-route-rc-619)).
 `probeCa` adds a CA the agent trusts some other way: `probeCa.pem` renders
 the `rail-probe-ca` ConfigMap in this namespace and each enrolled one, or
 `probeCa.configMap.name` and `.key` name a ConfigMap that already exists in
@@ -120,7 +120,7 @@ outside the chart.
 
 gke-scan serves `/metrics`, `/healthz` and `/readyz` over plain HTTP on
 `gkeScan.metricsPort` (9090), inside the cluster only
-([`central_service/`](../../../tools/scan/gke/central_service/README.md#delivery-logs-metrics-and-health-rc-556)).
+([`central_service/`](../../../app/scan/gke/central_service/README.md#delivery-logs-metrics-and-health-rc-556)).
 Its readiness probe is `/readyz`, which passes once every kind in every
 enrolled namespace has been listed, so a namespace gke-scan may not read
 keeps it out of its Service where you'll see it. Its liveness probe is

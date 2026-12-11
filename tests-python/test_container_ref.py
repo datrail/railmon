@@ -29,10 +29,10 @@ def _load(name: str, path: str):
     return module
 
 
-container_ref = _load("container_ref", "tools/scan/container_ref.py")
-follow = _load("follow_container", "tools/listen/follow_container.py")
-SUPERVISOR = ROOT / "tools/listen/follow_container.py"
-SCANNER = ROOT / "tools/scan/scan_agent_environment.py"
+container_ref = _load("container_ref", "app/scan/container_ref.py")
+follow = _load("follow_container", "app/listen/follow_container.py")
+SUPERVISOR = ROOT / "app/listen/follow_container.py"
+SCANNER = ROOT / "app/scan/scan_agent_environment.py"
 
 # A stand-in for Docker. `ps` prints $FAKE_PS's lines (the containers its
 # label filters match, which the test sets) and records its arguments;
@@ -200,7 +200,7 @@ class SupervisorTest(unittest.TestCase):
         self.assertEqual(supervisor.returncode, 0)
 
     def test_a_reference_that_can_never_resolve_exits_at_once(self):
-        for script in (SUPERVISOR, ROOT / "tools/collect/follow_container_tls.py"):
+        for script in (SUPERVISOR, ROOT / "app/collect/follow_container_tls.py"):
             run = subprocess.run([sys.executable, str(script), "openshell:my agent"],
                                  env=self.env, capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 2, script)
@@ -267,7 +267,7 @@ class ScanTest(unittest.TestCase):
 
 class AgentKeyTest(unittest.TestCase):
     def setUp(self):
-        self.scanner = _load("scan_agent_environment", "tools/scan/scan_agent_environment.py")
+        self.scanner = _load("scan_agent_environment", "app/scan/scan_agent_environment.py")
 
     def key(self, **args):
         defaults = {"mode": "docker", "container": None, "agent_key": None}
@@ -294,7 +294,7 @@ class AgentKeyTest(unittest.TestCase):
                 self.scanner.center_agent_key(argparse.Namespace(**{**defaults, "agent_key": "other"})), "other")
 
     def test_the_key_rule_is_the_multi_agent_one(self):
-        composer = _load("compose_evidence_bundle_v2", "tools/scan/compose_evidence_bundle_v2.py")
+        composer = _load("compose_evidence_bundle_v2", "app/scan/compose_evidence_bundle_v2.py")
         self.assertEqual(container_ref.AGENT_KEY.pattern, composer.KEY.pattern)
 
 

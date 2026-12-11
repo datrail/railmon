@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCANNER = ROOT / "tools/skills/skill_scanner.py"
+SCANNER = ROOT / "app/skills/skill_scanner.py"
 
 
 class SkillScannerDoesNotRegisterTest(unittest.TestCase):
