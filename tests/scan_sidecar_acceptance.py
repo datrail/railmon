@@ -47,7 +47,7 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = ROOT / "tests-python" / "fixtures" / "openclaw" / "openclaw.json"
+FIXTURE = ROOT / "tests" / "unit" / "fixtures" / "openclaw" / "openclaw.json"
 AGENT_UID = 1000
 CONFIG_HOME = "/home/agent/.openclaw"
 SECRET_VALUE = "ci-not-a-real-key-0123456789abcdef"

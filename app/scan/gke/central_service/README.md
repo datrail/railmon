@@ -615,7 +615,7 @@ intake's pod check reads the API as before.
 
 ## Tests
 
-`tests-python/test_gke_scan_delivery.py` covers the delivery against a fake
+`tests/unit/test_gke_scan_delivery.py` covers the delivery against a fake
 Rail Center for 2xx, duplicate, 401, 403, 409, 413, 422, 429 with
 Retry-After, 503 and 500, through gke-scan's real post: unchanged content
 resent byte for byte, across a restart too; the backoff and `Retry-After`; a
@@ -626,14 +626,14 @@ their redaction, the metrics, `/healthz` and `/readyz`, and runs the real
 answers: its log holds no token or env value, and SIGTERM exits within 10
 seconds.
 
-`tests-python/test_gke_scan_intake.py` runs the intake on loopback with a
+`tests/unit/test_gke_scan_intake.py` runs the intake on loopback with a
 mocked TokenReview and pod read, keeping what passes in the real report
 store. It covers every check, one bundle per pod at a time, HTTPS with a test
 certificate, gke-scan's post against a fake Rail Center (its credential, no
 agent key, no redirect, each answer as it was), and `KubeClient` against a
 fake Kubernetes API.
 
-`tests-python/test_gke_scan_bundle.py` covers the bundle and the scheduler,
+`tests/unit/test_gke_scan_bundle.py` covers the bundle and the scheduler,
 with reports copied from a real pod-mode scan: a rollout reported only once
 the new revision has a Ready pod with a report, a stuck rollout's note, a pod
 without the sidecar, each attribute from its source, `http_operations`
@@ -645,24 +645,24 @@ one build, a report or a Service change rebuilding what it affects, interval
 resends, and scaling to zero, a silent sidecar or a stale copy stopping
 delivery; and one run through the real cluster reader to a fake Rail Center.
 
-`tests-python/test_gke_scan_pod_fields.py` covers the resolver and the
+`tests/unit/test_gke_scan_pod_fields.py` covers the resolver and the
 pod-spec fields: every workload kind keys as the sidecar's `workload_name`
 does, the agent container's choice, the revision, the sidecar and
 `agent_type`, and each field on the research's recorded pods
-(`tests-python/fixtures/gke-scan/`, from gke-test, gke-auto and gke-sandbox
+(`tests/unit/fixtures/gke-scan/`, from gke-test, gke-auto and gke-sandbox
 on 11/4 and 11/5: the pod fields the collectors read, and env names with
 every value left out, so a test can check no env content reaches a field) against what
 `central_v3.py` recorded, a moved tag, a pod not yet Ready, and every
 podSelector case.
 
-`tests-python/test_gke_scan_registry.py` covers the registry reader and the
+`tests/unit/test_gke_scan_registry.py` covers the registry reader and the
 image fields against a local registry with an anonymous-token endpoint, a
 private repository, a Google-identity repository and blob redirects to
 another host, with images built in the test (the test bed's deleted-secret
-layer, its baked test key, a multi-arch index). `tests-python/test_image_layers.py`
+layer, its baked test key, a multi-arch index). `tests/unit/test_image_layers.py`
 covers the layer walker.
 
-`tests-python/test_gke_scan_mcp.py` covers the MCP servers: on RC-551's
+`tests/unit/test_gke_scan_mcp.py` covers the MCP servers: on RC-551's
 recorded agent pod and a synthetic MCP server image written to the test bed's
 finretail server's shapes, the server is found through `AGENT_MCP_URL` and its
 envelope matches the research's recorded output (the same tools, routes,
@@ -674,9 +674,9 @@ a declared server matched to its Service, an outside server asked by default
 and its upstreams only with the flag, its envelope BLIND unlisted and read
 when listed, a refusal naming `networkPolicy.specTargets`, the agent's probe
 network carrying the probes, and `parse_external_servers`' refusals.
-`tests-python/test_probe_net.py` covers the trust and route themselves.
+`tests/unit/test_probe_net.py` covers the trust and route themselves.
 
-`tests-python/test_gke_scan_reader.py` covers the configuration (a missing or
+`tests/unit/test_gke_scan_reader.py` covers the configuration (a missing or
 bad value exits 2 naming it; variables over defaults, flags over variables),
 `KubeClient`'s list, watch and backoff, and the cluster reader against a fake
 Kubernetes API with list and watch: a watch that ends is watched again from

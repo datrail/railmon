@@ -43,7 +43,7 @@ railmon scan-webhook \
 
 ## Tests
 
-`tests-python/test_scan_webhook.py`: the patch for a plain pod, a gVisor pod
+`tests/unit/test_scan_webhook.py`: the patch for a plain pod, a gVisor pod
 and a pod that already has the sidecar (the ticket's criteria), the config
 mounts, the UID and GID, failing open, and the server over HTTPS. CI runs it
 again against the sidecar spec the chart renders (`RAILMON_SIDECAR_SPEC`).
