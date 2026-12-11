@@ -1808,6 +1808,18 @@ def build_evidence_bundle(
             {"answered": _answered, "absent": _absent, "blind": _blind, "partial": _partial},
             servers=context.get("http_operations_servers") or 0,
             method=spec.HTTP_OPERATIONS_SCANNER_METHOD.format(mode=context.get("mode") or "self"))
+        # A docker scan reads the servers a harness declares in its own config
+        # (DOCKER_HARNESS_FIELDS) after the probes ran, so their origins were
+        # never asked: "no destination" isn't established for them.
+        declared = attributes.get("mcp_servers_declared") or {}
+        unasked = [str(entry.get("name") or entry.get("url")) for entry in declared.get("value") or []
+                   if isinstance(entry, dict) and str(entry.get("url") or "").startswith(("http://", "https://"))]
+        if attributes["http_operations"].get("status") == "ABSENT" and not context.get("http_operations_servers") \
+                and unasked:
+            attributes["http_operations"] = _blind(
+                "NOT_COLLECTED_BY_PACK", "declared",
+                note="the harness's own config declares HTTP MCP servers the spec probe doesn't ask: "
+                     + ", ".join(unasked))
 
     return {
         "bundle_version": BUNDLE_VERSION,

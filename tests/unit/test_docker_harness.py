@@ -133,6 +133,10 @@ class DockerScanReadsTheHarness(unittest.TestCase):
         hosts = attributes["declared_destinations"]["value"]
         for host in ("crm.railbench.test", "partner.railbench.test", "model.railbench.test"):
             self.assertIn(host, json.dumps(hosts))
+        # DR-376: the spec probe never asked the harness's servers, so not ABSENT.
+        operations = attributes["http_operations"]
+        self.assertEqual((operations["status"], operations["reason"]), ("BLIND", "NOT_COLLECTED_BY_PACK"))
+        self.assertIn("crm, partner", operations["note"])
         text = json.dumps(attributes)
         self.assertNotIn("not-for-the-bundle", text)
         self.assertNotIn("sk-never-in-the-bundle", text)
@@ -151,7 +155,7 @@ class DockerScanReadsTheHarness(unittest.TestCase):
         changed = {field for field in with_harness
                    if json.dumps(with_harness[field], sort_keys=True) != json.dumps(without.get(field), sort_keys=True)}
         self.assertLessEqual(changed, {"mcp_servers_declared", "inference_endpoint",
-                                       "declared_destinations", "undeclared_destinations"})
+                                       "declared_destinations", "undeclared_destinations", "http_operations"})
         self.assertIn("mcp_servers_declared", changed)
 
     def test_a_process_of_another_container_is_never_read(self):
