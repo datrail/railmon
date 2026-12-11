@@ -749,6 +749,36 @@ def _probe_pool() -> Any:
     return module
 
 
+def probe_api_specs(mcp_configs: list[Path], env: dict[str, str], mode: str) -> tuple[list[dict[str, Any]], int]:
+    """A docker or self scan's API spec probe (DR-376): pod mode's
+    (gke/sidecar/spec_probe.py), against the origins of the MCP servers
+    `collect_skills` just asked (`mcp_probe_plan`, the same list), from where
+    it asked them: the scanner's own network, trust store and proxy
+    settings. As in pod mode, no credential is sent (a URL carrying one is
+    no destination, and no MCP header goes with a spec path) and only the
+    same origin's redirects are followed. The destinations are asked
+    PROBE_POOL_WORKERS at a time, each path on its own timeout, with no
+    scan deadline, as these modes' MCP probe has none. Returns
+    http_operations' destinations, capped, and how many MCP servers were
+    planned, for `http_operations_attribute`."""
+    spec = _spec_probe()
+    pool_module = _probe_pool()
+    plan = mcp_probe_plan(mcp_configs, env)
+    destinations = spec.spec_destinations(plan)
+    mounts = spec.spec_mount_paths(plan)
+    with pool_module.ProbePool(pool_module.PROBE_POOL_WORKERS, None) as pool:
+        for origin in destinations:
+            pool.submit(origin, spec.probe_openapi, origin, spec.OPENAPI_PATH_TIMEOUT_SECONDS,
+                        tuple(mounts.get(origin, ())))
+        failed = {"status": "BLIND", "reason": "NO_SOURCE_ACCESS", "note": "the spec probe failed"}
+        operations = [pool.wait(origin, {"destination": redact_text(origin), **failed}) for origin in destinations]
+    for entry in operations:
+        print(f"agent-environment-scanner: {mode} mode: API spec at {entry['destination']}: {entry['status']}"
+              + (f" ({entry['reason']})" if entry.get("reason") else "")
+              + (f", {len(entry['operations'])} operations" if "operations" in entry else ""), file=sys.stderr)
+    return spec.cap_http_operations(operations), len(plan)
+
+
 def _agent_process() -> Any:
     """The agent's own process, read through the pod's shared process
     namespace (RC-509)."""
@@ -4247,6 +4277,10 @@ def build_registration_payload(
             mcp_paths, env, declared, tool_schemas, context.get("probe_deadline"), context["probe_network"])
     else:
         mcp_skills = collect_skills(mcp_paths, env, send_headers=True, schemas=tool_schemas)
+        # DR-376: the same servers' origins are asked for their API specs, as
+        # pod mode asks them, for evidence_bundle.py's http_operations.
+        context["http_operations"], context["http_operations_servers"] = probe_api_specs(
+            mcp_paths, env, context.get("mode") or "self")
     identity["tool_schemas"] = cap_tool_schemas(tool_schemas)
     identity["tool_schemas_unread"] = unread_mcp_config(declared)
     scanned_skills = collect_skills_from_files(skill_files)

@@ -8,13 +8,14 @@ and then the same under its MCP servers' mount path, and the first OpenAPI 3
 or Swagger 2 JSON document found is kept, cut to each operation's method,
 path, operationId and content types.
 
-Only pod mode runs this (gke/sidecar/probe_pool.py's probe stage), so it lives here
-with the rest of the sidecar. Like the other modules in app/scan/gke/sidecar/, it
-imports nothing of railmon's: the scanner hands itself over with `register`
-(as harness/reader.py does its profile hooks), and the helpers it shares with
-every scan mode (redaction, strict JSON, the JSON parse lock) stay there.
-`http_operations_attribute` builds the bundle attribute from the builders
-pod_mode.py is given, as its other attributes are.
+Pod mode runs this in gke/sidecar/probe_pool.py's probe stage, and a docker
+or self scan after its MCP probe (scan_agent_environment.probe_api_specs,
+DR-376), so it lives here with the rest of the sidecar. Like the other
+modules in app/scan/gke/sidecar/, it imports nothing of railmon's: the scanner
+hands itself over with `register` (as harness/reader.py does its profile
+hooks), and the helpers it shares with every scan mode (redaction, strict
+JSON, the JSON parse lock) stay there. `http_operations_attribute` builds the
+bundle attribute from the builders it is given, in every mode alike.
 """
 
 from __future__ import annotations
@@ -921,6 +922,11 @@ def json_element_cut(body: bytes, limit: int) -> int | None:
 HTTP_OPERATIONS_NO_DESTINATION = "no HTTP destination in the MCP config"
 HTTP_OPERATIONS_METHOD = ("GET /openapi.json, /v3/api-docs, /swagger.json and /api-docs on each MCP server's "
                           "origin, without credentials, trusting and routing as the agent does, in pod mode")
+# A docker or self scan asks from where its MCP probe asks (DR-376): the
+# scanner's own network, trust store and proxy settings.
+HTTP_OPERATIONS_SCANNER_METHOD = ("GET /openapi.json, /v3/api-docs, /swagger.json and /api-docs on each MCP "
+                                  "server's origin, without credentials, from the scanner's network as its MCP "
+                                  "probe asks, in {mode} mode")
 
 Builder = Callable[..., dict[str, Any]]
 
@@ -930,10 +936,13 @@ HTTP_OPERATIONS_NO_HTTP_SERVER = ("no HTTP destination: every MCP server found i
 
 
 def http_operations_attribute(destinations: list[dict[str, Any]], tool_schemas: dict[str, Any],
-                              builders: dict[str, Builder], servers: int = 0) -> dict[str, Any]:
+                              builders: dict[str, Builder], servers: int = 0,
+                              method: str = HTTP_OPERATIONS_METHOD) -> dict[str, Any]:
     """http_operations from `probe_openapi`'s entries, one per destination
-    with its own status, built with pod_mode's `builders` (answered, absent,
-    blind, partial).
+    with its own status, built with the bundle's `builders` (answered,
+    absent, blind, partial). `method` is how the destinations were asked:
+    pod mode's by default, HTTP_OPERATIONS_SCANNER_METHOD for a docker or
+    self scan (DR-376).
 
     The attribute's status names the worst gap, as tool_schemas' does: a
     destination that needs a credential (PRIVATE_STORE), one that did not
@@ -954,12 +963,12 @@ def http_operations_attribute(destinations: list[dict[str, Any]], tool_schemas: 
     answered, absent, blind, partial = (builders[name] for name in ("answered", "absent", "blind", "partial"))
     if not destinations:
         if servers:
-            return absent(HTTP_OPERATIONS_METHOD, "declared", note=HTTP_OPERATIONS_NO_HTTP_SERVER)
+            return absent(method, "declared", note=HTTP_OPERATIONS_NO_HTTP_SERVER)
         if tool_schemas.get("status") in ("BLIND", "FAILED") and not tool_schemas.get("value"):
             return blind(tool_schemas.get("reason") or "NO_SOURCE_ACCESS", "declared",
                          note="no HTTP destination, and the MCP servers they come from weren't established: "
                               + (tool_schemas.get("note") or "tool_schemas is " + tool_schemas["status"]))
-        return absent(HTTP_OPERATIONS_METHOD, "declared", note=HTTP_OPERATIONS_NO_DESTINATION)
+        return absent(method, "declared", note=HTTP_OPERATIONS_NO_DESTINATION)
 
     def named(status: str, reason: str | None = None) -> list[str]:
         return [entry["destination"] for entry in destinations
@@ -981,14 +990,14 @@ def http_operations_attribute(destinations: list[dict[str, Any]], tool_schemas: 
               else "SIZE_CAP_EXCEEDED" if capped else None)
     if not served:
         if reason:
-            return blind(reason, "declared", method=HTTP_OPERATIONS_METHOD, note="; ".join(notes))
-        return absent(HTTP_OPERATIONS_METHOD, "declared",
+            return blind(reason, "declared", method=method, note="; ".join(notes))
+        return absent(method, "declared",
                       note="no destination serves an OpenAPI or Swagger document: "
                            + ", ".join(entry["destination"] for entry in destinations))
     if reason:
-        return partial(destinations, "declared", reason, authored_by="external", method=HTTP_OPERATIONS_METHOD,
+        return partial(destinations, "declared", reason, authored_by="external", method=method,
                        note="; ".join(notes))
-    return answered(destinations, "declared", authored_by="external", method=HTTP_OPERATIONS_METHOD,
+    return answered(destinations, "declared", authored_by="external", method=method,
                     note="each operation's method, path, operationId, content types, parameters, request body "
                          "and responses as its spec declares them, schemas by shape only (no descriptions, "
                          "examples or defaults); strings that look like keys are redacted")

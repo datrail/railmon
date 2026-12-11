@@ -1,5 +1,6 @@
 """RC-512: http_operations records each destination's API spec, and a pod
-scan's probes run in a pool of four with a deadline.
+scan's probes run in a pool of four with a deadline. DR-376: a docker or
+self scan records it too, built the same way.
 
 Real loopback HTTP servers, as in test_mcp_tool_discovery.py: what is
 claimed is wire-level (no credential sent, a file:// URL never opened, a
@@ -828,14 +829,131 @@ class PodScanDeadlineTest(unittest.TestCase):
         field = attributes["http_operations"]
         self.assertEqual((field["status"], field["note"]), ("ABSENT", spec_probe.HTTP_OPERATIONS_NO_HTTP_SERVER))
 
-    def test_a_self_scan_asks_no_spec_path_and_says_so(self):
+    def test_a_self_scan_asks_its_mcp_servers_origins_for_their_specs_too(self):
+        # DR-376: a self scan reaches its MCP servers as a docker scan does, so
+        # it asks their origins too, without the config's headers.
         with FakeServer({"/openapi.json": (200, OPENAPI3)}, FINRETAIL_TOOLS) as server:
             attributes, _ = self.scan({"finretail": server.origin + "/mcp"}, mode="self")
-        self.assertEqual([method for method, _, _ in server.requests if method == "GET"], [])
+        gets = [(path, auth) for method, path, auth in server.requests if method == "GET"]
+        self.assertEqual(gets, [("/openapi.json", None)])
         self.assertTrue(any(method == "POST" for method, _, _ in server.requests))  # the MCP probe still runs
         field = attributes["http_operations"]
-        self.assertEqual((field["status"], field["reason"]), ("BLIND", "NOT_COLLECTED_BY_PACK"))
+        self.assertEqual(field["status"], "ANSWERED")
+        self.assertEqual(field["method"], spec_probe.HTTP_OPERATIONS_SCANNER_METHOD.format(mode="self"))
+        (entry,) = field["value"]
+        self.assertEqual((entry["destination"], len(entry["operations"])), (server.origin, 2))
         self.assertEqual(attributes["tool_schemas"]["status"], "ANSWERED")
+
+
+class DockerScanSpecProbeTest(unittest.TestCase):
+    """DR-376: a docker scan asks the origins of the MCP servers its MCP
+    probe reached for their API specs, as pod mode does, and builds
+    http_operations the same way. The real scanner, in process, against
+    loopback servers; `docker inspect` is faked and nothing else of Docker
+    runs. The servers come from the container's AGENT_MCP_URL and from
+    --mcp-config, the two places a docker scan reads them."""
+
+    def inspect(self, name: str, env: list[str]) -> dict:
+        # Not running: the scan reads what inspect gives and leaves the
+        # container's files out, which these fields don't need.
+        return {"Id": name * 8, "Name": "/" + name, "Path": "agent",
+                "Config": {"Hostname": name, "User": "", "Image": "agent:1", "Env": env, "Cmd": ["agent"]},
+                "State": {"Pid": 0, "Running": False}, "HostConfig": {"NetworkMode": "bridge"},
+                "NetworkSettings": {"Networks": {}}}
+
+    def scan(self, containers: dict[str, str | None], mcp_config: dict | None = None) -> dict[str, dict]:
+        """Each container's bundle attributes, by name; `containers` maps a
+        name to the MCP URL its environment names (AGENT_MCP_URL), if any."""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        argv = ["--mode", "docker", "--container", ",".join(containers), "--host-id", "h1",
+                "--feature-output", str(tmp / "features.json"),
+                "--evidence-bundle-output", str(tmp / "bundle.json"), "--output", str(tmp / "payload.json")]
+        if mcp_config is not None:
+            (tmp / ".mcp.json").write_text(json.dumps({"mcpServers": mcp_config}))
+            argv += ["--mcp-config", str(tmp / ".mcp.json")]
+        envs = {name: ["PATH=/usr/bin:/bin"] + ([f"AGENT_MCP_NAME={name}-mcp", f"AGENT_MCP_URL={url}"] if url else [])
+                for name, url in containers.items()}
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp)}
+
+        def no_docker(cmd, timeout=0.0):
+            self.assertNotEqual(cmd[1:2], ["exec"])
+            return None
+
+        cwd = os.getcwd()
+        os.chdir(tmp)
+        self.addCleanup(os.chdir, cwd)
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(scanner, "docker_inspect", side_effect=lambda name: self.inspect(name, envs[name])), \
+                mock.patch.object(scanner, "resolve_container", side_effect=lambda ref: ref), \
+                mock.patch.object(scanner, "run_command", side_effect=no_docker), \
+                mock.patch.object(scanner, "collect_egress_containment", return_value={}), \
+                mock.patch("sys.stderr"):
+            self.assertEqual(scanner.main(argv), 0)
+        attributes = {}
+        for name in containers:
+            path = tmp / (f"bundle.{name}.json" if len(containers) > 1 else "bundle.json")
+            bundle = json.loads(path.read_text())
+            evidence_bundle.verify_bundle(bundle)
+            self.assertNotIn(KEY, path.read_text())
+            self.assertEqual(bundle["rule_pack_version"], 25)
+            attributes[name] = bundle["attributes"]
+        return attributes
+
+    def test_a_reached_servers_spec_is_answered_with_its_operations_and_no_credential_is_sent(self):
+        with FakeServer({"/finretail/openapi.json": (200, OPENAPI3)}, FINRETAIL_TOOLS) as server:
+            attributes = self.scan({"agent": None}, {"finretail": {
+                "url": server.origin + "/finretail/mcp", "headers": {"Authorization": f"Bearer {KEY}"}}})["agent"]
+        field = attributes["http_operations"]
+        self.assertEqual((field["status"], field["authored_by"]), ("ANSWERED", "external"))
+        self.assertEqual(field["method"], spec_probe.HTTP_OPERATIONS_SCANNER_METHOD.format(mode="docker"))
+        (entry,) = field["value"]
+        self.assertEqual((entry["destination"], entry["spec_path"], entry["spec_version"]),
+                         (server.origin, "/finretail/openapi.json", "3.0.3"))
+        self.assertEqual([(op["method"], op["path"]) for op in entry["operations"]],
+                         [("GET", "/rates/{product}"), ("POST", "/transfers")])
+        # The MCP probe sends the config's headers in docker mode, as before; a spec path never does.
+        gets = [auth for method, _, auth in server.requests if method == "GET"]
+        self.assertTrue(gets)
+        self.assertEqual(set(gets), {None})
+        self.assertIn(f"Bearer {KEY}", {auth for method, _, auth in server.requests if method == "POST"})
+        self.assertEqual(attributes["tool_schemas"]["status"], "ANSWERED")
+
+    def test_a_server_with_no_spec_is_absent(self):
+        with FakeServer({}, FINRETAIL_TOOLS) as server:
+            field = self.scan({"agent": server.origin + "/mcp"})["agent"]["http_operations"]
+        self.assertEqual(field["status"], "ABSENT")
+        self.assertEqual(field["note"], "no destination serves an OpenAPI or Swagger document: " + server.origin)
+        self.assertEqual(field["method"], spec_probe.HTTP_OPERATIONS_SCANNER_METHOD.format(mode="docker"))
+
+    def test_an_unreachable_server_is_blind_with_no_source_access(self):
+        with socket.socket() as probe:  # a port nothing listens on
+            probe.bind(("127.0.0.1", 0))
+            origin = "http://127.0.0.1:%d" % probe.getsockname()[1]
+        attributes = self.scan({"agent": origin + "/mcp"})["agent"]
+        field = attributes["http_operations"]
+        self.assertEqual((field["status"], field["reason"]), ("BLIND", "NO_SOURCE_ACCESS"))
+        self.assertEqual(field["note"], "no answer: " + origin)
+        self.assertEqual(attributes["tool_schemas"]["status"], "BLIND")
+
+    def test_command_servers_only_are_absent_with_no_http_server(self):
+        attributes = self.scan({"agent": None}, {"fs": {"command": "mcp-server-filesystem", "args": ["/data"]}})
+        field = attributes["agent"]["http_operations"]
+        self.assertEqual((field["status"], field["note"]), ("ABSENT", spec_probe.HTTP_OPERATIONS_NO_HTTP_SERVER))
+
+    def test_no_mcp_server_at_all_is_absent_with_no_destination(self):
+        field = self.scan({"agent": None})["agent"]["http_operations"]
+        self.assertEqual((field["status"], field["note"]), ("ABSENT", spec_probe.HTTP_OPERATIONS_NO_DESTINATION))
+
+    def test_several_containers_each_get_their_own_servers_specs(self):
+        with FakeServer({"/openapi.json": (200, OPENAPI3)}, FINRETAIL_TOOLS) as first, \
+                FakeServer({"/swagger.json": (200, SWAGGER2)}, FINRETAIL_TOOLS) as second:
+            attributes = self.scan({"agent-a": first.origin + "/mcp", "agent-b": second.origin + "/mcp"})
+        a, b = (attributes[name]["http_operations"] for name in ("agent-a", "agent-b"))
+        self.assertEqual((a["status"], b["status"]), ("ANSWERED", "ANSWERED"))
+        self.assertEqual([(e["destination"], e["spec_path"]) for e in a["value"]], [(first.origin, "/openapi.json")])
+        self.assertEqual([(e["destination"], e["spec_path"]) for e in b["value"]], [(second.origin, "/swagger.json")])
+        self.assertEqual([op["operationId"] for op in b["value"][0]["operations"]], ["listAccounts", "replaceAccounts"])
 
 
 if __name__ == "__main__":

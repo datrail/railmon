@@ -428,8 +428,8 @@ Data GuardRail's before-run rules, so a pack-15 baseline is
 agent's MCP `headers`, so a server that needs them is `auth_refused` in
 `skills_inventory` too. Self and docker scans send them as before. The same
 pack adds `http_operations` (RC-512), the operations in each HTTP
-destination's public API spec, probed by the pod-mode sidecar only (see
-[`gke/sidecar/README.md`](gke/sidecar/README.md#http-operations-rc-512)).
+destination's public API spec (see
+[HTTP operations and the probe pool](#http-operations-and-the-probe-pool)).
 
 Rule pack 23 (DR-345) adds `sanitization`, which says which sanitization
 policy the bundle passed (see
@@ -1713,10 +1713,21 @@ registration field: they reach Rail Center in the bundle only.
 
 ### HTTP operations and the probe pool
 
-The pod-mode sidecar also records each HTTP destination's public API spec
-operations in `http_operations`, and runs its MCP and spec probes in a pool
-with a scan deadline (RC-512). Both run only in pod mode, so they're described
-with the rest of the sidecar in [`gke/sidecar/README.md`](gke/sidecar/README.md#http-operations-rc-512).
+Every scan mode records each HTTP destination's public API spec operations
+in `http_operations` (RC-512, DR-376). The destinations are the origins of the
+MCP servers the MCP probe asks; each is sent the usual spec paths without
+credentials, and the attribute's shape, caps, timeouts and statuses are the
+same in every mode, described with the spec prober in
+[`gke/sidecar/README.md`](gke/sidecar/README.md#http-operations-rc-512). A
+docker or self scan asks after its MCP probe, from where that probe asks (the
+scanner's own network, trust store and proxy settings), 4 destinations at a
+time with no scan deadline; its `method` names the mode. The pod-mode sidecar
+asks from the agent's trust and route, and runs its MCP and spec probes in
+one pool with a scan deadline.
+
+Rule pack 25 (DR-376) fills `http_operations` in docker and self scans, where
+pack 24 left it `BLIND`, `NOT_COLLECTED_BY_PACK`, so a pack-24 baseline is
+`CONTRACT_MISMATCH` until a pack-25 ASP is locked.
 
 Rule pack 17 (RC-530) changes pod mode's `tool_names`, so a pack-16 baseline
 is `CONTRACT_MISMATCH` until a pack-17 ASP is locked. OpenClaw's profile reads
@@ -1778,9 +1789,9 @@ model's tool names up with the calls it saw at each server's endpoint and read
 each as a call of its own. Like the files DR-300 reads, it needs `pid: host`
 and `CAP_SYS_PTRACE`; without them the two fields stay as before.
 
-A self or docker scan reports `http_operations` as `BLIND`,
-`NOT_COLLECTED_BY_PACK`, and probes its MCP servers one after another, with no
-deadline.
+A self or docker scan probes its MCP servers one after another, with no
+deadline, and then asks their origins for their API specs (see
+[HTTP operations and the probe pool](#http-operations-and-the-probe-pool)).
 
 Pass custom paths with:
 
