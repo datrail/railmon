@@ -13,6 +13,8 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+## [v0.1.0-m25] - 2026-12-10
+
 ### Added
 
 - `railmon scan --mode docker --container a,b,c` scans and registers several containers in one run, and on every `--interval` tick (DR-375). Each container's local output files carry its name before the extension (`features.agent-a.json`); one failing doesn't stop the rest, and the run exits non-zero. `--sandbox-name`, `--agent-key`, `--target-manifest` and the probe files (`--listen-file`, `--files-file`, `--observed-file`, `--file-content-dir`, `--capture-file`, and their variables) name one agent, so they are refused with several containers. A compose service can now run the image's own entrypoint (`command: [scan, …]`) instead of a shell loop. No bundle changes, so no rule pack bump.
@@ -24,7 +26,7 @@ Each PR adds its line under `## Unreleased`.
 
 ### Removed
 
-- RailScan's command names and script paths, deprecated since RailMon took over the scanner (DR-84): `agent-environment-scanner`, `skills-scanner` and `rail-collector` as commands, the `tools/agent-environment-scanner` and `tools/skills-scanner` links and `rail-collector/rail_collector.py` (DR-371). Use `scan`, `skills` and `forward`, and `tools/scan/`, `tools/skills/` and `tools/forward/forward.py`. The forwarder still drains a spool left at RailScan's `.datrail/rail-guardian/rail-collector/`. `docs/archive` is gone too; its pages are in the history.
+- RailScan's command names and script paths, deprecated since RailMon took over the scanner (DR-84): `agent-environment-scanner`, `skills-scanner` and `rail-collector` as commands, the `tools/agent-environment-scanner` and `tools/skills-scanner` links and `rail-collector/rail_collector.py` (DR-371). Use `scan`, `skills` and `forward`, and `app/scan/`, `app/skills/` and `app/forward/forward.py`. The forwarder still drains a spool left at RailScan's `.datrail/rail-guardian/rail-collector/`. `docs/archive` is gone too; its pages are in the history.
 
 ## [v0.1.0-m24] - 2026-12-09
 
@@ -380,6 +382,7 @@ The initial public release, commit `45c58a8`. The work merged before it
 Note: the `v0.1.0` tag points at the same commit `45c58a8`. It is a stray
 tag, not a release; the milestone is `v0.1.0-m2`.
 
+[v0.1.0-m25]: https://github.com/datrail/railmon/compare/v0.1.0-m24...v0.1.0-m25
 [v0.1.0-m24]: https://github.com/datrail/railmon/compare/v0.1.0-m23...v0.1.0-m24
 [v0.1.0-m23]: https://github.com/datrail/railmon/compare/v0.1.0-m22...v0.1.0-m23
 [v0.1.0-m22]: https://github.com/datrail/railmon/compare/v0.1.0-m21...v0.1.0-m22
