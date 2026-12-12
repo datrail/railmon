@@ -13,18 +13,26 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
-## [v0.1.0-m25] - 2026-12-10
+## [v0.1.0-m26] - 2026-12-11
 
 ### Added
 
 - **Rule pack 25:** a docker-mode scan, and a self scan, fills `http_operations` with each MCP server's published API spec, asked of the server's origin after the MCP probe with pod mode's spec probe: the same paths, caps, timeouts, statuses and shape, no credentials, from the scanner's own network (DR-376). Pack 24 left it `BLIND`, `NOT_COLLECTED_BY_PACK` outside pod mode.
 - Also rule pack 25: an MCP server still in the agent's config that a scan can't reach carries, in `tool_schemas`, the tools of the last scan that reached it, with `tools_read_at`, that scan's time (DR-377). Before, the entry had no tools, so the ASP, the ticket served from it and the capture plan lost that server's tools for the length of the outage and changed back when it returned. Each scope keeps its readings beside its evidence bundle (`<bundle name>.tool-readings.json`, an agent of a manifest-scoped run `<bundle name>.<agent key>.tool-readings.json`, owner-only), so a restart keeps them. A live entry has no `tools_read_at`; a server taken out of the config, one that now needs a credential and one that now declares no tools are not carried. `tool_schemas` is `PARTIAL` with `NO_SOURCE_ACCESS` and its note names each carried server, where it was `BLIND` when no server answered.
+
+### Changed
+
+- **Rule pack 25:** an `http://` MCP server that gives no usable answer (anything but 401 or 403) is asked again at the same URL over `https://`, and the API spec probe does the same for an http origin whose first path gets no answer or a 400 (DR-378). A proxy that upgrades the agent's calls to HTTPS (DatRail Proxy's `PROTECTED_HOSTS`) left such a server `unreachable` before. The bundle names the server and origin as the config writes them.
+
+## [v0.1.0-m25] - 2026-12-10
+
+### Added
+
 - `railmon scan --mode docker --container a,b,c` scans and registers several containers in one run, and on every `--interval` tick (DR-375). Each container's local output files carry its name before the extension (`features.agent-a.json`); one failing doesn't stop the rest, and the run exits non-zero. `--sandbox-name`, `--agent-key`, `--target-manifest` and the probe files (`--listen-file`, `--files-file`, `--observed-file`, `--file-content-dir`, `--capture-file`, and their variables) name one agent, so they are refused with several containers. A compose service can now run the image's own entrypoint (`command: [scan, …]`) instead of a shell loop. No bundle changes, so no rule pack bump.
 - The evidence bundle's envelope carries `redaction_version`, the URL redaction rule its values passed (`asp_redaction.REDACTION_VERSION`, now 1), beside `rule_pack_version` (DR-366). The scanner's v1 bundle, its v2 collection and gke-scan's bundle all carry it, and `compose_evidence_bundle_v2.py` keeps the one its sources name. Both schemas accept it as an optional integer, so a bundle without it still validates. It changes no attribute, so it needs no bump of its own. Rail Center reads it, in place of mapping rule packs to redaction versions, once its envelope accepts it.
 
 ### Changed
 
-- **Rule pack 25:** an `http://` MCP server that gives no usable answer (anything but 401 or 403) is asked again at the same URL over `https://`, and the API spec probe does the same for an http origin whose first path gets no answer or a 400 (DR-378). A proxy that upgrades the agent's calls to HTTPS (DatRail Proxy's `PROTECTED_HOSTS`) left such a server `unreachable` before. The bundle names the server and origin as the config writes them.
 - The Python RailMon runs moves from `tools/` to `app/` (`app/scan`, `app/listen`, `app/collect`, `app/forward`, `app/openshell`, `app/skills`), so `tools/` holds only development and demo scripts (DR-372). In the image it is under `/opt/railmon/app/`; the commands (`railmon scan`, `railmon forward`, …) are unchanged, and the demo agent's `/opt/railmon/tools/local-demo` stays where it was. A deployment that calls a script by its path under `/opt/railmon/tools/` calls it under `/opt/railmon/app/`.
 
 ### Removed
@@ -385,6 +393,7 @@ The initial public release, commit `45c58a8`. The work merged before it
 Note: the `v0.1.0` tag points at the same commit `45c58a8`. It is a stray
 tag, not a release; the milestone is `v0.1.0-m2`.
 
+[v0.1.0-m26]: https://github.com/datrail/railmon/compare/v0.1.0-m25...v0.1.0-m26
 [v0.1.0-m25]: https://github.com/datrail/railmon/compare/v0.1.0-m24...v0.1.0-m25
 [v0.1.0-m24]: https://github.com/datrail/railmon/compare/v0.1.0-m23...v0.1.0-m24
 [v0.1.0-m23]: https://github.com/datrail/railmon/compare/v0.1.0-m22...v0.1.0-m23
