@@ -133,9 +133,32 @@ class DockerScanReadsTheHarness(unittest.TestCase):
         hosts = attributes["declared_destinations"]["value"]
         for host in ("crm.railbench.test", "partner.railbench.test", "model.railbench.test"):
             self.assertIn(host, json.dumps(hosts))
+        # DR-376: the spec probe never asked the harness's servers, so not ABSENT.
+        operations = attributes["http_operations"]
+        self.assertEqual((operations["status"], operations["reason"]), ("BLIND", "NOT_COLLECTED_BY_PACK"))
+        self.assertIn("crm, partner", operations["note"])
         text = json.dumps(attributes)
         self.assertNotIn("not-for-the-bundle", text)
         self.assertNotIn("sk-never-in-the-bundle", text)
+
+    def test_harness_servers_the_spec_probe_never_asked_are_named(self):
+        # DR-376: the probe planned a server of the container's own MCP config
+        # (here a command server, so no destination); the harness's two HTTP
+        # servers were never asked, so "no HTTP destination" isn't established.
+        self.fake.process(base.PID + 7, "claude -p", AGENT_ENV)
+        with mock.patch.object(scanner, "probe_api_specs", return_value=([], 1)):
+            operations = self.bundle()["attributes"]["http_operations"]
+        self.assertEqual((operations["status"], operations["reason"]), ("BLIND", "NOT_COLLECTED_BY_PACK"))
+        self.assertIn("crm, partner", operations["note"])
+
+    def test_an_answered_spec_beside_an_unasked_harness_server_is_partial(self):
+        self.fake.process(base.PID + 7, "claude -p", AGENT_ENV)
+        served = [{"destination": "https://crm.railbench.test", "status": "ANSWERED", "operations": []}]
+        with mock.patch.object(scanner, "probe_api_specs", return_value=(served, 1)):
+            operations = self.bundle()["attributes"]["http_operations"]
+        self.assertEqual((operations["status"], operations["reason"]), ("PARTIAL", "NOT_COLLECTED_BY_PACK"))
+        self.assertEqual(operations["value"], served)
+        self.assertTrue(operations["note"].endswith("didn't ask: partner"))
 
     def test_the_containers_own_model_endpoint_stands(self):
         self.inspect = base.inspect_output(["PATH=/usr/bin", "ANTHROPIC_BASE_URL=https://gateway.example"])
@@ -151,7 +174,7 @@ class DockerScanReadsTheHarness(unittest.TestCase):
         changed = {field for field in with_harness
                    if json.dumps(with_harness[field], sort_keys=True) != json.dumps(without.get(field), sort_keys=True)}
         self.assertLessEqual(changed, {"mcp_servers_declared", "inference_endpoint",
-                                       "declared_destinations", "undeclared_destinations"})
+                                       "declared_destinations", "undeclared_destinations", "http_operations"})
         self.assertIn("mcp_servers_declared", changed)
 
     def test_a_process_of_another_container_is_never_read(self):

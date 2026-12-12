@@ -7,7 +7,9 @@ from its start. A probe still out at the deadline is BLIND for its server
 alone, and the rest of the bundle is built and sent as usual.
 
 Self and docker scans still probe their MCP servers one after another, with
-no deadline, so this lives with the rest of the sidecar. Like the other
+no deadline, and their spec probes (scan_agent_environment.probe_api_specs,
+DR-376) use a ProbePool without one, so this lives with the rest of the
+sidecar. Like the other
 modules in app/scan/gke/sidecar/, it imports nothing of railmon's: the scanner
 hands itself over with `register`, and the MCP probe itself (and its memory
 bounds) stays in the scanner, which every mode shares.
@@ -38,8 +40,9 @@ def register(scanner: Any) -> None:
 # OPENAPI_PATH_TIMEOUT_SECONDS a spec path), and gives the whole scan
 # SCAN_DEADLINE_SECONDS from its start. A probe that hasn't answered by then
 # is reported BLIND for its server or destination, and the rest of the bundle
-# is built and sent as usual. Self and docker scans still probe one after
-# another, with no deadline.
+# is built and sent as usual. Self and docker scans still probe their MCP
+# servers one after another, and their spec probes PROBE_POOL_WORKERS at a
+# time, with no deadline (DR-376).
 PROBE_POOL_WORKERS = 4
 SCAN_DEADLINE_SECONDS = 60.0
 

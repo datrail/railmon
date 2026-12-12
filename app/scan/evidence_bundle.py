@@ -209,7 +209,13 @@ BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # include_tools/exclude_tools read Codex CLI's enabled_tools/disabled_tools
 # and Hermes Agent's tools.include/exclude. gke-scan's http_operations keeps
 # a sidecar BLIND that names a gap over its own ABSENT.
-RULE_PACK_VERSION = 24
+# Pack 25 (DR-376): a docker or self scan fills http_operations as pod mode
+# does, from each MCP server's origin's public API spec, asked after the MCP
+# probe from the scanner's own network (no credentials, same caps and
+# timeouts), where pack 24 was BLIND with NOT_COLLECTED_BY_PACK. The
+# attribute's shape and statuses are pod mode's; only its method names the
+# mode it was asked from.
+RULE_PACK_VERSION = 25
 
 # The value shape of observed_file_access (DR-154), published in the v1
 # schema as `$defs.file_access_value`, which the v1 walk applies to an
@@ -1780,16 +1786,53 @@ def build_evidence_bundle(
 
     attributes["tool_schemas"] = tool_schemas_attribute(identity.get("tool_schemas"), scanned_roots,
                                                         unread=identity.get("tool_schemas_unread"))
-    # Only the pod-mode sidecar probes API specs (RC-512): pod mode puts its
-    # own http_operations in place of this (app/scan/gke/sidecar/spec_probe.py).
+    # Every scan mode probes API specs (app/scan/gke/sidecar/spec_probe.py):
+    # pod mode puts its own http_operations in place of this, and a docker or
+    # self scan's is built below, once tool_schemas is final (DR-376). Only a
+    # scan that probed nothing (no probe results on its context) keeps this.
     attributes["http_operations"] = _blind("NOT_COLLECTED_BY_PACK", "declared",
-                                           note="API specs are probed by the pod-mode sidecar only")
+                                           note="this scan did not probe API specs")
 
     attributes.update(registration_attributes(payload, sanitized=context.get("sanitizer") is not None))
     # A scan mode that reads some attributes its own way fills them last
     # (pod mode's are in app/scan/gke/sidecar/).
     attributes.update(scanner.mode_attributes(context, payload, _answered, _blind, existing=dict(attributes),
                                               absent=_absent, failed=_failed, partial=_partial))
+    if not scanner.is_pod_mode(context) and context.get("http_operations") is not None:
+        # DR-376: a docker or self scan's spec probe (scan_agent_environment.
+        # probe_api_specs), built as pod mode builds it, against tool_schemas
+        # as it now stands, so each status and note means the same in both.
+        spec = scanner._spec_probe()
+        attributes["http_operations"] = spec.http_operations_attribute(
+            context["http_operations"], attributes.get("tool_schemas") or {},
+            {"answered": _answered, "absent": _absent, "blind": _blind, "partial": _partial},
+            servers=context.get("http_operations_servers") or 0,
+            method=spec.HTTP_OPERATIONS_SCANNER_METHOD.format(mode=context.get("mode") or "self"))
+        # A docker scan reads the servers a harness declares in its own config
+        # (DOCKER_HARNESS_FIELDS) after the probes ran, so an HTTP origin among
+        # them that the probe never planned isn't covered: ABSENT becomes BLIND
+        # and ANSWERED becomes PARTIAL, naming the servers. A planned server
+        # the probe didn't ask for its credential is covered, as in pod mode
+        # (planned_spec_origins reads that from the raw URL); so is a declared
+        # URL whose redacted form still shows one.
+        asked = {entry.get("destination") for entry in context["http_operations"]} \
+            | set(context.get("http_operations_planned") or ())
+        unasked = list(dict.fromkeys(
+            str(entry.get("name") or entry.get("url"))
+            for entry in (attributes.get("mcp_servers_declared") or {}).get("value") or []
+            if isinstance(entry, dict) and spec.http_origin(entry.get("url")) not in asked | {None}
+            and not scanner.url_carries_credential(str(entry.get("url")))
+        ))
+        operations = attributes["http_operations"]
+        said = "the harness's own config declares HTTP MCP servers the spec probe didn't ask: " + ", ".join(unasked)
+        if unasked and operations.get("status") == "ABSENT":
+            attributes["http_operations"] = _blind("NOT_COLLECTED_BY_PACK", "declared", note=said)
+        elif unasked and operations.get("status") == "ANSWERED":
+            attributes["http_operations"] = _partial(
+                operations["value"], "declared", "NOT_COLLECTED_BY_PACK", authored_by="external",
+                method=operations.get("method"), note="; ".join(filter(None, [operations.get("note"), said])))
+        elif unasked:
+            operations["note"] = "; ".join(filter(None, [operations.get("note"), said]))
 
     return {
         "bundle_version": BUNDLE_VERSION,

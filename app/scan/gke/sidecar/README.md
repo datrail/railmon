@@ -275,7 +275,10 @@ hands itself over with `register`, and what every scan mode shares stays in
 redaction `tool_schemas` and `skills_inventory` use).
 
 The sidecar asks each HTTP destination for its public API spec, for the
-bundle's `http_operations`. The destinations are the origins
+bundle's `http_operations`. A docker or self scan asks the same destinations
+the same way, with the same caps, timeouts and statuses
+([`../../README.md`](../../README.md#http-operations-and-the-probe-pool)), from
+the scanner's own network rather than the agent's trust and route. The destinations are the origins
 (`scheme://host:port`) of the MCP servers the MCP probe asks
 ([`../../README.md`](../../README.md#tool-schemas)), the harness profile's included, so OpenClaw's and Claude Code's servers are
 covered; the model endpoint is not one. Each is sent `GET /openapi.json`,
@@ -343,7 +346,6 @@ overhead benchmark (RC-525).
 | `PARTIAL` / `BLIND`, `PRIVATE_STORE` | a destination answered 401 or 403 and served no spec: it isn't public |
 | `PARTIAL` / `BLIND`, `NO_SOURCE_ACCESS` | a destination didn't answer, answered 5xx, or was still unanswered at the scan's deadline (`deadline_exceeded`) |
 | `PARTIAL`, `SIZE_CAP_EXCEEDED` | a spec past 4 MB or 500,000 JSON elements (the operations in the part read are kept), or past the operation caps |
-| `BLIND`, `NOT_COLLECTED_BY_PACK` | a self or docker scan: only the sidecar probes specs |
 | `BLIND`, `tool_schemas`' reason | no MCP server found at all, and `tool_schemas` is `BLIND` or `FAILED` with no server: the servers the destinations come from weren't established (a profile that couldn't read the MCP config, or a harness no profile matches with none) |
 | `ABSENT` | no HTTP destination (no MCP server, or only command servers and URLs carrying a credential, none with an origin to ask), or none serves a spec |
 
@@ -391,5 +393,6 @@ by then is reported for its server alone: its `tool_schemas` entry is
 `unreachable` with `deadline_exceeded`, its `http_operations` entry `BLIND`,
 `NO_SOURCE_ACCESS` with `deadline_exceeded`, and the rest of the bundle is
 built and sent as usual. A late probe isn't waited for: it ends on its own
-per-call timeout, in the background. Self and docker scans probe one server
-after another, with no deadline, as before.
+per-call timeout, in the background. Self and docker scans probe one MCP
+server after another, and their spec destinations 4 at a time, with no
+deadline.
