@@ -774,7 +774,11 @@ def probe_openapi(destination: str, timeout: float = OPENAPI_PATH_TIMEOUT_SECOND
     spec at any path. A destination that is not http or https is never
     asked. Never raises. `opener` is what each path is asked through: the
     agent's trust and route (probe_net.py, RC-619) in pod mode and in
-    gke-scan; else _SPEC_OPENER."""
+    gke-scan; else _SPEC_OPENER.
+
+    An http origin that gives the first path no answer, or a 400, is asked
+    over https, and from then on if it answers there (DR-378); the entry
+    still names the origin as given."""
     origin = http_origin(destination)
     if origin is None:
         return {"destination": _s.redact_url(destination) or _s.UNPARSEABLE, "status": "BLIND",
@@ -785,8 +789,18 @@ def probe_openapi(destination: str, timeout: float = OPENAPI_PATH_TIMEOUT_SECOND
     failed: list[str] = []
     mounts = [mount for mount in dict.fromkeys(mount_paths) if isinstance(mount, str) and mount.startswith("/")]
     candidates = [mount + path for mount in ["", *mounts[:SPEC_MOUNT_PATHS_MAX]] for path in OPENAPI_PATHS]
-    for path in candidates:
-        status, body, over_cap = fetch_openapi_document(origin + path, timeout, opener)
+    asked = origin
+    for index, path in enumerate(candidates):
+        status, body, over_cap = fetch_openapi_document(asked + path, timeout, opener)
+        if index == 0 and status in (None, 400) and asked.startswith("http://"):
+            # Nothing answered over http, or a 400 as a TLS-only port gives
+            # a plain request: ask the origin over https, as
+            # probe_mcp_server does its server (DR-378), and keep to it if
+            # it answers there.
+            upgraded = "https://" + asked[len("http://"):]
+            answer = fetch_openapi_document(upgraded + path, timeout, opener)
+            if answer[0] is not None:
+                asked, (status, body, over_cap) = upgraded, answer
         if status is None:
             failed.append(path)
             break  # nothing answered: the same host's other paths won't either

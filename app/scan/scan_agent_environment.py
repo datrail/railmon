@@ -1758,9 +1758,28 @@ def probe_mcp_server(
     `opener` is what it asks through: in pod mode, one under the agent's
     trust and route (gke/sidecar/probe_net.py, RC-619), with _NoRedirect;
     else _MCP_OPENER.
+
+    An `http://` server that gives no usable answer (anything but a 401 or
+    403) is asked once more at the same URL over https (DR-378): a proxy
+    such as DatRail Proxy may upgrade the agent's own calls to HTTPS, and
+    the server then accepts nothing else. What the https ask reached, or
+    refused, is the answer; if it reached nothing either, the http one is.
     """
     if not url.startswith(("http://", "https://")):
         return None, "unreachable", False
+    answer = _probe_mcp_server_at(url, headers, timeout, scan_budget, opener)
+    if answer[0] is None and answer[1] == "unreachable" and url.startswith("http://"):
+        upgraded = _probe_mcp_server_at("https://" + url[len("http://"):], headers, timeout, scan_budget, opener)
+        if upgraded[0] is not None or upgraded[1] != "unreachable":
+            return upgraded
+    return answer
+
+
+def _probe_mcp_server_at(
+    url: str, headers: dict[str, str] | None, timeout: float,
+    scan_budget: JsonElementBudget | None, opener: Any,
+) -> tuple[list[dict[str, Any]] | None, str, bool]:
+    """`probe_mcp_server`'s probe of one http(s) URL, as it is written."""
     budgets = tuple(budget for budget in (JsonElementBudget(MCP_SERVER_MAX_ELEMENTS), scan_budget) if budget)
     base_headers = {
         "Content-Type": "application/json",

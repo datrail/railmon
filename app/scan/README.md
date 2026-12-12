@@ -1592,6 +1592,14 @@ its own, only its tools:
 | `unreachable` | `server` | no answer, another error status, a body that isn't MCP, or no `url` or `command` |
 | `not_probed_stdio` | `server` | a `command` server, which the scan never starts |
 
+A server whose `url` is `http://` and gives no usable answer (anything but
+401 or 403) is asked again at the same URL over `https://` (DR-378), and what
+that ask reached is its answer. A proxy such as DatRail Proxy can upgrade the
+agent's own call to HTTPS for a server that accepts nothing else. The API spec
+probe asks such an origin over https the same way, when its first path gets no
+answer or a 400. The bundle names the server and the origin as the config
+writes them.
+
 `tools/list` follows `nextCursor` for at most 20 pages and 200 tools (Rail
 Center's default bound on a registration's skills); a list cut at either
 bound, or by a later page failing, gives each of that server's tools
