@@ -13,6 +13,8 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+## [v0.1.0-m25] - 2026-12-10
+
 ### Added
 
 - **Rule pack 25:** a docker-mode scan, and a self scan, fills `http_operations` with each MCP server's published API spec, asked of the server's origin after the MCP probe with pod mode's spec probe: the same paths, caps, timeouts, statuses and shape, no credentials, from the scanner's own network (DR-376). Pack 24 left it `BLIND`, `NOT_COLLECTED_BY_PACK` outside pod mode.
@@ -25,7 +27,7 @@ Each PR adds its line under `## Unreleased`.
 
 ### Removed
 
-- RailScan's command names and script paths, deprecated since RailMon took over the scanner (DR-84): `agent-environment-scanner`, `skills-scanner` and `rail-collector` as commands, the `tools/agent-environment-scanner` and `tools/skills-scanner` links and `rail-collector/rail_collector.py` (DR-371). Use `scan`, `skills` and `forward`, and `tools/scan/`, `tools/skills/` and `tools/forward/forward.py`. The forwarder still drains a spool left at RailScan's `.datrail/rail-guardian/rail-collector/`. `docs/archive` is gone too; its pages are in the history.
+- RailScan's command names and script paths, deprecated since RailMon took over the scanner (DR-84): `agent-environment-scanner`, `skills-scanner` and `rail-collector` as commands, the `tools/agent-environment-scanner` and `tools/skills-scanner` links and `rail-collector/rail_collector.py` (DR-371). Use `scan`, `skills` and `forward`, and `app/scan/`, `app/skills/` and `app/forward/forward.py`. The forwarder still drains a spool left at RailScan's `.datrail/rail-guardian/rail-collector/`. `docs/archive` is gone too; its pages are in the history.
 
 ## [v0.1.0-m24] - 2026-12-09
 
@@ -381,6 +383,7 @@ The initial public release, commit `45c58a8`. The work merged before it
 Note: the `v0.1.0` tag points at the same commit `45c58a8`. It is a stray
 tag, not a release; the milestone is `v0.1.0-m2`.
 
+[v0.1.0-m25]: https://github.com/datrail/railmon/compare/v0.1.0-m24...v0.1.0-m25
 [v0.1.0-m24]: https://github.com/datrail/railmon/compare/v0.1.0-m23...v0.1.0-m24
 [v0.1.0-m23]: https://github.com/datrail/railmon/compare/v0.1.0-m22...v0.1.0-m23
 [v0.1.0-m22]: https://github.com/datrail/railmon/compare/v0.1.0-m21...v0.1.0-m22
