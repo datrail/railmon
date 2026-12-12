@@ -2408,6 +2408,97 @@ def tool_schema_server(
     return entry
 
 
+# DR-377: an MCP server that RailMon can't reach on one scan used to arrive
+# with no tools, so the ASP, the ticket served from it and the capture plan
+# built from it all lost that server's tools until a scan reached it again.
+# Each scope keeps the last tools/list reading of every server it reached in
+# a file beside its evidence bundle (TOOL_READINGS_SUFFIX), and in memory for
+# a run that writes no bundle. While a server is still configured but
+# unreachable, its entry carries that reading's tools with `tools_read_at`,
+# the time of the scan that read them; a live entry has none. A server taken
+# out of the config, or one that now refuses for a credential or is a
+# command server, is not carried, and its reading is dropped.
+TOOL_READINGS_SUFFIX = ".tool-readings.json"
+TOOL_READINGS_VERSION = 1
+_tool_readings: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
+
+
+def tool_readings_path(bundle_path: Path, agent_key: str | None = None) -> Path:
+    """Where a scope's tool readings live: beside its evidence bundle, with
+    the bundle's own name (`evidence-bundle.agent-a.json` keeps
+    `evidence-bundle.agent-a.tool-readings.json`). An agent scope of a
+    manifest-scoped run (`agent_key`, set by run_one_collection) has its own
+    file, `evidence-bundle.<key>.tool-readings.json`, whether its bundle is
+    the collection's one or its own `_keyed_path` (`evidence-bundle.json.<key>`):
+    the scopes of one collection never share readings."""
+    name = bundle_path.name
+    if agent_key and name.endswith(f".{agent_key}"):
+        name = name[: -len(agent_key) - 1]
+    stem = Path(name).stem
+    return bundle_path.with_name(stem + (f".{agent_key}" if agent_key else "") + TOOL_READINGS_SUFFIX)
+
+
+def _load_tool_readings(path: Path | None, cache_key: str) -> dict[tuple[str, str], dict[str, Any]]:
+    if cache_key in _tool_readings:
+        return _tool_readings[cache_key]
+    if path is None or not path.is_file():
+        return {}
+    data = load_json_file(path)
+    readings: dict[tuple[str, str], dict[str, Any]] = {}
+    if not isinstance(data, dict) or data.get("version") != TOOL_READINGS_VERSION:
+        print(f"[agent-environment-scanner] ignoring unreadable tool readings {path}", file=sys.stderr)
+        return readings
+    for item in data.get("servers") or []:
+        if (isinstance(item, dict) and isinstance(item.get("server"), str) and isinstance(item.get("source"), str)
+                and isinstance(item.get("read_at"), str) and isinstance(item.get("tools"), list)):
+            readings[(item["server"], item["source"])] = item
+    return readings
+
+
+def carry_unreachable_tools(
+    servers: list[dict[str, Any]], path: Path | None, read_at: str, *, cache_key: str | None = None
+) -> list[dict[str, Any]]:
+    """tool_schemas' uncapped server entries, with an unreachable server's
+    tools carried from the last scan of this scope that reached it (DR-377).
+
+    A server is one (`server`, `source`) pair, as `cap_tool_schemas` keys
+    it. An entry `reached` or `declares_none` on this scan is the new
+    reading, at `read_at`. An `unreachable` entry with no reachable twin
+    gets the previous reading's tools, `tools_read_at` and `tools_truncated`,
+    and the reading is kept as it was. Every other server's reading is
+    dropped. The readings are saved to `path` (owner-only, as the bundle is)
+    when it is given; a write that fails is reported and the scan goes on."""
+    key_of = lambda entry: (entry["server"], entry["source"])  # noqa: E731
+    cache_key = cache_key or (str(path) if path is not None else "")
+    previous = _load_tool_readings(path, cache_key)
+    readings: dict[tuple[str, str], dict[str, Any]] = {}
+    for entry in servers:
+        if entry["reachability"] in ("reached", "declares_none") and key_of(entry) not in readings:
+            readings[key_of(entry)] = {
+                "server": entry["server"], "source": entry["source"], "read_at": read_at,
+                "tools": entry["tools"], **({"tools_truncated": True} if entry.get("tools_truncated") else {}),
+            }
+    result = []
+    for entry in servers:
+        key = key_of(entry)
+        reading = previous.get(key)
+        if (entry["reachability"] == "unreachable" and not entry["tools"] and key not in readings
+                and reading is not None and reading["tools"]):
+            entry = {**entry, "tools": [dict(tool) for tool in reading["tools"]], "tools_read_at": reading["read_at"]}
+            if reading.get("tools_truncated"):
+                entry["tools_truncated"] = True
+            readings[key] = reading
+        result.append(entry)
+    _tool_readings[cache_key] = readings
+    if path is not None and readings != previous:
+        try:
+            store_json(path, {"version": TOOL_READINGS_VERSION,
+                              "servers": [readings[key] for key in sorted(readings)]}, True)
+        except ScannerError as exc:
+            print(f"agent-environment-scanner: tool readings not saved: {exc}", file=sys.stderr)
+    return result
+
+
 def cap_tool_schemas(servers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """tool_schemas' servers, one per server and source (DR-294: a server
     read from two configs is two copies, each with its own tools, never
@@ -4312,6 +4403,18 @@ def build_registration_payload(
         context["http_operations"], context["http_operations_servers"] = probe_api_specs(
             mcp_paths, env, context.get("mode") or "self")
         context["http_operations_planned"] = planned_spec_origins(mcp_paths, env)
+    # DR-377: an unreachable server's tools come from the last scan that
+    # reached it, kept beside this scope's evidence bundle.
+    import evidence_bundle  # lazy: breaks the import cycle
+
+    readings_path = tool_readings_path(evidence_bundle.evidence_bundle_output_path(args),
+                                       getattr(args, "_tool_readings_scope", None))
+    tool_schemas = carry_unreachable_tools(
+        tool_schemas,
+        None if getattr(args, "no_evidence_bundle", False) else readings_path,
+        datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        cache_key=str(readings_path),
+    )
     identity["tool_schemas"] = cap_tool_schemas(tool_schemas)
     identity["tool_schemas_unread"] = unread_mcp_config(declared)
     scanned_skills = collect_skills_from_files(skill_files)
@@ -5206,6 +5309,9 @@ def _collect(
             continue
         target_args = copy.copy(args)
         target_args.agent_key = agent_key
+        # DR-377: this agent's MCP tool readings are its own, not the
+        # sandbox scope's or another agent's.
+        target_args._tool_readings_scope = agent_key
         target_args.config_path = config_roots
         target_args.feature_output = _keyed_path(feature_output_path(args), agent_key)
         target_args.registration_output = _keyed_path(registration_output_path(args), agent_key)

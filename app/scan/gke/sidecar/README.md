@@ -390,7 +390,9 @@ The sidecar's MCP and spec probes run 4 at a time (`PROBE_POOL_WORKERS`),
 3 seconds an MCP call and 5 seconds a spec path, and the whole scan gets 60
 seconds from its start (`SCAN_DEADLINE_SECONDS`). A probe that hasn't answered
 by then is reported for its server alone: its `tool_schemas` entry is
-`unreachable` with `deadline_exceeded`, its `http_operations` entry `BLIND`,
+`unreachable` with `deadline_exceeded` (carrying the tools of the sidecar's
+last scan that reached it, with `tools_read_at`, as any unreachable server
+does: `app/scan/README.md`, "Tool schemas"), its `http_operations` entry `BLIND`,
 `NO_SOURCE_ACCESS` with `deadline_exceeded`, and the rest of the bundle is
 built and sent as usual. A late probe isn't waited for: it ends on its own
 per-call timeout, in the background. Self and docker scans probe one MCP

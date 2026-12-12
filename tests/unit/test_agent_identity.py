@@ -3209,6 +3209,10 @@ class RunOneCollectionTest(unittest.TestCase):
         self.assertEqual(scoped.config_path, ["/srv/planner"])
         self.assertTrue(scoped.feature_output.endswith(".planner"))
         self.assertTrue(scoped.registration_output.endswith(".planner"))
+        # DR-377: the agent scope keeps its own MCP tool readings; the
+        # sandbox scope keeps the unkeyed ones.
+        self.assertEqual(scoped._tool_readings_scope, "planner")
+        self.assertIsNone(getattr(calls[0], "_tool_readings_scope", None))
         self.assertEqual(code, 0)
 
     def test_a_self_asserted_agent_key_mismatch_is_logged_not_acted_on(self):

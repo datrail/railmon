@@ -2363,6 +2363,86 @@ class UnchangedBundleReuseTest(unittest.TestCase):
         self.assertEqual(stderr.getvalue().count("duplicate"), 2)
         self.assertEqual(stderr.getvalue().count("evidence bundle unchanged since"), 2)
 
+    def test_a_scan_with_an_mcp_server_down_carries_its_tools_from_the_last_scan(self):
+        """DR-377, end to end: two single scans of one scope, the server up
+        and then down; the second bundle carries the first's tools with
+        `tools_read_at`, and tool_schemas reads PARTIAL, not BLIND."""
+        import tempfile
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        tools = [{"name": "getStockPrice", "description": "a quote",
+                  "inputSchema": {"type": "object", "properties": {"symbol": {"type": "string"}}}}]
+
+        class Mcp(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+                result = ({"tools": tools} if body.get("method") == "tools/list"
+                          else {"protocolVersion": scanner.MCP_PROTOCOL_VERSION, "capabilities": {}})
+                payload = json.dumps({"jsonrpc": "2.0", "id": body.get("id"), "result": result}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_GET(self):
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        def tool_schemas(bundle: dict) -> dict:
+            scopes = [bundle, *(bundle.get("agents") or []), bundle.get("sandbox") or {}]
+            return next(scope["attributes"]["tool_schemas"] for scope in scopes
+                        if "tool_schemas" in (scope.get("attributes") or {}))
+
+        server = HTTPServer(("127.0.0.1", 0), Mcp)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{server.server_address[1]}/mcp"
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "mcp.json").write_text(json.dumps({"mcpServers": {"finretail": {"url": url}}}))
+            env = {k: v for k, v in os.environ.items() if not k.startswith("RAIL_")}
+            modules = {"evidence_bundle": evidence_bundle, "scan_agent_environment": scanner}
+            argv = ["--mode", "self", "--host-id", "h-1", "--agent-key", "a-1", "--no-feature-file",
+                    "--mcp-config", f"{tmp}/mcp.json", "--evidence-bundle-output", f"{tmp}/bundle.json"]
+            bundles = []
+            stderr = io.StringIO()
+            scanner._tool_readings.clear()
+            try:
+                for _ in range(2):
+                    with mock.patch.dict(os.environ, env, clear=True), mock.patch.dict(sys.modules, modules), \
+                            contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+                        code = scanner.main(argv)
+                    self.assertEqual(code, 0, stderr.getvalue())
+                    bundles.append(json.loads(Path(tmp, "bundle.json").read_text()))
+                    if server is not None:
+                        server.shutdown()
+                        server.server_close()
+                        thread.join(timeout=2)
+                        server = None
+                    # A restarted scanner reads the reading from its file.
+                    scanner._tool_readings.clear()
+                readings = Path(tmp, "bundle.tool-readings.json")
+                self.assertEqual(readings.stat().st_mode & 0o777, 0o600)
+            finally:
+                scanner._tool_readings.clear()
+                if server is not None:
+                    server.shutdown()
+                    server.server_close()
+
+        first, second = (tool_schemas(bundle) for bundle in bundles)
+        self.assertEqual(first["status"], "ANSWERED")
+        (live,), (carried,) = first["value"], second["value"]
+        self.assertNotIn("tools_read_at", live)
+        self.assertEqual((second["status"], second["reason"]), ("PARTIAL", "NO_SOURCE_ACCESS"))
+        self.assertEqual((carried["reachability"], carried["tools"]), ("unreachable", live["tools"]))
+        self.assertRegex(carried["tools_read_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$")
+        self.assertIn("tools carried from an earlier scan", second["note"])
+
 
 class RegistrationParityTest(unittest.TestCase):
     """DR-189: the bundle carries every field the registration payload does,

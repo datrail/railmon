@@ -215,6 +215,10 @@ BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # timeouts), where pack 24 was BLIND with NOT_COLLECTED_BY_PACK. The
 # attribute's shape and statuses are pod mode's; only its method names the
 # mode it was asked from.
+# Also pack 25 (DR-377): an MCP server still configured but not reached
+# carries, in tool_schemas, the tools of the last scan that reached it, with
+# `tools_read_at` (that scan's time); tool_schemas is then PARTIAL with
+# NO_SOURCE_ACCESS where it was BLIND or had no tools for that server.
 RULE_PACK_VERSION = 25
 
 # The value shape of observed_file_access (DR-154), published in the v1
@@ -1871,7 +1875,9 @@ def tool_schemas_attribute(servers: list[dict[str, Any]] | None, scanned_roots: 
     that did not answer (NO_SOURCE_ACCESS), a schema or tool list cut for
     size (SIZE_CAP_EXCEEDED), a command server the scan never starts
     (NOT_COLLECTED_BY_PACK). BLIND when no server could be listed at all,
-    PARTIAL when some could; the note names every server affected. With no
+    PARTIAL when some could; the note names every server affected. A server
+    not reached that carries the tools of an earlier scan (`tools_read_at`,
+    DR-377) counts as listed, with NO_SOURCE_ACCESS. With no
     server and `unread` (the harness profile couldn't read the MCP config,
     RC-531), BLIND with its reason, never ABSENT: "none" wasn't established."""
     if servers is None:
@@ -1888,9 +1894,15 @@ def tool_schemas_attribute(servers: list[dict[str, Any]] | None, scanned_roots: 
         # One name per server, however many sources it was read from (DR-294).
         return list(dict.fromkeys(server["server"] for server in servers if server["reachability"] == reachability))
 
-    refused, unreached, stdio = named("auth_refused"), named("unreachable"), named("not_probed_stdio")
+    refused, stdio = named("auth_refused"), named("not_probed_stdio")
+    # DR-377: not reached, carrying the tools of the last scan that reached it.
+    carried = list(dict.fromkeys(
+        f"{server['server']} (tools read {server['tools_read_at']})" for server in servers
+        if server.get("tools_read_at")))
+    uncarried = [server for server in servers if not server.get("tools_read_at")]
+    unreached = list(dict.fromkeys(server["server"] for server in uncarried if server["reachability"] == "unreachable"))
     # RC-512: unreachable because it was still unanswered at the scan's deadline.
-    late = list(dict.fromkeys(server["server"] for server in servers if server.get("deadline_exceeded")))
+    late = list(dict.fromkeys(server["server"] for server in uncarried if server.get("deadline_exceeded")))
     unreached = [name for name in unreached if name not in late]
     capped = list(dict.fromkeys(
         server["server"] for server in servers
@@ -1905,18 +1917,21 @@ def tool_schemas_attribute(servers: list[dict[str, Any]] | None, scanned_roots: 
         notes.append("not reached: " + ", ".join(unreached))
     if late:
         notes.append("no answer within the scan's deadline: " + ", ".join(late))
+    if carried:
+        notes.append("not reached, tools carried from an earlier scan: " + ", ".join(carried))
     if capped:
         notes.append("schemas or tool list cut for size: " + ", ".join(capped))
     if stdio:
         notes.append("command servers, never started: " + ", ".join(stdio))
     reason = (
         "PRIVATE_STORE" if refused
-        else "NO_SOURCE_ACCESS" if unreached or late
+        else "NO_SOURCE_ACCESS" if unreached or late or carried
         else "SIZE_CAP_EXCEEDED" if capped
         else "NOT_COLLECTED_BY_PACK" if stdio
         else None
     )
-    listed = [server for server in servers if server["reachability"] in ("reached", "declares_none")]
+    listed = [server for server in servers
+              if server["reachability"] in ("reached", "declares_none") or server.get("tools_read_at")]
     if not listed:
         return _blind(reason or "NO_SOURCE_ACCESS", "declared", method=TOOL_SCHEMAS_METHOD, note="; ".join(notes))
     if reason:
