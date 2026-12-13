@@ -1,0 +1,46 @@
+# The external MCP server cases' egress (RC-611, modes.py's external-*), beside
+# the chart's rail-scan-agent-egress: NetworkPolicies add up. An agent labelled
+# direct reaches mock_mcp.py's https port, which CoreDNS answers the external
+# names with (up.sh); one labelled proxy reaches only its proxy port, so its
+# probes get to the server through HTTPS_PROXY or not at all.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: e2e-external-direct
+  namespace: agents
+spec:
+  podSelector:
+    matchLabels:
+      rail.datrail.io/e2e-egress: direct
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: rail-test
+          podSelector:
+            matchLabels:
+              app: mock-mcp
+      ports:
+        - {protocol: TCP, port: 8443}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: e2e-external-proxy
+  namespace: agents
+spec:
+  podSelector:
+    matchLabels:
+      rail.datrail.io/e2e-egress: proxy
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: rail-test
+          podSelector:
+            matchLabels:
+              app: mock-mcp
+      ports:
+        - {protocol: TCP, port: 3128}
