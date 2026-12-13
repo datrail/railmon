@@ -716,7 +716,7 @@ def probe_network(context: dict[str, Any]) -> Any:
 
     network = net.for_agent(context.get("env") or {}, read_file, list_dir, settings_env(context))
     for note in network.notes:
-        print(f"agent-environment-scanner: pod mode: probes: {note}", file=sys.stderr)
+        print(f"railmon scan: pod mode: probes: {note}", file=sys.stderr)
     return network
 
 
@@ -773,7 +773,7 @@ def probe_api_specs(mcp_configs: list[Path], env: dict[str, str], mode: str) -> 
         failed = {"status": "BLIND", "reason": "NO_SOURCE_ACCESS", "note": "the spec probe failed"}
         operations = [pool.wait(origin, {"destination": redact_text(origin), **failed}) for origin in destinations]
     for entry in operations:
-        print(f"agent-environment-scanner: {mode} mode: API spec at {entry['destination']}: {entry['status']}"
+        print(f"railmon scan: {mode} mode: API spec at {entry['destination']}: {entry['status']}"
               + (f" ({entry['reason']})" if entry.get("reason") else "")
               + (f", {len(entry['operations'])} operations" if "operations" in entry else ""), file=sys.stderr)
     return spec.cap_http_operations(operations), len(plan)
@@ -866,7 +866,7 @@ def docker_harness_subject(container_id: str | None, root: str | None) -> dict[s
         processes = _agent_process().container_processes(container_id)
         chosen = _pod_mode()._harness_sources().harness_subject(processes)
     except Exception as exc:  # the scan goes on without the harness's fields
-        print(f"agent-environment-scanner: the agent's harness was not read: {exc}", file=sys.stderr)
+        print(f"railmon scan: the agent's harness was not read: {exc}", file=sys.stderr)
         chosen = None
     seen = _HARNESS_SEEN.get(container_id)
     # A process whose command line names the harness, now or at an earlier
@@ -1761,7 +1761,7 @@ def probe_mcp_server(
 
     An `http://` server that gives no usable answer (anything but a 401 or
     403) is asked once more at the same URL over https (DR-378): a proxy
-    such as DatRail Proxy may upgrade the agent's own calls to HTTPS, and
+    such as RailGuard's may upgrade the agent's own calls to HTTPS, and
     the server then accepts nothing else. What the https ask reached, or
     refused, is the answer; if it reached nothing either, the http one is.
     """
@@ -2446,7 +2446,7 @@ def _load_tool_readings(path: Path | None, cache_key: str) -> dict[tuple[str, st
     data = load_json_file(path)
     readings: dict[tuple[str, str], dict[str, Any]] = {}
     if not isinstance(data, dict) or data.get("version") != TOOL_READINGS_VERSION:
-        print(f"[agent-environment-scanner] ignoring unreadable tool readings {path}", file=sys.stderr)
+        print(f"[railmon scan] ignoring unreadable tool readings {path}", file=sys.stderr)
         return readings
     for item in data.get("servers") or []:
         if (isinstance(item, dict) and isinstance(item.get("server"), str) and isinstance(item.get("source"), str)
@@ -2495,7 +2495,7 @@ def carry_unreachable_tools(
             store_json(path, {"version": TOOL_READINGS_VERSION,
                               "servers": [readings[key] for key in sorted(readings)]}, True)
         except ScannerError as exc:
-            print(f"agent-environment-scanner: tool readings not saved: {exc}", file=sys.stderr)
+            print(f"railmon scan: tool readings not saved: {exc}", file=sys.stderr)
     return result
 
 
@@ -4271,7 +4271,7 @@ def scan(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any], dict
         if context.get("container_root_problem"):
             # The scan still runs: the container's inspect output is all
             # there, and the fields its files give are left out, not guessed.
-            print(f"agent-environment-scanner: {context['container_root_problem']}; "
+            print(f"railmon scan: {context['container_root_problem']}; "
                   "the container's os-release, machine-id, runtimes, user and config files are "
                   "left out, and a secret's path can't be checked, so it reads as a reference",
                   file=sys.stderr)
@@ -4899,7 +4899,7 @@ def _v1_scope_from_scan_result(
         # Reported like any other failure of the scope, and kept on the
         # scan's args beside its result: `_collect` sends no collection
         # that has such a scope.
-        print(f"agent-environment-scanner: {exc}", file=sys.stderr)
+        print(f"railmon scan: {exc}", file=sys.stderr)
         target_args._v2_unsanitized = True
         bundle = None
     return bundle, context
@@ -4920,7 +4920,7 @@ def _refuse_unkeyed_fallback(reason: str) -> None:
     `--interval` run tries again on the next tick, like any failed delivery.
     """
     print(
-        f"agent-environment-scanner: {MULTI_AGENT_KEY_REQUIRED}: a target manifest is configured but {reason}; "
+        f"railmon scan: {MULTI_AGENT_KEY_REQUIRED}: a target manifest is configured but {reason}; "
         "no unkeyed evidence bundle was written, registered with rail-center or sent to RailDash",
         file=sys.stderr,
     )
@@ -4956,7 +4956,7 @@ def _register_v2_collection(
         # refuses a collection with nothing to register (422). Like a run whose
         # every target is not found, that is nothing to register, not a failure.
         print(
-            "[agent-environment-scanner] not registering with rail-center: no agent in the "
+            "[railmon scan] not registering with rail-center: no agent in the "
             "collection was found and scanned",
             file=sys.stderr,
         )
@@ -4969,7 +4969,7 @@ def _register_v2_collection(
         by_key = registrations_by_agent_key(response)
         skipped = skipped_agent_keys(response)
     except ScannerError as exc:
-        print(f"agent-environment-scanner: {exc}", file=sys.stderr)
+        print(f"railmon scan: {exc}", file=sys.stderr)
         return False, registered, False
     complete = True
     for entry in agent_entries:
@@ -4983,12 +4983,12 @@ def _register_v2_collection(
         if agent_key not in by_key and agent_key in skipped:
             if placeholder:
                 print(
-                    f"[agent-environment-scanner] rail-center skipped agent '{agent_key}': {skipped[agent_key]}",
+                    f"[railmon scan] rail-center skipped agent '{agent_key}': {skipped[agent_key]}",
                     file=sys.stderr,
                 )
             else:
                 print(
-                    f"agent-environment-scanner: rail-center registration failed for agent '{agent_key}': "
+                    f"railmon scan: rail-center registration failed for agent '{agent_key}': "
                     f"skipped: {skipped[agent_key]}",
                     file=sys.stderr,
                 )
@@ -5000,7 +5000,7 @@ def _register_v2_collection(
             store_registration(args, center_url, payload, by_key[agent_key], state_path)
             registered[agent_key] = True
         except ScannerError as exc:
-            print(f"agent-environment-scanner: {exc}", file=sys.stderr)
+            print(f"railmon scan: {exc}", file=sys.stderr)
             complete = False
     return True, registered, complete
 
@@ -5051,10 +5051,10 @@ def _deliver_v2_collection(
         collection = evidence_bundle.sanitized(collection, load_sanitizer())
         evidence_bundle.verify_bundle_v2(collection)
     except (ValueError, ScannerError) as exc:
-        print(f"agent-environment-scanner: evidence bundle v2 composition failed: {exc}", file=sys.stderr)
+        print(f"railmon scan: evidence bundle v2 composition failed: {exc}", file=sys.stderr)
         if args.register:
             print(
-                "agent-environment-scanner: rail-center registration failed: no verified evidence bundle v2 to send",
+                "railmon scan: rail-center registration failed: no verified evidence bundle v2 to send",
                 file=sys.stderr,
             )
         return 2, False, {}
@@ -5081,9 +5081,9 @@ def _deliver_v2_collection(
         bundle_path = evidence_bundle.evidence_bundle_output_path(args)
         try:
             store_bytes(bundle_path, data)
-            print(f"[agent-environment-scanner] evidence bundle v2: {bundle_path}", file=sys.stderr)
+            print(f"[railmon scan] evidence bundle v2: {bundle_path}", file=sys.stderr)
         except ScannerError as exc:
-            print(f"agent-environment-scanner: {exc}", file=sys.stderr)
+            print(f"railmon scan: {exc}", file=sys.stderr)
             exit_code = 2
 
     raildash_url = configured_raildash_url(args)
@@ -5094,12 +5094,12 @@ def _deliver_v2_collection(
             body = response.get("body")
             body = body if isinstance(body, dict) else {}
             print(
-                f"[agent-environment-scanner] delivered evidence bundle v2 to raildash: "
+                f"[railmon scan] delivered evidence bundle v2 to raildash: "
                 f"HTTP {response['status']} {bundle_outcome(body)} id={body.get('asp_id')}",
                 file=sys.stderr,
             )
         except ScannerError as exc:
-            print(f"agent-environment-scanner: {exc}", file=sys.stderr)
+            print(f"railmon scan: {exc}", file=sys.stderr)
             exit_code = 2
     _delivering(args, False)
     return exit_code, collection_registered, registered
@@ -5176,7 +5176,7 @@ def _collect(
     try:
         targets = resolve_targets(manifest_path)
     except ScannerError as exc:
-        print(f"agent-environment-scanner: {exc}", file=sys.stderr)
+        print(f"railmon scan: {exc}", file=sys.stderr)
         if build_v2:
             # The sandbox scan above already ran with its own v1 delivery
             # suppressed; a broken manifest means no key, so it stays
@@ -5216,7 +5216,7 @@ def _collect(
                     "attestations": [],
                 }
                 print(
-                    "agent-environment-scanner: shared evidence collection failed; "
+                    "railmon scan: shared evidence collection failed; "
                     "sandbox scope marked FAILED, agent-scoped scanning still runs",
                     file=sys.stderr,
                 )
@@ -5229,7 +5229,7 @@ def _collect(
                 # manifest (design §5, DR-234); each scanned agent below
                 # still delivers under its own key.
                 print(
-                    "agent-environment-scanner: shared evidence collection failed before "
+                    "railmon scan: shared evidence collection failed before "
                     "host_id/sandbox_name could be determined; no evidence-bundle-v2 will "
                     "be produced for this run",
                     file=sys.stderr,
@@ -5248,14 +5248,14 @@ def _collect(
             # below runs under; it only tells an operator their manifest and
             # the process's own RAIL_AGENT_KEY have drifted apart.
             print(
-                f"[agent-environment-scanner] '{agent_key}' resolved to a process whose own "
+                f"[railmon scan] '{agent_key}' resolved to a process whose own "
                 f"RAIL_AGENT_KEY is '{self_asserted_agent_key}' (manifest and process disagree; "
                 "the manifest's declared key is authoritative)",
                 file=sys.stderr,
             )
         if status != "available":
             print(
-                f"[agent-environment-scanner] skipping agent-scoped scan for '{agent_key}': "
+                f"[railmon scan] skipping agent-scoped scan for '{agent_key}': "
                 f"{status} ({target.get('reason')})",
                 file=sys.stderr,
             )
@@ -5280,7 +5280,7 @@ def _collect(
             # covers — and register that duplicate, un-scoped data under this
             # agent's key as if it had been observed specifically for it.
             print(
-                f"[agent-environment-scanner] skipping agent-scoped scan for '{agent_key}': "
+                f"[railmon scan] skipping agent-scoped scan for '{agent_key}': "
                 "no scan.config_roots declared, nothing agent-specific to scope it to",
                 file=sys.stderr,
             )
@@ -5376,25 +5376,25 @@ def _collect(
             # single-agent scan does: every scope was still scanned and has
             # its feature file, and no bundle is written, registered or sent.
             print(
-                "agent-environment-scanner: a scope could not pass the sanitization policy; "
+                "railmon scan: a scope could not pass the sanitization policy; "
                 "no evidence bundle v2 is written or sent",
                 file=sys.stderr,
             )
             if args.register:
                 print(
-                    "agent-environment-scanner: rail-center registration failed: no evidence bundle v2 to send",
+                    "railmon scan: rail-center registration failed: no evidence bundle v2 to send",
                     file=sys.stderr,
                 )
             exit_code = 2
         elif not agent_entries:
             print(
-                "agent-environment-scanner: no agent entries to compose into evidence bundle v2 "
+                "railmon scan: no agent entries to compose into evidence bundle v2 "
                 "(the v2 schema requires at least one)",
                 file=sys.stderr,
             )
             if args.register:
                 print(
-                    "agent-environment-scanner: rail-center registration failed: no evidence bundle v2 to send",
+                    "railmon scan: rail-center registration failed: no evidence bundle v2 to send",
                     file=sys.stderr,
                 )
             exit_code = 2
@@ -5527,18 +5527,18 @@ def wait_for_raildash(
             return True
         if answered:
             if waiting:
-                print("[agent-environment-scanner] RailDash is up", file=sys.stderr)
+                print("[railmon scan] RailDash is up", file=sys.stderr)
             return True
         if clock() >= deadline:
             print(
-                f"[agent-environment-scanner] RailDash at {raildash_url} still isn't answering after "
+                f"[railmon scan] RailDash at {raildash_url} still isn't answering after "
                 f"{budget:.0f}s; scanning anyway",
                 file=sys.stderr,
             )
             return False
         if not waiting:
             print(
-                f"[agent-environment-scanner] RailDash at {raildash_url} isn't up yet; waiting up to "
+                f"[railmon scan] RailDash at {raildash_url} isn't up yet; waiting up to "
                 f"{budget:.0f}s before the first delivery",
                 file=sys.stderr,
             )
@@ -5751,7 +5751,7 @@ def store_registration(
             print(render_json(state, args.compact))
         else:
             print(
-                f"[agent-environment-scanner] reported to gke-scan: HTTP {response.get('status')} "
+                f"[railmon scan] reported to gke-scan: HTTP {response.get('status')} "
                 f"{state['outcome'] or 'accepted'}, kept as the pod's latest report; state_file={state_path}",
                 file=sys.stderr,
             )
@@ -5762,7 +5762,7 @@ def store_registration(
         print(render_json(state, args.compact))
     else:
         print(
-            f"[agent-environment-scanner] registered with rail-center: HTTP {response.get('status')} "
+            f"[railmon scan] registered with rail-center: HTTP {response.get('status')} "
             f"agent_id={state['agent_id']} bundle={bundle_outcome(state)} state_file={state_path}",
             file=sys.stderr,
         )
@@ -5800,7 +5800,7 @@ def register_bundle(args: argparse.Namespace, data: bytes | None, payload: dict[
         store_registration(args, center_url, payload, response, registration_output_path(args), agent_key)
         return True
     except ScannerError as exc:
-        print(f"agent-environment-scanner: {exc}", file=sys.stderr)
+        print(f"railmon scan: {exc}", file=sys.stderr)
         return False
 
 
@@ -6100,9 +6100,9 @@ def write_feature_file(
     try:
         store_json(feature_path, build_feature_file(args, context, payload, identity), args.compact)
     except ScannerError as exc:
-        print(f"agent-environment-scanner: {exc}", file=sys.stderr)
+        print(f"railmon scan: {exc}", file=sys.stderr)
         return False
-    print(f"[agent-environment-scanner] feature file: {feature_path}", file=sys.stderr)
+    print(f"[railmon scan] feature file: {feature_path}", file=sys.stderr)
     return True
 
 
@@ -6170,9 +6170,9 @@ def _deliver_v1(
             bundle_path = evidence_bundle.evidence_bundle_output_path(args)
             try:
                 store_bytes(bundle_path, data)
-                print(f"[agent-environment-scanner] evidence bundle: {bundle_path}", file=sys.stderr)
+                print(f"[railmon scan] evidence bundle: {bundle_path}", file=sys.stderr)
             except ScannerError as exc:
-                print(f"agent-environment-scanner: {exc}", file=sys.stderr)
+                print(f"railmon scan: {exc}", file=sys.stderr)
         raildash_url = configured_raildash_url(args)
         if raildash_url:
             if data is None:
@@ -6189,12 +6189,12 @@ def _deliver_v1(
                     body = response.get("body")
                     body = body if isinstance(body, dict) else {}
                     print(
-                        f"[agent-environment-scanner] delivered evidence bundle to raildash: "
+                        f"[railmon scan] delivered evidence bundle to raildash: "
                         f"HTTP {response['status']} {bundle_outcome(body)} id={body.get('asp_id')}",
                         file=sys.stderr,
                     )
                 except ScannerError as exc:
-                    print(f"agent-environment-scanner: {exc}", file=sys.stderr)
+                    print(f"railmon scan: {exc}", file=sys.stderr)
                     failed = True
     _delivering(args, False)
     return 2 if failed else 0
@@ -6226,7 +6226,7 @@ def run_one_scan(args: argparse.Namespace) -> int:
     try:
         context, payload, identity = scan(args)
     except ScannerError as exc:
-        print(f"agent-environment-scanner: {exc}", file=sys.stderr)
+        print(f"railmon scan: {exc}", file=sys.stderr)
         return 2
 
     output_failed = False
@@ -6241,7 +6241,7 @@ def run_one_scan(args: argparse.Namespace) -> int:
         elif not args.register:
             print(render_json(payload, args.compact))
     except ScannerError as exc:
-        print(f"agent-environment-scanner: {exc}", file=sys.stderr)
+        print(f"railmon scan: {exc}", file=sys.stderr)
         output_failed = True
 
     if getattr(args, "_v2_collection", False):
@@ -6252,7 +6252,7 @@ def run_one_scan(args: argparse.Namespace) -> int:
     try:
         code = _deliver_v1(args, context, payload, identity)
     except ScannerError as exc:
-        print(f"agent-environment-scanner: {exc}", file=sys.stderr)
+        print(f"railmon scan: {exc}", file=sys.stderr)
         return 2
     return 2 if output_failed or code else 0
 
@@ -6311,7 +6311,7 @@ def each_container(run: Callable[[argparse.Namespace], int], containers: list[st
             try:
                 code = run(one)
             except ScannerError as exc:
-                print(f"agent-environment-scanner: {container}: {exc}", file=sys.stderr)
+                print(f"railmon scan: {container}: {exc}", file=sys.stderr)
                 code = 2
             exit_code = code if code != 0 else exit_code
         return exit_code
@@ -6325,7 +6325,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.health_check:
         return _gke("watcher").health_check_main()
     try:
-        print(f"agent-environment-scanner: {sanitization_start_line()}", file=sys.stderr)
+        print(f"railmon scan: {sanitization_start_line()}", file=sys.stderr)
     except ScannerError:
         # Every scan stops on the same setting and says which one. Stopping
         # here would end a sidecar that otherwise keeps running and reports

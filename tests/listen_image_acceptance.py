@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The built image reports a port an agent opens, through `listen` and `scan` (DR-143).
 
-Containers from one image, deployed the way the README says:
+Containers from one image, deployed the way docs/sensors.md says:
 
 - an "agent" that listens on one port as soon as it starts, then waits for
   a go-ahead and listens on a second port it asks for (both again after

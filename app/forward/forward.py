@@ -19,9 +19,8 @@ from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 DEFAULT_SPOOL_DIR = Path(".rail") / "railmon" / "forward"
-# Where the spool lived while this forwarder was RailScan's `rail-collector`.
-# Still used when it exists and the new one does not, so events pending from
-# before an upgrade are delivered instead of stranded.
+# RailScan's forwarder spooled here. Still used when it exists and the
+# default does not, so events pending there are delivered instead of stranded.
 LEGACY_SPOOL_DIR = Path(".datrail") / "rail-guardian" / "rail-collector"
 
 
@@ -455,7 +454,7 @@ def drain_pending(
     except RailCollectorError as exc:
         # Left in the spool for the next drain, never sent anonymously.
         print(
-            f"[rail-collector] RAIL_AUTH_MODE={credential.mode} could not produce a credential; "
+            f"[railmon forward] RAIL_AUTH_MODE={credential.mode} could not produce a credential; "
             f"{len(paths)} event(s) stay spooled: {exc}",
             file=sys.stderr,
         )
@@ -468,7 +467,7 @@ def drain_pending(
             event = load_spooled_event(path)
         except RailCollectorError as exc:
             failed += 1
-            print(f"[rail-collector] skip invalid spool file: {exc}", file=sys.stderr)
+            print(f"[railmon forward] skip invalid spool file: {exc}", file=sys.stderr)
             continue
         sessions.setdefault(event_session(event), []).append((path, to_interaction_item(event)))
 
@@ -489,7 +488,7 @@ def drain_pending(
                     else:
                         path.unlink(missing_ok=True)
                 print(
-                    f"[rail-collector] forwarded {len(chunk)} interaction(s) session={session[0]} "
+                    f"[railmon forward] forwarded {len(chunk)} interaction(s) session={session[0]} "
                     f"status={status}{_outcome(body)}",
                     file=sys.stderr,
                 )
@@ -511,7 +510,7 @@ def drain_pending(
                 rejected_dir.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(path), rejected_dir / path.name)
                 print(
-                    f"[rail-collector] Rail Center refused {path.name} (HTTP {status}); moved to "
+                    f"[railmon forward] Rail Center refused {path.name} (HTTP {status}); moved to "
                     f"{rejected_dir} error={body[:240]}",
                     file=sys.stderr,
                 )
@@ -521,7 +520,7 @@ def drain_pending(
                 # next drain.
                 failed += len(chunk)
                 print(
-                    f"[rail-collector] forward failed {len(chunk)} interaction(s) session={session[0]} "
+                    f"[railmon forward] forward failed {len(chunk)} interaction(s) session={session[0]} "
                     f"status={status} error={body[:240]}",
                     file=sys.stderr,
                 )
@@ -556,7 +555,7 @@ def read_jsonl(path: str, follow: bool, poll_interval: float):
 def default_spool_dir() -> Path:
     if not DEFAULT_SPOOL_DIR.exists() and LEGACY_SPOOL_DIR.exists():
         print(
-            f"[rail-collector] using legacy spool {LEGACY_SPOOL_DIR}; it is deprecated, "
+            f"[railmon forward] using legacy spool {LEGACY_SPOOL_DIR}; it is deprecated, "
             f"move it to {DEFAULT_SPOOL_DIR} or pass --spool-dir",
             file=sys.stderr,
         )
@@ -585,7 +584,7 @@ def process_input(args: argparse.Namespace) -> int:
 
     sent, failed = drain()
     if sent or failed:
-        print(f"[rail-collector] startup drain sent={sent} failed={failed}", file=sys.stderr)
+        print(f"[railmon forward] startup drain sent={sent} failed={failed}", file=sys.stderr)
 
     if args.drain_only:
         return 0 if failed == 0 else 1
@@ -599,12 +598,12 @@ def process_input(args: argparse.Namespace) -> int:
         try:
             event = validate_event(json.loads(stripped))
         except (json.JSONDecodeError, RailCollectorError) as exc:
-            print(f"[rail-collector] skip line {line_number}: {exc}", file=sys.stderr)
+            print(f"[railmon forward] skip line {line_number}: {exc}", file=sys.stderr)
             continue
 
         path = spool_event(event, pending_dir)
         queued += 1
-        print(f"[rail-collector] queued {event.get('interaction_id')} spool={path}", file=sys.stderr)
+        print(f"[railmon forward] queued {event.get('interaction_id')} spool={path}", file=sys.stderr)
 
         now = time.time()
         if queued >= args.flush_count or (now - last_flush) >= args.flush_interval:
@@ -674,11 +673,11 @@ def make_parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = make_parser().parse_args()
     started_at = datetime.now(timezone.utc).isoformat()
-    print(f"[rail-collector] started_at={started_at}", file=sys.stderr)
+    print(f"[railmon forward] started_at={started_at}", file=sys.stderr)
     try:
         return process_input(args)
     except RailCollectorError as exc:
-        print(f"rail-collector: {exc}", file=sys.stderr)
+        print(f"railmon forward: {exc}", file=sys.stderr)
         return 2
 
 

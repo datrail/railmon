@@ -3,7 +3,7 @@ http is asked again over https.
 
 A real loopback TLS server, as the other probe tests use real sockets: the
 case is a server that speaks TLS only, where the agent's own call reaches it
-because a proxy upgrades it (DatRail Proxy's PROTECTED_HOSTS). A plain
+because a proxy upgrades it (RailGuard's RAIL_PROXY_PROTECTED_HOSTS). A plain
 request to its port gets no HTTP answer. Stdlib only, with one self-signed
 certificate made by `openssl` for 127.0.0.1.
 """

@@ -928,7 +928,7 @@ class ScanProcessTest(unittest.TestCase):
         result = self.scan("--host-id", "h-1")
         self.assertEqual(result.returncode, 0, result.stderr)
         said = [line for line in result.stderr.splitlines() if "sanitization is" in line]
-        self.assertEqual(said, ["agent-environment-scanner: sanitization is on; policy: the default policy"])
+        self.assertEqual(said, ["railmon scan: sanitization is on; policy: the default policy"])
 
     def test_off_is_taken_as_written_with_a_policy_file_that_could_not_be_used(self):
         result = self.scan("--host-id", "h-1", policy=policy_bytes(classes={"credential": "keep"}),

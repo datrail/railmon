@@ -55,7 +55,7 @@ vulnerability here means.
 - **Bodies are written as captured, except the text of a model conversation.**
   The sanitizer's record step changes one kind of record, a conversation with
   a model, before it is written to the output file or sent to the webhook
-  ([README](README.md#sanitized-conversation-text)). It is on unless
+  ([docs/collector.md](docs/collector.md#sanitized-conversation-text)). It is on unless
   `RAIL_SANITIZE=off`, or a policy file of your own sets
   `free_text_detection.enabled` to `false`, and a log line says which as
   the collector starts. In the request of such a record, and in its reply

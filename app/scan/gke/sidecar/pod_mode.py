@@ -451,7 +451,7 @@ def collect_context(base: dict[str, Any], config_paths: list[Path],
     folder = info_dir()
     context["pod"] = read_pod_metadata(context["settings_env"], folder)
     for line in gaps(context["pod"], context["settings_env"], folder):
-        print(f"agent-environment-scanner: {line}", file=sys.stderr)
+        print(f"railmon scan: {line}", file=sys.stderr)
     subject, reason = _agent_process().read_subject(config_paths)
     context["subject"] = subject
     context["subject_reason"] = reason
@@ -463,14 +463,14 @@ def collect_context(base: dict[str, Any], config_paths: list[Path],
         context["container_id"] = container_id_from_cgroup(subject.get("cgroup"))
         warning = choice_warning(subject)
         if warning:
-            print(f"agent-environment-scanner: pod mode: {warning}", file=sys.stderr)
+            print(f"railmon scan: pod mode: {warning}", file=sys.stderr)
     else:
         # Nothing of the agent's to read: the sidecar's own environment would
         # describe the sidecar, so the scan reads none.
         context["env"] = {}
         context["proc1_cmdline"] = None
         context["container_id"] = None
-        print(f"agent-environment-scanner: pod mode: {reason}; credential_inventory, user_info, "
+        print(f"railmon scan: pod mode: {reason}; credential_inventory, user_info, "
               "framework_identity, egress_proxy_declared and system_info are reported BLIND",
               file=sys.stderr)
     return context

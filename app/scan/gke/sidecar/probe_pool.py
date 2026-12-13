@@ -183,10 +183,10 @@ def run_pod_probes(
         ]
         late = pool.unanswered()
     if late:
-        print(f"agent-environment-scanner: pod mode: {late} probe(s) had not answered by the scan's "
+        print(f"railmon scan: pod mode: {late} probe(s) had not answered by the scan's "
               f"{SCAN_DEADLINE_SECONDS:g}-second deadline; their servers are reported BLIND", file=sys.stderr)
     for entry in operations:
-        print(f"agent-environment-scanner: pod mode: API spec at {entry['destination']}: {entry['status']}"
+        print(f"railmon scan: pod mode: API spec at {entry['destination']}: {entry['status']}"
               + (f" ({entry['reason']})" if entry.get("reason") else "")
               + (f", {len(entry['operations'])} operations" if "operations" in entry else ""), file=sys.stderr)
     return skills, _spec.cap_http_operations(operations), len(plan)

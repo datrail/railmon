@@ -641,7 +641,7 @@ def main(argv: list[str] | None = None) -> int:
         args.interval_seconds = 86_400.0
     if args.register or args.center_url is not None or args.output_register_response:
         print(
-            "skills-scanner: --register, --center-url and --output-register-response are retired; "
+            "railmon skills: --register, --center-url and --output-register-response are retired; "
             "`railmon scan --register` sends Rail Center the evidence bundle, which carries these "
             "skills as skills_inventory",
             file=sys.stderr,
@@ -653,10 +653,10 @@ def main(argv: list[str] | None = None) -> int:
             return run_loop(args)
         emit_once(args)
     except ScannerError as exc:
-        print(f"skills-scanner: {exc}", file=sys.stderr)
+        print(f"railmon skills: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
-        print("\n[skills-scanner] stopped", file=sys.stderr)
+        print("\n[railmon skills] stopped", file=sys.stderr)
         return 130
     return 0
 

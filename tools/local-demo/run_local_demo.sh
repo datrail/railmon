@@ -9,8 +9,8 @@
 #     other agent traffic)
 #
 # Requires the same privileges `collect` always has: --privileged --pid=host,
-# and a Linux kernel with BTF/CO-RE, on x86_64 or arm64. See README.md's
-# "Platforms" section.
+# and a Linux kernel with BTF/CO-RE, on x86_64 or arm64. See
+# docs/configuration.md's "Platforms" section.
 set -eu
 
 root="${RAILMON_ROOT:-/opt/railmon}"

@@ -1,4 +1,4 @@
-.PHONY: build test test-rust test-python fmt clippy docker scan-sidecar demo clean fetch-agentsight build-ebpf
+.PHONY: build test test-rust test-python fmt clippy docker scan-sidecar demo clean fetch-agentsight
 
 # The AgentSight release the image pins (DR-204), read from the Dockerfile's
 # ARGs so a bump there is the only edit. Overriding AGENTSIGHT_URL to fetch
@@ -21,8 +21,7 @@ AGENTSIGHT_BIN := bin/agentsight
 build:
 	cargo build --release
 
-# Both halves. The Python moved here from railscan under DR-84 and keeps its
-# own tests; a Rust-only `make test` would let the scanner rot silently.
+# Both halves: a Rust-only `make test` would let the scanner rot silently.
 test: test-rust test-python
 
 # fmt and clippy run here rather than only in CI, so the feedback arrives while
@@ -115,9 +114,6 @@ fetch-agentsight:
 	chmod +x $(AGENTSIGHT_BIN)
 	$(AGENTSIGHT_BIN) --version
 
-# Back-compat alias.
-build-ebpf: fetch-agentsight
-
 docker:
 	docker build -t railmon .
 
@@ -129,7 +125,7 @@ scan-sidecar:
 # BDL-F4's local quickstart: one image, one privileged container, both a
 # non-empty inventory and a non-empty capture. Needs what `collect` always
 # needs — a Linux kernel with BTF/CO-RE — so this does not run in CI; see
-# README.md's "Quick start" and "Platforms" sections.
+# README.md's "Quick start" and docs/configuration.md's "Platforms".
 demo: docker
 	mkdir -p out
 	docker run --rm --privileged --pid=host -v $(CURDIR)/out:/out railmon demo

@@ -158,7 +158,7 @@ jobs:
             -v "$PWD/tests:/tests:ro" \
             railmon:ci /tests/pid_reuse_acceptance.py
 
-      # DR-143: the probe the image ships, deployed the way the README says.
+      # DR-143: the probe the image ships, deployed the way docs/sensors.md says.
       # An agent container opens a port. `railmon listen`, a privileged
       # supervisor in the host PID namespace, runs AgentSight's process probe
       # scoped to the agent's (DR-170) and appends to a volume the agent does

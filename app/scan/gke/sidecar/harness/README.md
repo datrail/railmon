@@ -13,6 +13,8 @@ that harness keeps each field. Supporting a harness means writing its profile
 
 For an agent no profile matches, the generic reader (`generic.py`, RC-520)
 reads the fields that need no profile; see [The generic reader](#the-generic-reader).
+`RAIL_HARNESS_PROFILES=off` (or `0`, `false`, `no`) matches no profile, so
+every agent is read by the generic reader.
 
 ## The reader
 
