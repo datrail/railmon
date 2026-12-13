@@ -13,6 +13,14 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+### Changed
+
+- The README is a short user page; its reference is in `docs/collector.md`, `docs/sensors.md` and `docs/configuration.md` (DR-380). The scanner's, forwarder's and skills scanner's log lines start with `railmon scan`, `[railmon forward]` and `railmon skills`, where they started with `agent-environment-scanner`, `[rail-collector]` and `skills-scanner`; the skills inventory's `"scanner": "skills-scanner"` is unchanged.
+
+### Removed
+
+- The `make build-ebpf` alias (use `make fetch-agentsight`), and `RAIL_AGENT_HARDENING_ROOT` in `app/skills/run-*.sh`, which run the Compose files under `app/skills/examples/` (DR-380).
+
 ## [v0.1.0-m26] - 2026-12-11
 
 ### Added
