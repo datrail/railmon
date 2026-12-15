@@ -163,6 +163,17 @@ class MaskTest(Base):
         self.assertNotIn("1//0gabcdefghijklmnop", masked)
         self.assertEqual(agent.mask(OPENAPI3_YAML), OPENAPI3_YAML)
 
+    def test_hostile_whitespace_is_masked_in_linear_time(self):
+        import time
+        started = time.monotonic()
+        agent.mask(" " * 256 * 1024 + "x")
+        agent.mask("\t " * 64 * 1024 + "x")
+        agent._mask_bytes(b'{"openapi": "3.0.0",\n' + b" " * 1024 * 1024 + b'"paths": {}}')
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_the_agent_key_is_kept(self):
+        self.assertEqual(agent.mask('{"agent_key": "openclaw-main"}'), '{"agent_key": "openclaw-main"}')
+
     def test_plain_text_is_unchanged(self):
         text = "The orders API spec is at https://orders.example.com/openapi.json\nPORT=8080\n"
         self.assertEqual(agent.mask(text), text)
@@ -373,10 +384,12 @@ class FetchTest(Base):
 
     def test_mapped_and_nat64_metadata_addresses(self):
         self.write("a.md", "http://[::ffff:169.254.169.254]/latest/meta-data/\n"
-                           "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/\n")
+                           "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/\n"
+                           "http://[64:ff9b:1::a9fe:a9fe]/latest/meta-data/\n")
         self.box.call("read_file", {"path": "a.md"})
         for lead in ("http://[::ffff:169.254.169.254]/latest/meta-data/",
-                     "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/"):
+                     "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/",
+                     "http://[64:ff9b:1::a9fe:a9fe]/latest/meta-data/"):
             self.assertEqual(self.box.call("fetch", {"lead": lead})["refused"], "metadata_address", lead)
 
     def test_a_non_ascii_lead_is_fetched_escaped(self):

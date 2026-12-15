@@ -118,8 +118,10 @@ _ASSIGNMENT_RE = re.compile(r"""(?m)^([ \t]*(?:export[ \t]+|ENV[ \t]+)?)([A-Za-z
 # the value is masked when the key reads as secret and doesn't name a URL, a
 # host, a type or a name (an OAuth `tokenUrl` belongs to the spec).
 _JSON_PAIR_RE = re.compile(r'"([A-Za-z0-9_.-]{1,100})"(\s*:\s*)"((?:[^"\\\n]|\\.){1,4096})"')
-_YAML_PAIR_RE = re.compile(r"(?m)^([ \t]*-?[ \t]*)([A-Za-z0-9_.-]{1,100})(:[ \t]+)(?![{\[|>&*])(\S[^\n]{0,4095})$")
+_YAML_PAIR_RE = re.compile(r"(?m)^([ \t]*(?:-[ \t]*)?)([A-Za-z0-9_.-]{1,100})(:[ \t]+)(?![{\[|>&*])(\S[^\n]{0,4095})$")
 _NOT_SECRET_KEY_SUFFIXES = ("URL", "URI", "ENDPOINT", "HOST", "PATH", "TYPE", "NAME", "_IN")
+# The bundle's own identifier, which the model needs to read as it is.
+_NOT_SECRET_KEYS = frozenset({"AGENT_KEY"})
 # Token shapes redact_text has no vendor pattern for: a JWT, and a Google
 # OAuth refresh token.
 _TOKEN_SHAPES_RE = re.compile(
@@ -169,7 +171,7 @@ def mask(text: str) -> str:
 
     def secret_key(key: str) -> bool:
         key = key.rsplit(".", 1)[-1].upper().replace("-", "_")
-        return scanner.looks_secret(key) and not key.endswith(_NOT_SECRET_KEY_SUFFIXES)
+        return scanner.looks_secret(key) and key not in _NOT_SECRET_KEYS and not key.endswith(_NOT_SECRET_KEY_SUFFIXES)
 
     def assignment(match: re.Match[str]) -> str:
         if secret_key(match.group(2)):
@@ -434,7 +436,8 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         self.sock = self._ssl_context.wrap_socket(sock, server_hostname=self.host)
 
 
-_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+# NAT64's well-known prefix and the local-use one (RFC 6052, RFC 8215).
+_NAT64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
 
 
 def _unwrap(address: ipaddress._BaseAddress) -> ipaddress._BaseAddress:
@@ -443,7 +446,7 @@ def _unwrap(address: ipaddress._BaseAddress) -> ipaddress._BaseAddress:
     if isinstance(address, ipaddress.IPv6Address):
         if address.ipv4_mapped:
             return address.ipv4_mapped
-        if address in _NAT64:
+        if any(address in prefix for prefix in _NAT64):
             return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
     return address
 
