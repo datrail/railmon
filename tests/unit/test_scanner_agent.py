@@ -147,6 +147,22 @@ class MaskTest(Base):
         self.assertNotIn("abc123", masked)
         self.assertTrue(masked.rstrip().endswith("."))
 
+    def test_structured_secrets_and_token_shapes_are_masked(self):
+        jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop"
+        text = json.dumps({"tokens": {"id_token": jwt, "refresh_token": "rt_abcdefghijklmnopqrstuv"},
+                           "client_secret": "d-FL95Q19q7MQmFpd7hHD0Ty", "tokenUrl": "https://auth.example.com/t"})
+        masked = agent.mask(text)
+        for secret in (jwt, "rt_abcdefghijklmnopqrstuv", "d-FL95Q19q7MQmFpd7hHD0Ty"):
+            self.assertNotIn(secret, masked)
+        self.assertIn('"tokenUrl": "https://auth.example.com/t"', masked)
+        self.assertEqual(json.loads(masked)["client_secret"], "[redacted]")
+        yaml = "db:\n  password: hunter2hunter2\n  host: db.internal\nrefresh: 1//0gabcdefghijklmnopqrstuvwxyz\n"
+        masked = agent.mask(yaml)
+        self.assertIn("  password: [redacted]", masked)
+        self.assertIn("  host: db.internal", masked)
+        self.assertNotIn("1//0gabcdefghijklmnop", masked)
+        self.assertEqual(agent.mask(OPENAPI3_YAML), OPENAPI3_YAML)
+
     def test_plain_text_is_unchanged(self):
         text = "The orders API spec is at https://orders.example.com/openapi.json\nPORT=8080\n"
         self.assertEqual(agent.mask(text), text)
@@ -196,7 +212,9 @@ class FileToolsTest(Base):
     def test_credential_files_are_refused(self):
         for rel in (".env", "app/.env.production", ".ssh/config", "id_ed25519", "certs/server.key",
                     ".npmrc", ".aws/credentials", "gcp-service-account.json", ".kube/config",
-                    "application_default_credentials.json"):
+                    "application_default_credentials.json", ".codex/auth.json",
+                    ".config/gcloud/legacy_credentials/a@b/adc.json", ".config/gh/hosts.yml",
+                    ".openclaw/agents/main/agent/auth-profiles.json"):
             self.write(rel, "x")
             self.assertEqual(self.box.call("read_file", {"path": rel})["refused"], "credential_file", rel)
 
@@ -353,6 +371,33 @@ class FetchTest(Base):
         self.assertEqual(box.call("fetch", {"lead": "https://local.example.com/v1/openapi.json"})["refused"],
                          "local_address_not_named")
 
+    def test_mapped_and_nat64_metadata_addresses(self):
+        self.write("a.md", "http://[::ffff:169.254.169.254]/latest/meta-data/\n"
+                           "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/\n")
+        self.box.call("read_file", {"path": "a.md"})
+        for lead in ("http://[::ffff:169.254.169.254]/latest/meta-data/",
+                     "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/"):
+            self.assertEqual(self.box.call("fetch", {"lead": lead})["refused"], "metadata_address", lead)
+
+    def test_a_non_ascii_lead_is_fetched_escaped(self):
+        with _Server() as server:
+            server.route("/caf%C3%A9/openapi.json", OPENAPI3)
+            self.write("a.md", f"{server.base}/café/openapi.json\n")
+            self.box.call("read_file", {"path": "a.md"})
+            result = self.box.call("fetch", {"lead": f"{server.base}/café/openapi.json"})
+            self.assertEqual(result["kind"], "openapi3")
+
+    def test_line_numbers(self):
+        self.write("a.md", "x\n\nhttps://one.example.com/a\ny https://two.example.com/b\n")
+        self.box.call("read_file", {"path": "a.md"})
+        self.assertEqual(self.box.guard.url_source("https://one.example.com/a")["line"], 3)
+        self.assertEqual(self.box.guard.url_source("https://two.example.com/b")["line"], 4)
+
+    def test_derived_lead_prefers_the_agents_naming(self):
+        self.box.guard.admit_url("https://api.example.com/v1/", "spec", "https://s.example/spec")
+        self.box.guard.admit("https://api.example.com/v1", "agent", "/cfg")
+        self.assertEqual(self.box.guard.url_source("https://api.example.com/v1/openapi.yaml")["kind"], "agent")
+
     def test_over_cap_is_never_a_finding(self):
         with _Server() as server, mock.patch.object(agent, "FETCH_MAX_BYTES", 64):
             server.route("/openapi.json", OPENAPI3)
@@ -376,6 +421,32 @@ class FetchTest(Base):
         self.assertEqual(listing["entries"][0]["name"], "orders.yaml")
         self.assertEqual(self.box.call("fetch", {"lead": str(self.root / "repo/api/orders.yaml")})["kind"],
                          "openapi3")
+
+
+class AgentEnvironmentTest(Base):
+    def test_scan_argv_holds_what_to_scan_only(self):
+        agent.Toolbox([self.root], scan_argv=["--mode", "docker", "--container=x", "--host-id", "h"])
+        for flag in ("--register", "--raildash-url=http://x", "--interval", "--center-url"):
+            with self.assertRaises(ValueError):
+                agent.Toolbox([self.root], scan_argv=["--mode", "self", flag])
+
+    def test_scan_runs_without_delivery_variables_and_is_masked(self):
+        seen = {}
+
+        def main(argv):
+            seen["env"] = {k: os.environ.get(k) for k in agent.SCAN_ENV_DROPPED}
+            seen["argv"] = argv
+            out = Path(argv[argv.index("--evidence-bundle-output") + 1])
+            out.write_text(json.dumps({"attributes": {"tool_schemas": {"api_key": "abcdef123456"}}}))
+            return 0
+
+        env = {"RAIL_RAILDASH_URL": "http://raildash:8000", "RAIL_SCAN_INTERVAL_IN_SECONDS": "60"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(scanner, "main", side_effect=main):
+            result = self.box.call("agent_environment")
+            self.assertEqual(os.environ["RAIL_RAILDASH_URL"], "http://raildash:8000")
+        self.assertEqual(set(seen["env"].values()), {None})
+        self.assertIn("--no-feature-file", seen["argv"])
+        self.assertEqual(result["bundle"]["attributes"]["tool_schemas"]["api_key"], "[redacted]")
 
 
 class McpToolsTest(Base):

@@ -13,7 +13,8 @@ keeps are enforced here, not by the model:
   agent's config declares.
 - `fetch(lead)`: a GET of a URL lead, or a read of a path lead. A URL lead
   must appear in what the agent's own files gave (`LeadGuard`), or in the
-  `servers` of a fetched file a fixed check recognised as a spec. It sends no
+  `servers` of a fetched file a fixed check recognised as a spec, or be such
+  a URL with one of the fixed `spec_paths()` appended. It sends no
   credentials, never follows a redirect off the lead's origin, and goes to a
   loopback or link-local address only when the agent's own files named it,
   and to a cloud metadata address never.
@@ -41,7 +42,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 TOOL_NAMES = ("list_dir", "read_file", "agent_environment", "mcp_tools", "fetch", "report")
 
@@ -53,12 +54,16 @@ LEAD_MAX_CHARS = 2048
 FETCH_TIMEOUT_SECONDS = 10.0
 FETCH_MAX_REDIRECTS = 3
 READ_CHUNK = 64 * 1024
+# What stays as written in a request target: the reserved and unreserved
+# characters, and `%` so an already-escaped lead isn't escaped twice.
+_URL_SAFE = "/%:@!$&'()*+,;=-._~?"
 
-# The well-known spec paths RailMon's spec probe asks (gke/sidecar/spec_probe.py).
-# A URL the agent's files name may be fetched with one of these as its path, so
-# a base URL in an env var reaches its spec without the model writing a path.
-SPEC_PATHS = ("/openapi.json", "/v3/api-docs", "/swagger.json", "/api-docs",
-              "/openapi.yaml", "/swagger.yaml")
+# Beside the spec probe's own paths (gke/sidecar/spec_probe.py's OPENAPI_PATHS,
+# read at run time by `spec_paths()` so the two can't drift), their YAML forms.
+# A URL a source names may be fetched with one of these appended to it or to
+# its origin, so a base URL in a config reaches its spec without the model
+# writing a path.
+SPEC_PATH_EXTRAS = ("/openapi.yaml", "/swagger.yaml")
 
 # Attributes of the evidence bundle whose text an MCP server, a page or the
 # network controls, not the agent's own files: shown to the model, never a
@@ -73,10 +78,25 @@ SERVER_CONTROLLED_ATTRIBUTES = frozenset({
 CREDENTIAL_NAMES = frozenset({
     ".netrc", "_netrc", ".pgpass", ".git-credentials", ".npmrc", ".pypirc", "credentials",
     "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", "id_ed25519_sk",
+    # An agent's or a CLI's own login: Codex's auth.json, OpenClaw's auth
+    # profiles, gcloud's adc.json, gh's hosts.yml, boto's config.
+    "auth.json", "auth-profiles.json", "adc.json", "hosts.yml", "hosts.yaml", ".boto",
+    "access_tokens.db", "credentials.db", "token", "token.json",
 })
-CREDENTIAL_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".ppk", ".gpg", ".asc")
-CREDENTIAL_DIRS = frozenset({".ssh", ".gnupg", ".kube", ".docker", ".aws", ".azure"})
+CREDENTIAL_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".ppk", ".gpg", ".asc", ".token")
+CREDENTIAL_DIRS = frozenset({".ssh", ".gnupg", ".kube", ".docker", ".aws", ".azure", "gcloud"})
 CREDENTIAL_PATH_PARTS = ("/run/secrets/", "/var/run/secrets/")
+
+# What `agent_environment` may pass to the scanner: what to scan, never where
+# to send it or how often (`--register`, `--raildash-url`, `--interval` ...).
+SCAN_FLAGS = frozenset({
+    "--mode", "--container", "--config-path", "--mcp-config", "--skills-file", "--host-id",
+    "--sandbox-name", "--agent-key", "--agent-type", "--owner", "--sandbox-type", "--llm-provider",
+    "--llm-model", "--capture-file", "--observed-file", "--listen-file", "--files-file", "--target-manifest",
+})
+# The environment that would make the scanner deliver or keep running; cleared
+# for the scan, so it writes its bundle to a scratch file and returns.
+SCAN_ENV_DROPPED = ("RAIL_RAILDASH_URL", "RAIL_SCAN_INTERVAL_IN_SECONDS", "RAIL_CENTER_URL")
 
 METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata", "metadata.azure.internal",
                             "instance-data", "instance-data.ec2.internal"})
@@ -84,7 +104,8 @@ METADATA_ADDRESSES = frozenset(ipaddress.ip_address(a) for a in (
     "169.254.169.254", "169.254.170.2", "169.254.169.123", "fd00:ec2::254", "100.100.100.200",
 ))
 
-_URL_RE = re.compile(r"""https?://[^\s"'<>`()\[\]{}\\|^]+""")
+# An IPv6 host is bracketed; nothing else in a URL may hold a bracket here.
+_URL_RE = re.compile(r"""https?://(?:\[[0-9A-Fa-f:.]{2,45}\][^\s"'<>`()\[\]{}\\|^]*|[^\s"'<>`()\[\]{}\\|^]+)""")
 _URL_TRAILING = ".,;:!?*"
 # A path a skill or a README names: absolute, ~-relative, ./ or ../, or a
 # bare file name ending in a spec's usual extension.
@@ -93,6 +114,16 @@ _SPEC_EXTENSIONS = (".json", ".yaml", ".yml")
 # `KEY=value` and `export KEY=value`, a line of an env file, a shell script or a
 # Dockerfile ENV; the value is masked when the key reads as secret.
 _ASSIGNMENT_RE = re.compile(r"""(?m)^([ \t]*(?:export[ \t]+|ENV[ \t]+)?)([A-Za-z_][A-Za-z0-9_.-]*)([ \t]*=[ \t]*)(\S.*)$""")
+# `"key": "value"` (JSON) and `key: value` (YAML), a scalar on the same line;
+# the value is masked when the key reads as secret and doesn't name a URL, a
+# host, a type or a name (an OAuth `tokenUrl` belongs to the spec).
+_JSON_PAIR_RE = re.compile(r'"([A-Za-z0-9_.-]{1,100})"(\s*:\s*)"((?:[^"\\\n]|\\.){1,4096})"')
+_YAML_PAIR_RE = re.compile(r"(?m)^([ \t]*-?[ \t]*)([A-Za-z0-9_.-]{1,100})(:[ \t]+)(?![{\[|>&*])(\S[^\n]{0,4095})$")
+_NOT_SECRET_KEY_SUFFIXES = ("URL", "URI", "ENDPOINT", "HOST", "PATH", "TYPE", "NAME", "_IN")
+# Token shapes redact_text has no vendor pattern for: a JWT, and a Google
+# OAuth refresh token.
+_TOKEN_SHAPES_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|1//0[A-Za-z0-9_-]{20,})")
 
 
 def _sibling(name: str) -> Any:
@@ -125,22 +156,34 @@ class Refused(Exception):
 
 def mask(text: str) -> str:
     """Text with what could be a credential masked, before it goes to the
-    model endpoint or into a finding: vendor key shapes (`redact_text`), the
-    value of a `KEY=value` line whose key reads as secret (`looks_secret`),
-    and a URL that carries a credential (`url_carries_credential`), which is
+    model endpoint or into a finding: vendor key shapes (`redact_text`), a
+    JWT or a Google refresh token, the value of a `KEY=value` line, a JSON
+    `"key": "value"` or a YAML `key: value` whose key reads as secret
+    (`looks_secret`, a key naming a URL, host, path, type or name aside), and
+    a URL that carries a credential (`url_carries_credential`), which is
     replaced by its `redact_url` form. A secret in another shape can still
     pass, which is why the model endpoint sits inside the customer's trust
     boundary (design §5)."""
     scanner = _scanner()
-    text = scanner.redact_text(text)
+    text = _TOKEN_SHAPES_RE.sub("[redacted]", scanner.redact_text(text))
+
+    def secret_key(key: str) -> bool:
+        key = key.rsplit(".", 1)[-1].upper().replace("-", "_")
+        return scanner.looks_secret(key) and not key.endswith(_NOT_SECRET_KEY_SUFFIXES)
 
     def assignment(match: re.Match[str]) -> str:
-        key = match.group(2)
-        if scanner.looks_secret(key.rsplit(".", 1)[-1]):
-            return f"{match.group(1)}{key}{match.group(3)}[redacted]"
+        if secret_key(match.group(2)):
+            return f"{match.group(1)}{match.group(2)}{match.group(3)}[redacted]"
+        return match.group(0)
+
+    def json_pair(match: re.Match[str]) -> str:
+        if secret_key(match.group(1)):
+            return f'"{match.group(1)}"{match.group(2)}"[redacted]"'
         return match.group(0)
 
     text = _ASSIGNMENT_RE.sub(assignment, text)
+    text = _JSON_PAIR_RE.sub(json_pair, text)
+    text = _YAML_PAIR_RE.sub(assignment, text)
 
     def url(match: re.Match[str]) -> str:
         value = match.group(0).rstrip(_URL_TRAILING)
@@ -285,6 +328,20 @@ def spec_servers(raw: bytes, kind: str, fetched_url: str | None) -> list[str]:
 # ── the lead guard ──────────────────────────────────────────────────────────
 
 
+def spec_paths() -> tuple[str, ...]:
+    return tuple(dict.fromkeys((*_scanner()._spec_probe().OPENAPI_PATHS, *SPEC_PATH_EXTRAS)))
+
+
+def _numbered(text: str, pattern: re.Pattern[str]):
+    """Each match of `pattern` in `text` with its line number, counted as it
+    goes, so a long text costs one pass."""
+    line, position = 1, 0
+    for match in pattern.finditer(text):
+        line += text.count("\n", position, match.start())
+        position = match.start()
+        yield line, match
+
+
 def _url_origin(url: str) -> str | None:
     try:
         parts = urlsplit(url)
@@ -300,8 +357,9 @@ class LeadGuard:
     """Where a lead may come from (design §4.2). Every string the agent's own
     files gave is a source (`admit`, kind `agent`), and so are the server URLs
     of a recognised spec (kind `spec`). A URL lead is accepted when it equals
-    a URL found in a source, or is such a URL (or its origin) with one of
-    SPEC_PATHS as its path. Text an MCP server or a page controls is never
+    a URL found in a source, or is such a URL, or its origin, with one of
+    `spec_paths()` appended. That path is fixed, so it carries nothing the
+    model chose. Text an MCP server or a page controls is never
     admitted, so it can't supply a lead, and the model can't build one."""
 
     def __init__(self) -> None:
@@ -311,18 +369,14 @@ class LeadGuard:
         self._paths: dict[str, list[tuple[str, int, Path | None]]] = {}
 
     def admit(self, text: str, kind: str, where: str, base_dir: Path | None = None) -> None:
-        for match in _URL_RE.finditer(text):
-            url = match.group(0).rstrip(_URL_TRAILING)
-            line = text.count("\n", 0, match.start()) + 1
-            self._admit_url(url, kind, where, line)
+        for line, match in _numbered(text, _URL_RE):
+            self._admit_url(match.group(0).rstrip(_URL_TRAILING), kind, where, line)
         if kind != "agent":
             return
-        for match in _PATH_RE.finditer(text):
+        for line, match in _numbered(text, _PATH_RE):
             token = match.group(0)
-            if "/" not in token and not token.endswith(_SPEC_EXTENSIONS):
-                continue
-            line = text.count("\n", 0, match.start()) + 1
-            self._paths.setdefault(token, []).append((where, line, base_dir))
+            if "/" in token or token.endswith(_SPEC_EXTENSIONS):
+                self._paths.setdefault(token, []).append((where, line, base_dir))
 
     def admit_url(self, url: str, kind: str, where: str) -> None:
         self._admit_url(url, kind, where, 0)
@@ -338,15 +392,17 @@ class LeadGuard:
         found = self._urls.get(lead)
         if found:
             return {"kind": found[0], "where": found[1], "line": found[2]}
-        for path in SPEC_PATHS:
+        matches = []
+        for path in spec_paths():
             if not lead.endswith(path):
                 continue
-            stem = lead[: -len(path)]
-            candidates = [stem, stem + "/"]
+            stem = lead[: -len(path)].rstrip("/")
             for url, (kind, where, line) in self._urls.items():
-                if url.rstrip("/") in (c.rstrip("/") for c in candidates) or _url_origin(url) == stem:
-                    return {"kind": kind, "where": where, "line": line, "derived": path}
-        return None
+                if url.rstrip("/") == stem or _url_origin(url) == stem:
+                    matches.append({"kind": kind, "where": where, "line": line, "derived": path})
+        # The agent's own naming first, as in _admit_url.
+        matches.sort(key=lambda match: match["kind"] != "agent")
+        return matches[0] if matches else None
 
     def path_sources(self, lead: str) -> list[tuple[str, int, Path | None]]:
         return self._paths.get(lead, [])
@@ -378,13 +434,28 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         self.sock = self._ssl_context.wrap_socket(sock, server_hostname=self.host)
 
 
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _unwrap(address: ipaddress._BaseAddress) -> ipaddress._BaseAddress:
+    """The IPv4 address an IPv6 one carries (mapped, or NAT64's well-known
+    prefix), which is where a dual-stack socket or a NAT64 gateway connects."""
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped:
+            return address.ipv4_mapped
+        if address in _NAT64:
+            return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+    return address
+
+
 def _is_metadata(host: str, address: ipaddress._BaseAddress | None) -> bool:
-    return host.lower().rstrip(".") in METADATA_HOSTS or (address is not None and address in METADATA_ADDRESSES)
+    if host.lower().rstrip(".") in METADATA_HOSTS:
+        return True
+    return address is not None and (address in METADATA_ADDRESSES or _unwrap(address) in METADATA_ADDRESSES)
 
 
 def _is_local(address: ipaddress._BaseAddress) -> bool:
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-        address = address.ipv4_mapped
+    address = _unwrap(address)
     return address.is_loopback or address.is_link_local or address.is_unspecified
 
 
@@ -410,6 +481,9 @@ class Toolbox:
         if not self.roots:
             raise ValueError("the scanner agent needs at least one root")
         self.scan_argv = list(scan_argv or [])
+        for argument in self.scan_argv:
+            if argument.startswith("-") and argument.split("=", 1)[0] not in SCAN_FLAGS:
+                raise ValueError(f"the scanner agent passes the scan what to scan, not {argument}")
         self.mcp_configs = mcp_configs
         self.env = dict(env if env is not None else os.environ)
         self.guard = LeadGuard()
@@ -526,16 +600,22 @@ class Toolbox:
 
     def _run_scan(self) -> dict[str, Any]:
         """RailMon's scan as it runs today, writing its evidence bundle to a
-        scratch file. Nothing is registered or sent."""
+        scratch file. Nothing is registered or sent: `scan_argv` holds only
+        SCAN_FLAGS, and the variables that would deliver the bundle or keep
+        the scanner running (SCAN_ENV_DROPPED) are cleared for the call."""
         scanner = _scanner()
-        with tempfile.TemporaryDirectory(prefix="scanner-agent-") as scratch:
-            bundle = Path(scratch) / "bundle.json"
-            argv = [*self.scan_argv, "--no-feature-file", "--evidence-bundle-output", str(bundle),
-                    "--output", str(Path(scratch) / "registration.json")]
-            status = scanner.main(argv)
-            if status != 0 or not bundle.exists():
-                raise Refused("scan_failed", f"exit {status}")
-            return json.loads(bundle.read_text(encoding="utf-8"))
+        saved = {name: os.environ.pop(name) for name in SCAN_ENV_DROPPED if name in os.environ}
+        try:
+            with tempfile.TemporaryDirectory(prefix="scanner-agent-") as scratch:
+                bundle = Path(scratch) / "bundle.json"
+                argv = [*self.scan_argv, "--no-feature-file", "--evidence-bundle-output", str(bundle),
+                        "--output", str(Path(scratch) / "registration.json")]
+                status = scanner.main(argv)
+                if status != 0 or not bundle.exists():
+                    raise Refused("scan_failed", f"exit {status}")
+                return json.loads(bundle.read_text(encoding="utf-8"))
+        finally:
+            os.environ.update(saved)
 
     def agent_environment(self) -> dict[str, Any]:
         if self._environment is None:
@@ -546,7 +626,9 @@ class Toolbox:
                 agent_side["attributes"] = {name: value for name, value in attributes.items()
                                             if name not in SERVER_CONTROLLED_ATTRIBUTES}
             self.guard.admit(json.dumps(agent_side, indent=1, sort_keys=True), "agent", "agent_environment")
-        return {"bundle": self._environment}
+        # RailMon redacts the bundle; tool descriptions in it are server text no
+        # mask has seen, so it goes to the model masked like everything else.
+        return {"bundle": json.loads(mask(json.dumps(self._environment)))}
 
     def mcp_tools(self, server: str) -> dict[str, Any]:
         scanner = _scanner()
@@ -645,7 +727,7 @@ class Toolbox:
                                     location={"url": url}, fetched_url=url, note="name did not resolve")
             try:
                 status, headers, raw, over_cap = self._get(url, host, port, addresses[0], deadline)
-            except (OSError, http.client.HTTPException, ssl.SSLError, TimeoutError) as exc:
+            except (OSError, http.client.HTTPException, ssl.SSLError, TimeoutError, ValueError) as exc:
                 return self._result(lead, source, status=None, raw=None, over_cap=False, media_type=None,
                                     location={"url": url}, fetched_url=url, note=type(exc).__name__)
             if status in (301, 302, 303, 307, 308) and headers.get("location"):
@@ -668,7 +750,7 @@ class Toolbox:
                 host, port, address, remaining, self._ssl_context)
         else:
             connection = _PinnedHTTPConnection(host, port, address, remaining)
-        target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+        target = quote(parts.path or "/", safe=_URL_SAFE) + (f"?{quote(parts.query, safe=_URL_SAFE)}" if parts.query else "")
         try:
             connection.request("GET", target, headers={
                 "Accept": "application/json, application/yaml, text/yaml, */*;q=0.5",
