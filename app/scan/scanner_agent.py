@@ -78,6 +78,9 @@ SERVER_CONTROLLED_ATTRIBUTES = frozenset({
     "observed_listeners", "undeclared_destinations",
 })
 
+# The keys of an attribute that RailMon writes about its own reading.
+RAILMON_PROSE = frozenset({"method", "note"})
+
 # Files whose whole content is a credential: refused, not masked.
 CREDENTIAL_NAMES = frozenset({
     ".netrc", "_netrc", ".pgpass", ".git-credentials", ".npmrc", ".pypirc", "credentials",
@@ -348,6 +351,34 @@ def _numbered(text: str, pattern: re.Pattern[str]):
         yield line, match
 
 
+def _spec_bases(url: str) -> set[str]:
+    """What a fixed spec path may be appended to, for an admitted URL: the
+    URL itself, the path it is mounted under (`/finretail` for
+    `http://host/finretail/mcp`, where RailMon's spec probe asks too) and its
+    origin. Scheme and host compare in lower case, as RailMon's probe writes
+    them, and an http one also over https on the same host and port, where
+    the probe asks when http gives no answer (DR-378)."""
+    origin = _url_origin(url)
+    if origin is None:
+        return set()
+    scheme, _, netloc = origin.partition("://")
+    path = urlsplit(url).path.rstrip("/")
+    paths = {"", path, path.rsplit("/", 1)[0] if "/" in path else ""}
+    schemes = {scheme.lower()} | ({"https"} if scheme.lower() == "http" else set())
+    return {f"{each}://{netloc.lower()}{tail}" for each in schemes for tail in paths}
+
+
+def _spec_base_of(stem: str) -> str | None:
+    """The stem a lead's fixed spec path follows, as `_spec_bases` writes
+    one; None for a stem with a query or fragment, which would carry text
+    the model chose (or anything that isn't an http(s) URL)."""
+    origin = _url_origin(stem)
+    parts = urlsplit(stem)
+    if origin is None or parts.query or parts.fragment or "?" in stem or "#" in stem:
+        return None
+    return origin.lower() + parts.path.rstrip("/")
+
+
 def _url_origin(url: str) -> str | None:
     try:
         parts = urlsplit(url)
@@ -363,9 +394,10 @@ class LeadGuard:
     """Where a lead may come from (design §4.2). Every string the agent's own
     files gave is a source (`admit`, kind `agent`), and so are the server URLs
     of a recognised spec (kind `spec`). A URL lead is accepted when it equals
-    a URL found in a source, or is such a URL, or its origin, with one of
-    `spec_paths()` appended. That path is fixed, so it carries nothing the
-    model chose. Text an MCP server or a page controls is never
+    a URL found in a source, or is such a URL, the path it is mounted under,
+    or its origin, with one of `spec_paths()` appended (`_spec_bases`: host
+    case ignored, http also over https). That path is fixed, so it carries
+    nothing the model chose. Text an MCP server or a page controls is never
     admitted, so it can't supply a lead, and the model can't build one."""
 
     def __init__(self) -> None:
@@ -402,9 +434,11 @@ class LeadGuard:
         for path in spec_paths():
             if not lead.endswith(path):
                 continue
-            stem = lead[: -len(path)].rstrip("/")
+            stem = _spec_base_of(lead[: -len(path)].rstrip("/"))
+            if stem is None:
+                continue
             for url, (kind, where, line) in self._urls.items():
-                if url.rstrip("/") == stem or _url_origin(url) == stem:
+                if stem in _spec_bases(url):
                     matches.append({"kind": kind, "where": where, "line": line, "derived": path})
         # The agent's own naming first, as in _admit_url.
         matches.sort(key=lambda match: match["kind"] != "agent")
@@ -646,8 +680,12 @@ class Toolbox:
             attributes = self._environment.get("attributes")
             agent_side = dict(self._environment)
             if isinstance(attributes, dict):
-                agent_side["attributes"] = {name: value for name, value in attributes.items()
-                                            if name not in SERVER_CONTROLLED_ATTRIBUTES}
+                # An attribute's `method` and `note` are RailMon's own words about how it
+                # read the value (they name RailMon's files), not the agent's: no lead.
+                agent_side["attributes"] = {
+                    name: ({key: item for key, item in value.items() if key not in RAILMON_PROSE}
+                           if isinstance(value, dict) else value)
+                    for name, value in attributes.items() if name not in SERVER_CONTROLLED_ATTRIBUTES}
             self.guard.admit(json.dumps(agent_side, indent=1, sort_keys=True), "agent", "agent_environment")
         # RailMon redacts the bundle; tool descriptions in it are server text no
         # mask has seen, so it goes to the model masked like everything else.
@@ -851,16 +889,43 @@ class Toolbox:
 FIXED_MAX_FETCHES = 32
 
 
+def probe_hits(bundle: dict[str, Any] | None) -> list[str]:
+    """The spec URLs RailMon's spec probe found (`http_operations`): each
+    MCP server's origin with the probe path that served a spec, the server's
+    mount path included. The lead guard admits them as a declared server's
+    origin or mount path plus a fixed spec path (`_spec_bases`)."""
+    value = (((bundle or {}).get("attributes") or {}).get("http_operations") or {}).get("value")
+    hits = []
+    for entry in value if isinstance(value, list) else []:
+        # ANSWERED, or PARTIAL for a spec over the probe's cap: either way it found one.
+        if isinstance(entry, dict) and isinstance(entry.get("destination"), str) \
+                and isinstance(entry.get("spec_path"), str):
+            hits.append(entry["destination"].rstrip("/") + entry["spec_path"])
+    return hits
+
+
 def fixed_loop(box: Toolbox, max_fetches: int = FIXED_MAX_FETCHES) -> dict[str, Any]:
     """The loop before there is a model: the agent's environment, a listing of
-    each root, then a fetch of every lead that names a spec file, at most
+    each root, then a fetch of each spec RailMon's probe answered and every
+    lead that names a spec file, at most
     `max_fetches`, and the report over everything fetched. Every call goes
     through `Toolbox.call`, so it keeps the same limits a model would."""
     box.call("agent_environment")
     for root in box.roots:
         box.call("list_dir", {"path": str(root)})
-    for lead in box.guard.spec_leads()[:max_fetches]:
-        box.call("fetch", {"lead": lead})
+    # RailMon's spec probe first, so the scan never reports less than RailMon finds.
+    hits = probe_hits(box._environment)
+    leads = list(dict.fromkeys([*hits, *box.guard.spec_leads()]))
+    fetches = 0
+    for lead in leads:
+        if fetches >= max_fetches:
+            break
+        result = box.call("fetch", {"lead": lead})
+        fetches += 1
+        # The probe names the origin as given even when only https answered it.
+        if lead in hits and lead.startswith("http://") and "sent_sha256" not in result and fetches < max_fetches:
+            box.call("fetch", {"lead": "https://" + lead[len("http://"):]})
+            fetches += 1
     return box.call("report", {"leads": list(box.fetched)})
 
 

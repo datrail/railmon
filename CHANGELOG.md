@@ -15,7 +15,7 @@ Each PR adds its line under `## Unreleased`.
 
 ### Added
 
-- The scanner agent's fixed tools, in `app/scan/scanner_agent.py` (DR-385, step 1 of railxia/docs `design/2026-12-15-scanner-agent`). They are `list_dir`, `read_file`, `agent_environment`, `mcp_tools`, `fetch` and `report`, with the lead guard and the masking. Nothing calls the module yet, so the scan, the bundle and the rule pack are unchanged.
+- The scanner agent's fixed tools, in `app/scan/scanner_agent.py` (DR-385, step 1 of railxia/docs `design/2026-12-15-scanner-agent`). They are `list_dir`, `read_file`, `agent_environment`, `mcp_tools`, `fetch` and `report`, with the lead guard and the masking. `railmon scanner-agent` runs them in a fixed order with no model yet, starting with what RailMon's own scan and spec probe find, and writes the report, the masked specs and the bundle to a folder. It sends nothing; the scan, the bundle and the rule pack are unchanged.
 
 ### Changed
 

@@ -522,6 +522,92 @@ class FixedLoopTest(Base):
         self.assertNotIn("/v1/evil.json", [path for path, _ in _Handler.seen])
         self.assertEqual(json.loads((out / "bundle.json").read_text()), bundle)
 
+    def test_a_spec_railmons_probe_answered_is_a_finding(self):
+        # The scan never reports less than RailMon finds: its probe's hit on a
+        # declared server's origin is fetched, though no file names that URL.
+        with _Server() as server:
+            server.route("/openapi.json", OPENAPI3)
+            bundle = {"attributes": {
+                "mcp_servers_declared": {"value": [{"name": "crm", "url": f"{server.base}/mcp"}]},
+                "http_operations": {"status": "ANSWERED", "method": "GET /openapi.json on each origin",
+                                    "value": [{"destination": server.base, "spec_path": "/openapi.json",
+                                               "status": "ANSWERED", "operations": []}]}}}
+            out = Path(self._dir.name) / "out"
+            with self._scan(json.dumps(bundle)):
+                agent.main(["--root", str(self.root), "--output-dir", str(out), "--mcp-config",
+                            str(self.root / "none.json")])
+        report = json.loads((out / "report.json").read_text())
+        self.assertEqual([f["url"] for f in report["findings"]], [f"{server.base}/openapi.json"])
+        self.assertEqual(report["findings"][0]["found_in"]["derived"], "/openapi.json")
+
+    def test_the_guard_derives_spec_paths_as_railmons_probe_asks(self):
+        guard = agent.LeadGuard()
+        guard.admit_url("http://API.Example.com:8080/finretail/mcp", "agent", "cfg")
+        for lead in ("http://api.example.com:8080/finretail/v3/api-docs",   # the mount path
+                     "http://api.example.com:8080/openapi.json",            # the origin, host in lower case
+                     "https://api.example.com:8080/finretail/openapi.json",  # the https upgrade
+                     "http://API.Example.com:8080/finretail/mcp/openapi.json"):
+            self.assertIsNotNone(guard.url_source(lead), lead)
+        for lead in ("http://api.example.com:9090/openapi.json",            # another port
+                     "http://other.example.com:8080/openapi.json",
+                     "http://api.example.com:8080/elsewhere/openapi.json",
+                     "https://api.example.com:8080/finretail/mcp/x/openapi.json",
+                     # A query or fragment in the stem would carry the model's own text.
+                     "http://api.example.com:8080/finretail/mcp?leak=x/openapi.json",
+                     "http://api.example.com:8080?x=y/openapi.json",
+                     "http://api.example.com:8080/finretail#x/openapi.json"):
+            self.assertIsNone(guard.url_source(lead), lead)
+        secure = agent.LeadGuard()
+        secure.admit_url("https://api.example.com/mcp", "agent", "cfg")
+        self.assertIsNone(secure.url_source("http://api.example.com/openapi.json"))
+
+    def test_probe_hits_take_partial_specs_and_mount_paths(self):
+        bundle = {"attributes": {"http_operations": {"value": [
+            {"destination": "http://a:1", "spec_path": "/finretail/v3/api-docs", "status": "ANSWERED"},
+            {"destination": "http://b:1", "spec_path": "/openapi.json", "status": "PARTIAL"},
+            {"destination": "http://c:1", "status": "BLIND"},
+            "not an entry"]}}}
+        self.assertEqual(agent.probe_hits(bundle), ["http://a:1/finretail/v3/api-docs", "http://b:1/openapi.json"])
+        self.assertEqual(agent.probe_hits(None), [])
+
+    def test_an_http_probe_hit_only_https_answers_is_fetched_over_https(self):
+        box = agent.Toolbox([self.root], env={}, mcp_configs=[])
+        box._environment = {"attributes": {
+            "mcp_servers_declared": {"value": [{"url": "http://svc:8443/mcp"}]},
+            "http_operations": {"value": [{"destination": "http://svc:8443", "spec_path": "/openapi.json",
+                                           "status": "ANSWERED"}]}}}
+        box.guard.admit(json.dumps(box._environment), "agent", "agent_environment")
+        asked = []
+
+        def fetch(lead):
+            asked.append(lead)
+            if lead.startswith("https://"):
+                return {"lead": lead, "sent_sha256": "x"}
+            return {"lead": lead, "reachability": "unreachable"}
+        with mock.patch.object(box, "agent_environment", return_value={}), \
+                mock.patch.object(box, "fetch", side_effect=fetch), mock.patch.object(box, "list_dir"):
+            agent.fixed_loop(box)
+        self.assertEqual(asked[:2], ["http://svc:8443/openapi.json", "https://svc:8443/openapi.json"])
+        # The retry counts against --max-fetches.
+        asked.clear()
+        box.ended = False
+        with mock.patch.object(box, "agent_environment", return_value={}), \
+                mock.patch.object(box, "fetch", side_effect=fetch), mock.patch.object(box, "list_dir"):
+            agent.fixed_loop(box, max_fetches=1)
+        self.assertEqual(asked, ["http://svc:8443/openapi.json"])
+
+    def test_railmons_own_words_about_an_attribute_are_no_lead(self):
+        bundle = {"attributes": {"sanitization": {
+            "method": "the default policy (app/scan/sanitize.default.json), or /etc/rail/sanitize.json",
+            "note": "dynamic (schemas/attribute-groups.json)", "value": {"policy": "default"}}}}
+        out = Path(self._dir.name) / "out"
+        with self._scan(json.dumps(bundle)):
+            agent.main(["--root", str(self.root), "--output-dir", str(out), "--mcp-config",
+                        str(self.root / "none.json")])
+        report = json.loads((out / "report.json").read_text())
+        self.assertEqual(report["refusals"], [])
+        self.assertEqual(report["leads_not_specs"], [])
+
     def test_a_failed_scan_still_writes_the_report_and_exits_1(self):
         self.write("openapi.yaml", OPENAPI3_YAML)
         out = Path(self._dir.name) / "out"
