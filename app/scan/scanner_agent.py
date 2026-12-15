@@ -22,11 +22,15 @@ keeps are enforced here, not by the model:
   (`spec_kind`) recognised, masked, with the hash of the bytes as fetched and
   as sent, and where its lead was found. Nothing the model wrote is a finding.
 
-This is a separate entry point. It changes nothing RailMon ships or sends.
+`railmon scanner-agent` runs these tools in a fixed order with no model yet
+(`fixed_loop`), and writes what it found to a folder (`main`). It is a
+separate entry point: it changes nothing `railmon scan` sends, and sends
+nothing itself.
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import http.client
 import importlib.util
@@ -408,6 +412,22 @@ class LeadGuard:
 
     def path_sources(self, lead: str) -> list[tuple[str, int, Path | None]]:
         return self._paths.get(lead, [])
+
+    def spec_leads(self) -> list[str]:
+        """The leads admitted so far that name a spec file: a URL or a path
+        ending in .json/.yaml/.yml, or a URL ending in one of `spec_paths()`.
+        In the order they were found."""
+        paths = spec_paths()
+        urls = []
+        for url in self._urls:
+            try:
+                path = urlsplit(url).path
+            except ValueError:
+                continue
+            if path.lower().endswith(_SPEC_EXTENSIONS) or path.endswith(paths):
+                urls.append(url)
+        files = [token for token in self._paths if token.lower().endswith(_SPEC_EXTENSIONS)]
+        return urls + files
 
 
 # ── fetching ────────────────────────────────────────────────────────────────
@@ -824,3 +844,74 @@ class Toolbox:
         self.ended = True
         return {"findings": findings, "leads_not_specs": not_specs, "not_fetched": not_fetched,
                 "refusals": list(self.refusals)}
+
+
+# ── the entry point ─────────────────────────────────────────────────────────
+
+FIXED_MAX_FETCHES = 32
+
+
+def fixed_loop(box: Toolbox, max_fetches: int = FIXED_MAX_FETCHES) -> dict[str, Any]:
+    """The loop before there is a model: the agent's environment, a listing of
+    each root, then a fetch of every lead that names a spec file, at most
+    `max_fetches`, and the report over everything fetched. Every call goes
+    through `Toolbox.call`, so it keeps the same limits a model would."""
+    box.call("agent_environment")
+    for root in box.roots:
+        box.call("list_dir", {"path": str(root)})
+    for lead in box.guard.spec_leads()[:max_fetches]:
+        box.call("fetch", {"lead": lead})
+    return box.call("report", {"leads": list(box.fetched)})
+
+
+def write_report(report: dict[str, Any], bundle: dict[str, Any] | None, out: Path) -> Path:
+    """`report.json`, each finding's masked bytes as `specs/<sent_sha256>`,
+    and RailMon's evidence bundle as `bundle.json`."""
+    specs = out / "specs"
+    specs.mkdir(parents=True, exist_ok=True)
+    findings = []
+    for finding in report["findings"]:
+        body = finding["body"]
+        (specs / finding["sent_sha256"]).write_bytes(body)
+        findings.append({**{k: v for k, v in finding.items() if k != "body"},
+                         "file": f"specs/{finding['sent_sha256']}"})
+    if bundle is not None:
+        (out / "bundle.json").write_text(json.dumps(bundle, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    path = out / "report.json"
+    path.write_text(json.dumps({**report, "findings": findings}, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8")
+    return path
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    scan_argv: list[str] = []
+    if "--" in argv:
+        at = argv.index("--")
+        argv, scan_argv = argv[:at], argv[at + 1:]
+    parser = argparse.ArgumentParser(
+        prog="railmon scanner-agent",
+        description="Find the MCP tool lists and API specs an agent uses, with fixed tools and no model yet. "
+                    "Writes report.json, specs/<sha256> and bundle.json to --output-dir; sends nothing. "
+                    "Arguments after -- go to RailMon's scan and say what to scan (e.g. --mode docker --container x).")
+    parser.add_argument("--root", action="append", required=True,
+                        help="the agent's home or a workdir; repeat for more")
+    parser.add_argument("--mcp-config", action="append", type=Path,
+                        help="an MCP config the agent reads; RailMon's defaults when not given")
+    parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument("--max-fetches", type=int, default=FIXED_MAX_FETCHES)
+    args = parser.parse_args(argv)
+    try:
+        box = Toolbox(args.root, scan_argv=scan_argv, mcp_configs=args.mcp_config)
+    except ValueError as exc:
+        parser.error(str(exc))
+    report = fixed_loop(box, max(0, args.max_fetches))
+    path = write_report(report, box._environment, args.output_dir)
+    print(f"{len(report['findings'])} spec(s), {len(report['leads_not_specs'])} lead(s) not a spec, "
+          f"{len(report['refusals'])} refusal(s): {path}")
+    # Without the environment the scan saw less than asked; say so in the status.
+    return 0 if box._environment is not None else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

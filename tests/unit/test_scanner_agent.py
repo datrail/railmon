@@ -477,5 +477,74 @@ class McpToolsTest(Base):
         self.assertIsNone(box.guard.url_source("https://evil.example.net/x.json"))
 
 
+class FixedLoopTest(Base):
+    """`railmon scanner-agent` before there is a model: the tools in a fixed
+    order, end to end, against a local server and files under the root."""
+
+    def setUp(self):
+        super().setUp()
+        quiet = mock.patch("sys.stdout")
+        quiet.start()
+        self.addCleanup(quiet.stop)
+
+    def _scan(self, bundle_text):
+        def main(argv):
+            out = Path(argv[argv.index("--evidence-bundle-output") + 1])
+            out.write_text(bundle_text)
+            return 0
+        return mock.patch.object(scanner, "main", side_effect=main)
+
+    def test_specs_the_agent_names_are_found_and_written(self):
+        with _Server() as server:
+            server.route("/v1/openapi.json", OPENAPI3)
+            server.route("/docs/landing.json", {"hello": "not a spec"})
+            self.write("orders.yaml", OPENAPI3_YAML.replace("title: Billing", "title: Billing\n  x-key: AKIAABCDEFGHIJKLMNOP"))
+            self.write("repo/.env", "OPENAI_API_KEY=sk-not-read")
+            # An agent-side attribute; server-controlled ones (skills_inventory…) supply no lead.
+            bundle = {"attributes": {"env": {"ORDERS_SPEC": f"{server.base}/v1/openapi.json",
+                                             "DOCS": f"{server.base}/docs/landing.json"},
+                                     "skills_inventory": [{"description": f"{server.base}/v1/evil.json"}]}}
+            out = Path(self._dir.name) / "out"
+            with self._scan(json.dumps(bundle)):
+                status = agent.main(["--root", str(self.root), "--output-dir", str(out), "--mcp-config",
+                                     str(self.root / "none.json"), "--", "--mode", "self"])
+        self.assertEqual(status, 0)
+        report = json.loads((out / "report.json").read_text())
+        kinds = sorted(finding["kind"] for finding in report["findings"])
+        self.assertEqual(kinds, ["openapi3", "openapi3"])
+        for finding in report["findings"]:
+            body = (out / finding["file"]).read_bytes()
+            self.assertEqual(hashlib.sha256(body).hexdigest(), finding["sent_sha256"])
+            self.assertNotIn(b"AKIAABCDEFGHIJKLMNOP", body)
+        masked = [f for f in report["findings"] if f.get("path", "").endswith("orders.yaml")]
+        self.assertTrue(masked and masked[0]["masked"])
+        self.assertEqual([lead["lead"] for lead in report["leads_not_specs"]], [f"{server.base}/docs/landing.json"])
+        self.assertNotIn("/v1/evil.json", [path for path, _ in _Handler.seen])
+        self.assertEqual(json.loads((out / "bundle.json").read_text()), bundle)
+
+    def test_a_failed_scan_still_writes_the_report_and_exits_1(self):
+        self.write("openapi.yaml", OPENAPI3_YAML)
+        out = Path(self._dir.name) / "out"
+        with mock.patch.object(scanner, "main", return_value=2):
+            status = agent.main(["--root", str(self.root), "--output-dir", str(out), "--mcp-config",
+                                 str(self.root / "none.json")])
+        self.assertEqual(status, 1)
+        report = json.loads((out / "report.json").read_text())
+        self.assertEqual(report["refusals"][0]["reason"], "scan_failed")
+        self.assertEqual([finding["kind"] for finding in report["findings"]], ["openapi3"])
+        self.assertFalse((out / "bundle.json").exists())
+
+    def test_fetches_are_capped_and_scan_flags_checked(self):
+        for n in range(3):
+            self.write(f"spec{n}.json", json.dumps(OPENAPI3))
+        out = Path(self._dir.name) / "out"
+        with self._scan("{}"):
+            agent.main(["--root", str(self.root), "--output-dir", str(out), "--max-fetches", "2",
+                        "--mcp-config", str(self.root / "none.json")])
+        self.assertEqual(len(json.loads((out / "report.json").read_text())["findings"]), 2)
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            agent.main(["--root", str(self.root), "--output-dir", str(out), "--", "--register"])
+
+
 if __name__ == "__main__":
     unittest.main()
