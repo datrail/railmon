@@ -1,12 +1,12 @@
 # Contributing to RailMon
 
-RailMon is the runtime-interaction collector in
-[DatRail](https://github.com/datrail). It spawns AgentSight, pairs the HTTP it
-reconstructs into interactions, attributes each one to an agent from its
-`x-rail` ticket, and forwards them.
-
-Its `scan` and `skills` commands (formerly the separate RailScan) record an
-agent's static setup; the collector records what it actually did.
+RailMon is [DatRail](https://github.com/datrail)'s agent monitor. Its Rust
+collector spawns AgentSight, pairs the HTTP it reconstructs into
+interactions, attributes each one to an agent from its `x-rail` ticket, and
+forwards them: what the agent actually did. Its Python commands (`scan`,
+`skills`, `listen`, `files`, `openshell`, `forward`) record the agent's setup
+and what the process probe saw, and deliver them. The
+[README](README.md) maps them.
 
 ## What is ours and what is upstream's
 
@@ -14,9 +14,8 @@ Read this before proposing a change, because it decides where a fix belongs.
 
 The hard part — reconstructing HTTP from raw SSL reads and writes, SSE
 reassembly, gzip, chunked transfer-encoding, truncation, credential redaction —
-is **AgentSight's**, consumed as the `agentsight-capture` library. RailMon used
-to carry its own 786-line implementation of that; keeping a second copy in step
-with upstream was all cost.
+is **AgentSight's**, consumed as the `agentsight-capture` library. Keeping a
+second copy of it in step with upstream would be all cost.
 
 What is ours: **pairing** (by AgentSight's `http_exchange_id`, or a FIFO per
 `(pid, tid)` for a capture that names no connection), **attribution** (reading
@@ -66,7 +65,7 @@ capture and reads both outputs. A text rule lives twice, in
 ## Development
 
 ```bash
-make test          # cargo fmt --check, clippy -D warnings, cargo test, and the Python tools' checks and tests
+make test          # cargo fmt --check, clippy -D warnings, cargo test, and the Python checks and tests
 make fetch-agentsight   # only needed to run outside the container
 ```
 
@@ -91,8 +90,10 @@ actual schema — not against what the code currently does.
 - One coherent change per pull request; the message says *why*.
 - Branch from `master`, **sign off your commits** (`git commit -s`,
   [DCO](https://developercertificate.org/)), no CLA.
-- CI runs `make test` and builds the image (amd64 on a pull request; both
-  architectures on a release tag). Both jobs are required checks.
+- CI runs `make test` (the `test` job) and builds and tests the image (the
+  `image` job: amd64 on a pull request, both architectures on a release tag),
+  beside the scan-sidecar image and the GKE chart. `test` and `image` are
+  required checks.
 - A maintainer reviews the pull request's head commit and records the result
   as the `rail-review` status on that commit. It is a required check: a pull
   request merges only once it passes, and every new push needs a new review.

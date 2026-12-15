@@ -2247,7 +2247,7 @@ def try_build_verified_bundle(
     except ScannerError as exc:
         if unsanitized_raises and isinstance(exc, SanitizationError):
             raise
-        print(f"agent-environment-scanner: {exc}", file=sys.stderr)
+        print(f"railmon scan: {exc}", file=sys.stderr)
         return None
 
 
@@ -2328,7 +2328,7 @@ def reuse_unchanged_bundle(bundle: dict[str, Any], agent_key: str | None = None)
     previous = _previous_bundles.get(scope)
     if previous is not None and previous[0] == fingerprint:
         print(
-            f"[agent-environment-scanner] evidence bundle unchanged since {previous[1].get('collected_at')}; "
+            f"[railmon scan] evidence bundle unchanged since {previous[1].get('collected_at')}; "
             f"reusing bundle_id={previous[1].get('bundle_id')}",
             file=sys.stderr,
         )
@@ -2369,7 +2369,7 @@ def write_evidence_bundle(
         bundle = build_verified_bundle(args, context, payload, identity)
         store_json(path, bundle, args.compact)
     except ScannerError as exc:
-        print(f"agent-environment-scanner: {exc}", file=sys.stderr)
+        print(f"railmon scan: {exc}", file=sys.stderr)
         return False
-    print(f"[agent-environment-scanner] evidence bundle: {path}", file=sys.stderr)
+    print(f"[railmon scan] evidence bundle: {path}", file=sys.stderr)
     return True

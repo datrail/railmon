@@ -4,15 +4,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# The Compose service ships beside this script (examples/nemoclaw/). An
-# agent-hardening checkout named by RAIL_AGENT_HARDENING_ROOT is still honoured,
-# but that repository is deprecated and no longer needed.
-if [[ -n "${RAIL_AGENT_HARDENING_ROOT:-}" ]]; then
-  echo "run-nemoclaw: RAIL_AGENT_HARDENING_ROOT is deprecated; the Compose file now ships in $SCRIPT_DIR/examples/nemoclaw" >&2
-  EXAMPLE_DIR="$RAIL_AGENT_HARDENING_ROOT/nemoclaw"
-else
-  EXAMPLE_DIR="$SCRIPT_DIR/examples/nemoclaw"
-fi
+# The Compose service ships beside this script (examples/nemoclaw/).
+EXAMPLE_DIR="$SCRIPT_DIR/examples/nemoclaw"
 OUTPUT_DIR="$EXAMPLE_DIR/output"
 OUTPUT_FILE="$OUTPUT_DIR/nemoclaw-skills.json"
 

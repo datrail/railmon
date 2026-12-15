@@ -1,4 +1,4 @@
-# Agent Environment Scanner
+# railmon scan
 
 Scans a running agent environment and writes a feature file, an evidence
 bundle, and a registration payload in rail-center's `RegisterAgentRequest`
@@ -96,7 +96,7 @@ With `--interval`, an unchanged scan re-sends the previous scan's bytes
 anything again:
 
 ```text
-[agent-environment-scanner] registered with rail-center: HTTP 200 agent_id=<id> bundle=duplicate state_file=.rail/railmon/registration.json
+[railmon scan] registered with rail-center: HTTP 200 agent_id=<id> bundle=duplicate state_file=.rail/railmon/registration.json
 ```
 
 A v1 bundle names no agent key, so a single scan with `--agent-key` (or
@@ -164,11 +164,12 @@ By default, Rail Center's response is stored at:
 .rail/railmon/registration.json
 ```
 
-(RailScan wrote it to `.datrail/rail-guardian/registration.json`. Where that
-directory exists and `.rail/railmon/registration.json` does not, the scanner
-keeps using the old location and prints a deprecation note; the feature file
-and evidence bundle below follow the same rule for `.rail/railscan/`. Move the
-files, or set the path explicitly, to finish the move.)
+(A working directory that has RailScan's `.datrail/rail-guardian/` and no
+`.rail/railmon/registration.json` keeps using
+`.datrail/rail-guardian/registration.json`, with a deprecation note on
+stderr; the feature file and evidence bundle below do the same with
+`.rail/railscan/`. Move the files, or set the path explicitly, to use the
+default.)
 
 The stored file contains, beside `registered_at`, `center_url`,
 `registration_url`, `status`, a `request_summary` (of this scan's payload) and
@@ -459,7 +460,7 @@ bundle leaves with:
 The scanner writes one line as it starts, which says what it runs under:
 
 ```text
-agent-environment-scanner: sanitization is on; policy: the default policy
+railmon scan: sanitization is on; policy: the default policy
 ```
 
 ### What is sanitized, where, and how
@@ -490,7 +491,7 @@ attributes, to `sandbox.attributes` and to each `agents[].attributes`.
 
 The capture applies these to a record of a conversation with a model, before
 the record is written or sent
-([Sanitized conversation text](../../README.md#sanitized-conversation-text)).
+([Sanitized conversation text](../../docs/collector.md#sanitized-conversation-text)).
 
 | What | Where in the record | What happens with no setting | Written as | What changes it |
 | --- | --- | --- | --- | --- |
@@ -506,7 +507,7 @@ record as captured: the tool definitions, encoded data, a personal value in
 a tool call's arguments or under a member of another name, a reply that was
 streamed or did not parse, and a whole request the collector could not
 parse.
-[Sanitized conversation text](../../README.md#sanitized-conversation-text)
+[Sanitized conversation text](../../docs/collector.md#sanitized-conversation-text)
 has that list in full, under "What the step leaves in a model conversation".
 [`python/rail_sanitize`](../../python/rail_sanitize/README.md#the-text-rules)
 says how each of the five kinds has to be written to be found.
@@ -554,7 +555,7 @@ nothing else:
 and `lookup_file`; the other members are for RailMon's capture.
 `free_text_detection` is one of those: `"enabled": false` turns off the step
 that sanitizes the text of a model conversation in each record
-([Sanitized conversation text](../../README.md#sanitized-conversation-text)),
+([Sanitized conversation text](../../docs/collector.md#sanitized-conversation-text)),
 and the `person` class, where a file keeps it, has that step leave the four
 personal kinds as it has the scanner leave the git name and email. The
 scanner checks `free_text_detection` as the capture does, so that a file
@@ -698,7 +699,7 @@ others.
 
 - The records `railmon collect` captures and `forward` sends, but for the
   text of a model conversation, which the capture sanitizes on its own
-  ([Sanitized conversation text](../../README.md#sanitized-conversation-text)).
+  ([Sanitized conversation text](../../docs/collector.md#sanitized-conversation-text)).
   Of this policy the capture reads `classes.person` and
   `free_text_detection.enabled`, and no other class changes a record.
   `forward` sends a capture file's records as the file holds them.
@@ -779,7 +780,7 @@ query parameter.
 
 RailDash refuses this route without its local write token, loopback or not.
 Set `RAIL_RAILDASH_TOKEN` to RailDash's token (its `RAILDASH_TOKEN`, else its
-persisted `<db path>.token`; see the variable table in the top-level README)
+persisted `<db path>.token`; see [the variable table](../../docs/configuration.md))
 and it is sent as `X-RailDash-Token`; there is deliberately no flag for it,
 so the token stays out of `ps` output. `--auth-mode`/`RAIL_AUTH_MODE` does
 not apply to this target: those credentials are Rail Center's, and RailDash
@@ -848,7 +849,7 @@ PID namespace with `--pidns-of`, its events written by
 `app/listen/agentsight_adapter.py` in the lines of
 [`listensnoop`](https://github.com/datrail/ebpf-tls-tap#listening-sockets),
 whose own files the scanner reads too. The
-[top-level README](../../README.md#listening-sockets) has the two-container
+[sensors page](../../docs/sensors.md#listening-sockets) has the two-container
 deployment. Without the image, run the adapter with AgentSight on `PATH`
 (`make fetch-agentsight`):
 
@@ -969,7 +970,7 @@ What the sandbox actually read, wrote and ran, as the kernel saw it.
 file for a kind of access, from the same AgentSight probe as `railmon
 listen`, written in the lines of
 [`filesnoop`](https://github.com/datrail/ebpf-tls-tap#file-opens). The
-[top-level README](../../README.md#opened-files) has the deployment, which is
+[sensors page](../../docs/sensors.md#opened-files) has the deployment, which is
 the listener one. Without the image, run the adapter with `--mode files`, as
 for listeners above.
 
@@ -1041,7 +1042,7 @@ the listeners, it only changes when a file is opened in a new way:
   `inputs_attempted.file_content` says whether the results were reached,
   and v2's `window.ignore` lists both fields. Off, the default, the entries,
   the method and `inputs_attempted` are byte for byte as before. See the
-  [top-level README](../../README.md#what-a-written-file-holds-rail_file_content);
+  [sensors page](../../docs/sensors.md#what-a-written-file-holds-rail_file_content);
 
 The attribute is:
 
@@ -1594,7 +1595,7 @@ its own, only its tools:
 
 A server whose `url` is `http://` and gives no usable answer (anything but
 401 or 403) is asked again at the same URL over `https://` (DR-378), and what
-that ask reached is its answer. A proxy such as DatRail Proxy can upgrade the
+that ask reached is its answer. A proxy such as RailGuard's can upgrade the
 agent's own call to HTTPS for a server that accepts nothing else. The API spec
 probe asks such an origin over https the same way, when its first path gets no
 answer or a 400. The bundle names the server and the origin as the config

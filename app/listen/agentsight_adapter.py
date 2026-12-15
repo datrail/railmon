@@ -4,7 +4,7 @@
 `railmon listen` and `railmon files` run AgentSight this way by default
 since AgentSight v1.0.35, the first release with the `--pidns-of` scope and
 streamed liveness (eunomia-bpf/agentsight#237) and nested PID namespaces
-kept (#238); see the README.
+kept (#238); see docs/sensors.md.
 
 `agentsight debug process -- -m 0 --pidns-of PID --trace-net --heartbeat N`
 prints one JSON line per probe event, either raw (`{"event": ...}`) or

@@ -4,15 +4,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# The Compose service ships beside this script (examples/openclaw/). An
-# agent-hardening checkout named by RAIL_AGENT_HARDENING_ROOT is still honoured,
-# but that repository is deprecated and no longer needed.
-if [[ -n "${RAIL_AGENT_HARDENING_ROOT:-}" ]]; then
-  echo "run-openclaw: RAIL_AGENT_HARDENING_ROOT is deprecated; the Compose file now ships in $SCRIPT_DIR/examples/openclaw" >&2
-  EXAMPLE_DIR="$RAIL_AGENT_HARDENING_ROOT/openclaw"
-else
-  EXAMPLE_DIR="$SCRIPT_DIR/examples/openclaw"
-fi
+# The Compose service ships beside this script (examples/openclaw/).
+EXAMPLE_DIR="$SCRIPT_DIR/examples/openclaw"
 OUTPUT_DIR="$EXAMPLE_DIR/output"
 OUTPUT_FILE="$OUTPUT_DIR/openclaw-skills.json"
 

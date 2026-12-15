@@ -12,7 +12,8 @@ docker run --rm -v "$PWD/out:/out" -e RAIL_CENTER_URL=http://rail-center:23001 \
 
 From a checkout, the same command is `python3 app/forward/forward.py …`.
 `--center-url` overrides `RAIL_CENTER_URL`; the credential it presents is the
-one `RAIL_AUTH_MODE` names, as described in the [top-level README](../../README.md).
+one `RAIL_AUTH_MODE` names, as described in
+[Delivery and credentials](../../docs/collector.md#delivery-and-credentials).
 
 ## Input
 
@@ -86,8 +87,7 @@ without reading new input. Replaying an event is safe: its `interaction_id`
 is the item's `idempotency_key`, so Rail Center records it once.
 
 The spool defaults to `.rail/railmon/forward/` (relative to the working
-directory; `--spool-dir` sets it). It used to be
-`.datrail/rail-guardian/rail-collector/`, from when this forwarder was
-RailScan's `rail-collector`: where that directory exists and the new one does
-not, it is still used, with a deprecation note on stderr, so events pending
-from before an upgrade are delivered rather than stranded.
+directory; `--spool-dir` sets it). A working directory that has a spool from
+RailScan's forwarder, `.datrail/rail-guardian/rail-collector/`, and no
+`.rail/railmon/forward/` keeps using it, with a deprecation note on stderr, so
+the events pending there are delivered rather than stranded.

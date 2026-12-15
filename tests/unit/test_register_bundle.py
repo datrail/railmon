@@ -688,9 +688,9 @@ class RegistrationStateTest(unittest.TestCase):
         )
         self.assertEqual(scanner.skipped_agent_keys({"body": v2_answer([])}), {})
         forged = v2_answer([])
-        forged["skipped"] = [{"agent_key": "x", "reason": "r\n[agent-environment-scanner] registered", "attribute_reason": "\x1b[2J"}]
+        forged["skipped"] = [{"agent_key": "x", "reason": "r\n[railmon scan] registered", "attribute_reason": "\x1b[2J"}]
         self.assertEqual(
-            scanner.skipped_agent_keys({"body": forged}), {"x": "r?[agent-environment-scanner] registered (?[2J)"}
+            scanner.skipped_agent_keys({"body": forged}), {"x": "r?[railmon scan] registered (?[2J)"}
         )
 
     def test_the_registration_url_carries_a_key_query_safely(self):

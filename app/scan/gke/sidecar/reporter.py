@@ -94,7 +94,7 @@ class _Pending:
 
 
 def _log(message: str) -> None:
-    print(f"[agent-environment-scanner] {message}", file=sys.stderr)
+    print(f"[railmon scan] {message}", file=sys.stderr)
 
 
 class Reporter:

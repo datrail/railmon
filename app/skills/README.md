@@ -125,10 +125,6 @@ installing plugin runtime dependencies. Override the delay when needed:
 SKILL_SCANNER_STARTUP_DELAY=15 app/skills/run-openclaw.sh
 ```
 
-The Compose files used to come from a separate agent-hardening checkout named
-by `RAIL_AGENT_HARDENING_ROOT`. That repository is deprecated and the files now
-ship here; the variable is still honoured, with a deprecation note.
-
 Manual equivalent:
 
 ```bash

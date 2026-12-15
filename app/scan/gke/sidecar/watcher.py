@@ -90,7 +90,7 @@ LOG_MAX_NAMES = 5
 
 HEALTH_FILE_ENV = "RAIL_HEALTH_FILE"
 DEFAULT_HEALTH_FILE = Path("/tmp/railmon-health.json")
-LOG_PREFIX = "[agent-environment-scanner] watcher:"
+LOG_PREFIX = "[railmon scan] watcher:"
 AGENT_PROCESS = "the agent's process"
 
 
