@@ -13,6 +13,10 @@ Each PR adds its line under `## Unreleased`.
 
 ## Unreleased
 
+### Added
+
+- The scanner agent's fixed tools, in `app/scan/scanner_agent.py` (DR-385, step 1 of railxia/docs `design/2026-12-15-scanner-agent`). They are `list_dir`, `read_file`, `agent_environment`, `mcp_tools`, `fetch` and `report`, with the lead guard and the masking. Nothing calls the module yet, so the scan, the bundle and the rule pack are unchanged.
+
 ### Changed
 
 - The README is a short user page; its reference is in `docs/collector.md`, `docs/sensors.md` and `docs/configuration.md` (DR-380). The scanner's, forwarder's and skills scanner's log lines start with `railmon scan`, `[railmon forward]` and `railmon skills`, where they started with `agent-environment-scanner`, `[rail-collector]` and `skills-scanner`; the skills inventory's `"scanner": "skills-scanner"` is unchanged.

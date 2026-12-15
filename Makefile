@@ -38,6 +38,7 @@ test-python:
 		app/scan/evidence_bundle.py \
 		app/scan/compose_evidence_bundle_v2.py \
 		app/scan/egress_containment.py \
+		app/scan/scanner_agent.py \
 		app/scan/gke/sidecar/reporter.py \
 		app/scan/container_ref.py \
 		app/scan/sanitize.py \

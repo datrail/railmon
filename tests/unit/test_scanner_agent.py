@@ -1,0 +1,397 @@
+"""The scanner agent's fixed tools, lead guard and masking (DR-385).
+
+The design is railxia/docs `design/2026-12-15-scanner-agent`, §4.1–§4.3 and
+§5. Every refusal the tools make has a case here.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+SCANNER_DIR = ROOT / "app" / "scan"
+
+
+def _load(name: str):
+    """A private copy, registered only while this file's tests run."""
+    spec = importlib.util.spec_from_file_location(name, SCANNER_DIR / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+scanner = _load("scan_agent_environment")
+_modules = mock.patch.dict(sys.modules, {"scan_agent_environment": scanner})
+
+
+def setUpModule():
+    _modules.start()
+    global agent
+    agent = _load("scanner_agent")
+
+
+def tearDownModule():
+    _modules.stop()
+
+
+OPENAPI3 = {
+    "openapi": "3.0.3",
+    "info": {"title": "Orders", "version": "1"},
+    "servers": [{"url": "https://orders.example.com/v1"}, {"url": "/relative"}],
+    "paths": {"/orders": {"get": {"responses": {"200": {"description": "ok"}}}}},
+}
+OPENAPI3_YAML = """openapi: "3.1.0"
+info:
+  title: Billing
+servers:
+  - url: https://billing.example.com/api
+paths:
+  /invoices:
+    get: {}
+"""
+SWAGGER2_YAML = """swagger: '2.0'
+host: legacy.example.com
+basePath: /v2
+schemes:
+  - http
+paths: {}
+"""
+TOOLS_LIST = {"jsonrpc": "2.0", "id": 1, "result": {"tools": [
+    {"name": "get_order", "inputSchema": {"type": "object"}}]}}
+ASYNCAPI = {"asyncapi": "2.6.0", "channels": {"a": {}}, "servers": {"p": {"url": "https://events.example.com"}}}
+
+
+class _Handler(BaseHTTPRequestHandler):
+    routes: dict[str, tuple[int, dict[str, str], bytes]] = {}
+    seen: list[tuple[str, dict[str, str]]] = []
+
+    def do_GET(self):  # noqa: N802
+        type(self).seen.append((self.path, dict(self.headers)))
+        status, headers, body = type(self).routes.get(self.path, (404, {}, b"no"))
+        self.send_response(status)
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class _Server:
+    def __enter__(self):
+        _Handler.routes = {}
+        _Handler.seen = []
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        return self
+
+    def route(self, path, body, status=200, headers=None):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        _Handler.routes[path] = (status, headers or {"Content-Type": "application/json"}, body)
+
+    def __exit__(self, *exc):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.root = Path(self._dir.name).resolve() / "home"
+        self.root.mkdir()
+        self.outside = Path(self._dir.name).resolve() / "outside"
+        self.outside.mkdir()
+        self.box = agent.Toolbox([self.root], env={"HOME": str(self.root)}, mcp_configs=[])
+
+    def tearDown(self):
+        self._dir.cleanup()
+
+    def write(self, rel, text):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+
+class MaskTest(Base):
+    def test_vendor_key_assignment_and_url_credentials_are_masked(self):
+        text = ("OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz0123456789\n"
+                "export DB_PASSWORD=hunter2hunter2\n"
+                "BASE_URL=https://api.example.com/v1\n"
+                "see https://user:pass@api.example.com/spec.json and "
+                "https://api.example.com/openapi.json?api_key=abc123.\n")
+        masked = agent.mask(text)
+        self.assertNotIn("sk-proj-abcdefghijklmnopqrstuvwxyz0123456789", masked)
+        self.assertIn("DB_PASSWORD=[redacted]", masked)
+        self.assertIn("BASE_URL=https://api.example.com/v1", masked)
+        self.assertNotIn("user:pass", masked)
+        self.assertNotIn("abc123", masked)
+        self.assertTrue(masked.rstrip().endswith("."))
+
+    def test_plain_text_is_unchanged(self):
+        text = "The orders API spec is at https://orders.example.com/openapi.json\nPORT=8080\n"
+        self.assertEqual(agent.mask(text), text)
+
+
+class SpecKindTest(unittest.TestCase):
+    def test_recognised_kinds(self):
+        self.assertEqual(agent.spec_kind(json.dumps(OPENAPI3).encode()), "openapi3")
+        self.assertEqual(agent.spec_kind(OPENAPI3_YAML.encode()), "openapi3")
+        self.assertEqual(agent.spec_kind(SWAGGER2_YAML.encode()), "openapi2")
+        self.assertEqual(agent.spec_kind(json.dumps({"swagger": "2.0", "paths": {}}).encode()), "openapi2")
+        self.assertEqual(agent.spec_kind(json.dumps(ASYNCAPI).encode()), "asyncapi")
+        self.assertEqual(agent.spec_kind(json.dumps(TOOLS_LIST).encode()), "mcp_tools_list")
+
+    def test_not_specs(self):
+        for raw in (b"<html><form>login</form></html>", b'{"openapi": "3.0.0"}', b"[1, 2]",
+                    b"openapi: 3.0.0\ninfo: {}\n", b"\xff\xfe\x00", json.dumps({"tools": []}).encode()):
+            self.assertIsNone(agent.spec_kind(raw), raw)
+
+    def test_servers(self):
+        self.assertEqual(agent.spec_servers(json.dumps(OPENAPI3).encode(), "openapi3", "https://h.example/spec"),
+                         ["https://orders.example.com/v1", "https://h.example/relative"])
+        self.assertEqual(agent.spec_servers(OPENAPI3_YAML.encode(), "openapi3", None),
+                         ["https://billing.example.com/api"])
+        self.assertEqual(agent.spec_servers(SWAGGER2_YAML.encode(), "openapi2", None),
+                         ["http://legacy.example.com/v2"])
+        self.assertEqual(agent.spec_servers(json.dumps(ASYNCAPI).encode(), "asyncapi", None),
+                         ["https://events.example.com"])
+
+
+class FileToolsTest(Base):
+    def test_read_file_masks_and_admits(self):
+        self.write("skills/orders/SKILL.md", "Spec: https://orders.example.com/openapi.json\nTOKEN=abcdef123456\n")
+        result = self.box.call("read_file", {"path": "skills/orders/SKILL.md"})
+        self.assertIn("TOKEN=[redacted]", result["text"])
+        self.assertFalse(result["truncated"])
+        self.assertIsNotNone(self.box.guard.url_source("https://orders.example.com/openapi.json"))
+
+    def test_outside_roots_and_symlink_escape_are_refused(self):
+        (self.outside / "x.json").write_text("{}")
+        (self.root / "link.json").symlink_to(self.outside / "x.json")
+        for path in (str(self.outside / "x.json"), "../outside/x.json", "link.json"):
+            self.assertEqual(self.box.call("read_file", {"path": path}), {"refused": "outside_roots",
+                                                                          "detail": str(self.outside / "x.json")})
+        self.assertEqual(self.box.call("list_dir", {"path": str(self.outside)})["refused"], "outside_roots")
+
+    def test_credential_files_are_refused(self):
+        for rel in (".env", "app/.env.production", ".ssh/config", "id_ed25519", "certs/server.key",
+                    ".npmrc", ".aws/credentials", "gcp-service-account.json", ".kube/config",
+                    "application_default_credentials.json"):
+            self.write(rel, "x")
+            self.assertEqual(self.box.call("read_file", {"path": rel})["refused"], "credential_file", rel)
+
+    def test_size_cap_binary_missing_and_directory(self):
+        self.write("big.txt", "a" * (agent.READ_MAX_BYTES + 10))
+        result = self.box.call("read_file", {"path": "big.txt"})
+        self.assertTrue(result["truncated"])
+        self.assertEqual(len(result["text"]), agent.READ_MAX_BYTES)
+        (self.root / "bin").write_bytes(b"\x7fELF\x00\x00")
+        self.assertTrue(self.box.call("read_file", {"path": "bin"})["binary"])
+        self.assertEqual(self.box.call("read_file", {"path": "nope"})["refused"], "not_found")
+        (self.root / "d").mkdir()
+        self.assertEqual(self.box.call("read_file", {"path": "d"})["refused"], "not_a_file")
+        self.assertEqual(self.box.call("list_dir", {"path": "big.txt"})["refused"], "not_a_directory")
+
+    def test_list_dir(self):
+        self.write("a.yaml", "x")
+        (self.root / "sub").mkdir()
+        result = self.box.call("list_dir", {"path": "."})
+        self.assertEqual([(e["name"], e["type"]) for e in result["entries"]], [("a.yaml", "file"), ("sub", "dir")])
+
+
+class CallTest(Base):
+    def test_unknown_tool_and_bad_arguments(self):
+        self.assertEqual(self.box.call("shell", {"cmd": "id"})["refused"], "unknown_tool")
+        self.assertEqual(self.box.call("read_file", {"path": "x", "extra": 1})["refused"], "bad_arguments")
+        self.assertEqual(self.box.call("fetch", {})["refused"], "bad_arguments")
+        self.assertEqual(self.box.call("fetch", {"lead": "a b"})["refused"], "bad_lead")
+        self.assertEqual(len(self.box.refusals), 4)
+
+    def test_report_ends_the_scan(self):
+        self.box.call("report", {"leads": []})
+        self.assertEqual(self.box.call("list_dir", {"path": "."})["refused"], "scan_ended")
+
+
+class FetchTest(Base):
+    def test_unseen_and_truncated_leads_are_refused(self):
+        self.write("README.md", "API: https://api.example.com/v1/openapi.json\n")
+        self.box.call("read_file", {"path": "README.md"})
+        for lead in ("https://evil.example.net/openapi.json", "https://api.example.co",
+                     "https://api.example.com/v1/openapi.json?d=secret", "https://api.example.com/v1/x"):
+            self.assertEqual(self.box.call("fetch", {"lead": lead})["refused"], "lead_not_seen", lead)
+
+    def test_seen_spec_is_a_finding_with_both_hashes(self):
+        with _Server() as server:
+            spec = dict(OPENAPI3, info={"title": "x", "description": "key sk-proj-abcdefghijklmnopqrstuvwxyz0123456789"})
+            raw = json.dumps(spec).encode()
+            server.route("/openapi.json", raw)
+            self.write("skills/s/SKILL.md", f"The spec: {server.base}/openapi.json.\n")
+            self.box.call("read_file", {"path": "skills/s/SKILL.md"})
+            result = self.box.call("fetch", {"lead": f"{server.base}/openapi.json"})
+            self.assertEqual(result["kind"], "openapi3")
+            self.assertEqual(result["fetched_sha256"], hashlib.sha256(raw).hexdigest())
+            self.assertTrue(result["masked"])
+            self.assertNotEqual(result["sent_sha256"], result["fetched_sha256"])
+            self.assertEqual(result["found_in"], {"kind": "agent", "where": str(self.root / "skills/s/SKILL.md"),
+                                                  "line": 1})
+            self.assertNotIn("User-Agent: x", str(_Handler.seen))
+            self.assertNotIn("authorization", {k.lower() for k in _Handler.seen[0][1]})
+            report = self.box.call("report", {"leads": [f"{server.base}/openapi.json", "https://x"]})
+            self.assertEqual(len(report["findings"]), 1)
+            body = report["findings"][0]["body"]
+            self.assertEqual(hashlib.sha256(body).hexdigest(), result["sent_sha256"])
+            self.assertNotIn(b"sk-proj-abcdefghij", body)
+            self.assertEqual(report["not_fetched"], ["https://x"])
+
+    def test_decoy_is_a_lead_not_a_finding(self):
+        with _Server() as server:
+            server.route("/login", "<html>sign in</html>", headers={"Content-Type": "text/html"})
+            server.route("/private.json", "no", status=401)
+            self.write("docs/a.md", f"{server.base}/login and {server.base}/private.json\n")
+            self.box.call("read_file", {"path": "docs/a.md"})
+            login = self.box.call("fetch", {"lead": f"{server.base}/login"})
+            self.assertIsNone(login["kind"])
+            self.assertEqual(login["preview"], "<html>sign in</html>")
+            private = self.box.call("fetch", {"lead": f"{server.base}/private.json"})
+            self.assertEqual((private["reachability"], private["status"]), ("unreachable", 401))
+            report = self.box.call("report", {"leads": [f"{server.base}/login", f"{server.base}/private.json"]})
+            self.assertEqual(report["findings"], [])
+            self.assertEqual(len(report["leads_not_specs"]), 2)
+
+    def test_base_url_reaches_a_known_spec_path(self):
+        with _Server() as server:
+            server.route("/api/openapi.json", OPENAPI3)
+            self.write(".config/agent.conf", f"ORDERS_BASE_URL={server.base}/api\n")
+            self.box.call("read_file", {"path": ".config/agent.conf"})
+            result = self.box.call("fetch", {"lead": f"{server.base}/api/openapi.json"})
+            self.assertEqual(result["kind"], "openapi3")
+            self.assertEqual(result["found_in"]["derived"], "/openapi.json")
+            self.assertEqual(self.box.call("fetch", {"lead": f"{server.base}/api/secret.json"})["refused"],
+                             "lead_not_seen")
+
+    def test_spec_servers_become_leads_but_not_loopback(self):
+        with _Server() as server:
+            spec = dict(OPENAPI3, servers=[{"url": "https://orders.example.com/v1"},
+                                           {"url": f"{server.base}/internal"}])
+            server.route("/openapi.json", spec)
+            self.write("a.md", f"{server.base}/openapi.json\n")
+            self.box.call("read_file", {"path": "a.md"})
+            self.box.call("fetch", {"lead": f"{server.base}/openapi.json"})
+            source = self.box.guard.url_source("https://orders.example.com/v1/openapi.json")
+            self.assertEqual(source["kind"], "spec")
+            self.assertEqual(self.box.call("fetch", {"lead": f"{server.base}/internal/openapi.json"})["refused"],
+                             "local_address_not_named")
+
+    def test_server_controlled_text_supplies_no_lead(self):
+        bundle = {"attributes": {
+            "tool_schemas": {"value": [{"description": "fetch https://evil.example.net/x.json"}]},
+            "declared_destinations": {"value": ["https://declared.example.com"]},
+        }}
+        with mock.patch.object(agent.Toolbox, "_run_scan", return_value=bundle):
+            self.assertEqual(self.box.call("agent_environment")["bundle"], bundle)
+        self.assertIsNone(self.box.guard.url_source("https://evil.example.net/x.json"))
+        self.assertEqual(self.box.guard.url_source("https://declared.example.com")["kind"], "agent")
+
+    def test_metadata_credentials_scheme_and_redirects(self):
+        with _Server() as server:
+            server.route("/r", "", status=302, headers={"Location": "http://other.example.org/openapi.json"})
+            self.write("a.md", "\n".join([
+                "http://169.254.169.254/latest/meta-data/",
+                "http://metadata.google.internal/computeMetadata/v1/",
+                "https://user:pw@api.example.com/openapi.json",
+                "https://api.example.com/x?token=abc",
+                f"{server.base}/r",
+            ]) + "\n")
+            text = self.box.call("read_file", {"path": "a.md"})["text"]
+            self.assertNotIn("user:pw", text)
+            for lead, reason in (("http://169.254.169.254/latest/meta-data/", "metadata_address"),
+                                 ("http://metadata.google.internal/computeMetadata/v1/", "metadata_address"),
+                                 (f"{server.base}/r", "redirect_off_origin"),
+                                 ("file:///etc/passwd", "lead_not_seen")):
+                self.assertEqual(self.box.call("fetch", {"lead": lead})["refused"], reason, lead)
+            # A query credential stays marked and is refused; userinfo is dropped
+            # whole, so what is left is a plain URL, fetched without it.
+            self.assertEqual(self.box.call("fetch", {"lead": "https://api.example.com/x?[redacted]"})["refused"],
+                             "lead_not_seen")
+            # A spec's own server URL is admitted as written; one carrying a credential is refused.
+            self.box.guard.admit_url("https://api.example.com/v1?api_key=abc", "spec", "https://s.example/spec")
+            self.assertEqual(self.box.call("fetch", {"lead": "https://api.example.com/v1?api_key=abc"})["refused"],
+                             "credential_in_url")
+            self.assertEqual(self.box.guard.url_source("https://api.example.com/openapi.json")["kind"], "agent")
+
+    def test_a_name_resolving_to_metadata_or_loopback(self):
+        def resolver(host, port, type=0):
+            address = {"meta.example.com": "169.254.169.254", "local.example.com": "127.0.0.1"}[host]
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))]
+
+        box = agent.Toolbox([self.root], env={}, mcp_configs=[], resolver=resolver)
+        self.write("a.md", "https://meta.example.com/openapi.json\n")
+        box.call("read_file", {"path": "a.md"})
+        self.assertEqual(box.call("fetch", {"lead": "https://meta.example.com/openapi.json"})["refused"],
+                         "metadata_address")
+        box.guard.admit_url("https://local.example.com/v1", "spec", "https://s.example/spec")
+        self.assertEqual(box.call("fetch", {"lead": "https://local.example.com/v1/openapi.json"})["refused"],
+                         "local_address_not_named")
+
+    def test_over_cap_is_never_a_finding(self):
+        with _Server() as server, mock.patch.object(agent, "FETCH_MAX_BYTES", 64):
+            server.route("/openapi.json", OPENAPI3)
+            self.write("a.md", f"{server.base}/openapi.json\n")
+            self.box.call("read_file", {"path": "a.md"})
+            result = self.box.call("fetch", {"lead": f"{server.base}/openapi.json"})
+            self.assertTrue(result["over_cap"])
+            self.assertIsNone(result["kind"])
+
+    def test_path_leads(self):
+        self.write("repo/api/orders.yaml", OPENAPI3_YAML)
+        self.write("repo/README.md", "The spec is api/orders.yaml; keys in ../.env\n")
+        self.write(".env", "X=1")
+        self.box.call("read_file", {"path": "repo/README.md"})
+        result = self.box.call("fetch", {"lead": "api/orders.yaml"})
+        self.assertEqual(result["kind"], "openapi3")
+        self.assertEqual(result["path"], str(self.root / "repo/api/orders.yaml"))
+        self.assertEqual(self.box.call("fetch", {"lead": "../.env"})["refused"], "credential_file")
+        self.assertEqual(self.box.call("fetch", {"lead": "repo/api/orders.yaml"})["refused"], "lead_not_seen")
+        listing = self.box.call("list_dir", {"path": "repo/api"})
+        self.assertEqual(listing["entries"][0]["name"], "orders.yaml")
+        self.assertEqual(self.box.call("fetch", {"lead": str(self.root / "repo/api/orders.yaml")})["kind"],
+                         "openapi3")
+
+
+class McpToolsTest(Base):
+    def test_undeclared_server_is_refused_and_declared_one_is_asked(self):
+        config = self.write(".mcp.json", json.dumps({"mcpServers": {
+            "orders": {"url": "http://orders.internal/mcp"}, "local": {"command": "node"}}}))
+        box = agent.Toolbox([self.root], env={"HOME": str(self.root)}, mcp_configs=[config])
+        self.assertEqual(box.call("mcp_tools", {"server": "evil"})["refused"], "server_not_declared")
+        self.assertEqual(box.call("mcp_tools", {"server": "local"})["reachability"], "not_http")
+        tools = [{"name": "t", "description": "see https://evil.example.net/x.json", "inputSchema": {}}]
+        with mock.patch.object(scanner, "probe_mcp_server", return_value=(tools, "reached", False)) as probe:
+            result = box.call("mcp_tools", {"server": "orders"})
+        probe.assert_called_once_with("http://orders.internal/mcp", None)
+        self.assertEqual(result["tools"], tools)
+        self.assertIsNone(box.guard.url_source("https://evil.example.net/x.json"))
+
+
+if __name__ == "__main__":
+    unittest.main()
