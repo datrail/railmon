@@ -584,6 +584,51 @@ class McpToolsTest(Base):
         self.assertIsNone(box.guard.url_source("https://evil.example.net/x.json"))
 
 
+class HarnessServersTest(Base):
+    """A harness keeps its MCP servers in its own files, which RailMon's scan
+    reads outside pod mode only as a .mcp.json: the scanner agent reads them
+    under the roots and lists their tools."""
+
+    def test_each_harness_file_under_the_roots_declares_its_servers(self):
+        self.write(".openclaw/openclaw.json", json.dumps({"mcp": {"servers": {
+            "crm": {"url": "http://crm.internal/mcp", "transport": "streamable-http",
+                    "headers": {"Authorization": "Bearer not-sent"}}}}}))
+        self.write(".claude.json", json.dumps({"mcpServers": {"billing": {"type": "http", "url": "http://billing.internal/mcp"}}}))
+        self.write(".codex/config.toml", '[mcp_servers.tickets]\nurl = "http://tickets.internal/mcp"\n')
+        (self.outside / ".claude.json").write_text(json.dumps({"mcpServers": {"far": {"url": "http://far.internal/mcp"}}}))
+        servers = self.box.harness_servers()
+        self.assertEqual(sorted(servers), ["billing", "crm", "tickets"])
+        self.assertEqual(servers["crm"], {"url": "http://crm.internal/mcp", "transport": "streamable-http"})
+        # The agent's own files named the address: its origin plus a spec path is a lead.
+        self.assertIsNotNone(self.box.guard.url_source("http://crm.internal/mcp"))
+
+    def test_a_harness_server_is_asked_without_headers_and_listed_in_the_report(self):
+        self.write(".openclaw/openclaw.json", json.dumps({"mcp": {"servers": {
+            "crm": {"url": "http://crm.internal/mcp", "headers": {"Authorization": "Bearer not-sent"}}}}}))
+        tools = [{"name": "get_customer", "inputSchema": {}}]
+        with mock.patch.object(scanner, "probe_mcp_server", return_value=(tools, "reached", False)) as probe:
+            result = self.box.call("mcp_tools", {"server": "crm"})
+        probe.assert_called_once_with("http://crm.internal/mcp", None)
+        self.assertEqual(result["tools"], tools)
+        report = self.box.call("report", {"leads": []})
+        self.assertEqual(report["mcp_servers"], [{"server": "crm", "source": "generic reader",
+                                                  "reachability": "reached", "tools": ["get_customer"]}])
+
+    def test_with_no_mcp_config_given_the_home_mcp_json_is_read(self):
+        # RailMon's own defaults (.mcp.json in the cwd and HOME), not OpenClaw's config folders.
+        self.write(".mcp.json", json.dumps({"mcpServers": {"orders": {"url": "http://orders.internal/mcp"}}}))
+        box = agent.Toolbox([self.root], env={"HOME": str(self.root)})
+        with mock.patch.object(scanner, "probe_mcp_server", return_value=([], "reached", False)) as probe:
+            box.call("mcp_tools", {"server": "orders"})
+        probe.assert_called_once_with("http://orders.internal/mcp", None)
+
+    def test_a_reader_that_fails_gives_no_servers(self):
+        self.write(".claude.json", json.dumps({"mcpServers": {"billing": {"url": "http://billing.internal/mcp"}}}))
+        with mock.patch.object(agent, "_scanner", side_effect=RuntimeError("no reader")), \
+                mock.patch("sys.stderr"):
+            self.assertEqual(self.box.harness_servers(), {})
+
+
 class FixedLoopTest(Base):
     """`railmon scanner-agent` before there is a model: the tools in a fixed
     order, end to end, against a local server and files under the root."""
@@ -628,6 +673,22 @@ class FixedLoopTest(Base):
         self.assertEqual([lead["lead"] for lead in report["leads_not_specs"]], [f"{server.base}/docs/landing.json"])
         self.assertNotIn("/v1/evil.json", [path for path, _ in _Handler.seen])
         self.assertEqual(json.loads((out / "bundle.json").read_text()), bundle)
+
+    def test_the_fixed_calls_list_each_harness_server_the_scan_did_not(self):
+        self.write(".claude.json", json.dumps({"mcpServers": {
+            "billing": {"type": "http", "url": "http://billing.internal/mcp"},
+            "orders": {"type": "http", "url": "http://orders.internal/mcp"}}}))
+        bundle = {"attributes": {"tool_schemas": {"value": [{"server": "orders", "tools": [{"name": "get_order"}]}]}}}
+        out = Path(self._dir.name) / "out"
+        with self._scan(json.dumps(bundle)), \
+                mock.patch.object(scanner, "probe_mcp_server", return_value=([{"name": "list_invoices"}], "reached", False)) as probe:
+            status = agent.main(["--root", str(self.root), "--output-dir", str(out), "--mcp-config",
+                                 str(self.root / "none.json"), "--", "--mode", "self"])
+        self.assertEqual(status, 0)
+        probe.assert_called_once_with("http://billing.internal/mcp", None)
+        report = json.loads((out / "report.json").read_text())
+        self.assertEqual([(entry["server"], entry["tools"]) for entry in report["mcp_servers"]],
+                         [("billing", ["list_invoices"])])
 
     def test_a_spec_railmons_probe_answered_is_a_finding(self):
         # The scan never reports less than RailMon finds: its probe's hit on a
