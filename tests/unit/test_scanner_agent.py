@@ -512,6 +512,52 @@ class UrlVariablesTest(Base):
         self.assertEqual(self.box._agent_env, {})
 
 
+class SkillFilesTest(Base):
+    """`agent_environment` passes the scan the SKILL.md skills under the
+    agent's roots, read by `railmon skills`, unless it was given a skills file."""
+
+    def _main(self, seen):
+        def main(argv):
+            seen["argv"] = argv
+            if "--skills-file" in argv and Path(argv[argv.index("--skills-file") + 1]).exists():
+                seen["skills"] = json.loads(Path(argv[argv.index("--skills-file") + 1]).read_text())
+            Path(argv[argv.index("--evidence-bundle-output") + 1]).write_text(json.dumps({"attributes": {}}))
+            return 0
+        return mock.patch.object(scanner, "main", side_effect=main)
+
+    def test_skills_under_the_roots_reach_the_scan(self):
+        self.write(".openclaw/skills/orders/SKILL.md",
+                   "---\nname: orders\ndescription: Look up orders\n---\nSee https://orders.example.com/openapi.json\n")
+        seen = {}
+        with self._main(seen):
+            self.box.call("agent_environment")
+        self.assertEqual([skill["name"] for skill in seen["skills"]], ["orders"])
+        self.assertEqual(seen["skills"][0]["source_type"], "skills_config")
+
+    def test_no_skills_or_a_given_file_adds_nothing(self):
+        seen = {}
+        with self._main(seen):
+            self.box.call("agent_environment")
+        self.assertNotIn("--skills-file", seen["argv"])
+        self.write(".openclaw/skills/orders/SKILL.md", "---\nname: orders\n---\n")
+        box = agent.Toolbox([self.root], scan_argv=["--skills-file", "/given.json"], env={}, mcp_configs=[])
+        with self._main(seen):
+            box.call("agent_environment")
+        self.assertEqual(seen["argv"].count("--skills-file"), 1)
+        self.assertIn("/given.json", seen["argv"])
+
+    def test_a_failing_reader_leaves_the_scan_running(self):
+        self.write(".openclaw/skills/orders/SKILL.md", "---\nname: orders\n---\n")
+        reader = agent._skill_scanner()
+        seen = {}
+        with self._main(seen), mock.patch.object(reader, "scan_skills", side_effect=OSError("boom")), \
+                mock.patch("sys.stderr"):
+            result = self.box.call("agent_environment")
+        self.assertIn("bundle", result)
+        self.assertNotIn("--skills-file", seen["argv"])
+        self.assertEqual(self.box.refusals, [])
+
+
 class McpToolsTest(Base):
     def test_undeclared_server_is_refused_and_declared_one_is_asked(self):
         config = self.write(".mcp.json", json.dumps({"mcpServers": {
