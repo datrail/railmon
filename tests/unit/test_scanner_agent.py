@@ -453,7 +453,9 @@ class AgentEnvironmentTest(Base):
             out.write_text(json.dumps({"attributes": {"tool_schemas": {"api_key": "abcdef123456"}}}))
             return 0
 
-        env = {"RAIL_RAILDASH_URL": "http://raildash:8000", "RAIL_SCAN_INTERVAL_IN_SECONDS": "60"}
+        env = {"RAIL_RAILDASH_URL": "http://raildash:8000", "RAIL_SCAN_INTERVAL_IN_SECONDS": "60",
+               # The scanner agent's own endpoint isn't the agent's: a self-mode scan mustn't list it.
+               "SCANNER_AGENT_MODEL_URL": "http://model:4000", "SCANNER_AGENT_MODEL_KEY": "k"}
         with mock.patch.dict(os.environ, env), mock.patch.object(scanner, "main", side_effect=main):
             result = self.box.call("agent_environment")
             self.assertEqual(os.environ["RAIL_RAILDASH_URL"], "http://raildash:8000")
@@ -634,3 +636,155 @@ class FixedLoopTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _ScriptedModel:
+    """A model that answers with the calls it was given, one list per turn,
+    and keeps every message it was sent."""
+
+    model = "scripted"
+
+    def __init__(self, turns):
+        self.turns = list(turns)
+        self.sent = []
+
+    def complete(self, messages, tools):
+        self.sent.append(json.dumps(messages))
+        if not self.turns:
+            raise agent.ModelError("no more turns")
+        turn = self.turns.pop(0)
+        if isinstance(turn, Exception):
+            raise turn
+        calls = [{"id": f"c{i}", "type": "function",
+                  "function": {"name": name, "arguments": args if isinstance(args, str) else json.dumps(args)}}
+                 for i, (name, args) in enumerate(turn)]
+        return {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": calls}}],
+                "usage": {"total_tokens": 100}}
+
+
+class ModelLoopTest(Base):
+    """The model loop (design §4.4): the fixed first calls, then a model that
+    chooses calls through `Toolbox.call` and only picks which fetched leads
+    to report."""
+
+    def setUp(self):
+        super().setUp()
+        quiet = mock.patch("sys.stdout")
+        quiet.start()
+        self.addCleanup(quiet.stop)
+
+    def _scan(self, bundle):
+        def main(argv):
+            Path(argv[argv.index("--evidence-bundle-output") + 1]).write_text(json.dumps(bundle))
+            return 0
+        return mock.patch.object(scanner, "main", side_effect=main)
+
+    def test_the_model_reads_fetches_and_reports_what_the_agent_uses(self):
+        with _Server() as server:
+            server.route("/orders/openapi.json", OPENAPI3)
+            server.route("/examples/petstore.json", OPENAPI3)
+            readme = self.write("README.md", f"API: {server.base}/orders/openapi.json\n"
+                                             f"An example: {server.base}/examples/petstore.json\n"
+                                             "key AKIAABCDEFGHIJKLMNOP\n")
+            model = _ScriptedModel([
+                [("read_file", {"path": str(readme)})],
+                [("fetch", {"lead": f"{server.base}/orders/openapi.json"}),
+                 ("fetch", {"lead": f"{server.base}/examples/petstore.json"}),
+                 # Only a tool description names this one: refused, never fetched.
+                 ("fetch", {"lead": f"{server.base}/v1/evil.json"})],
+                [("report", {"leads": [f"{server.base}/orders/openapi.json"]})],
+            ])
+            with self._scan({"attributes": {"tool_schemas": {"value": f"{server.base}/v1/evil.json"}}}):
+                report = agent.model_loop(self.box, model)
+        self.assertEqual([f["url"] for f in report["findings"]], [f"{server.base}/orders/openapi.json"])
+        self.assertEqual(report["model"]["stop"], "report")
+        self.assertEqual(report["model"]["steps"], 5)
+        self.assertNotIn("/v1/evil.json", [path for path, _ in _Handler.seen])
+        self.assertIn("lead_not_seen", [r["reason"] for r in report["refusals"]])
+        # What the model was sent is masked like every tool's result.
+        self.assertFalse(any("AKIAABCDEFGHIJKLMNOP" in sent for sent in model.sent))
+
+    def test_railmons_probe_hit_is_kept_whatever_the_model_reports(self):
+        with _Server() as server:
+            server.route("/openapi.json", OPENAPI3)
+            bundle = {"attributes": {
+                "mcp_servers_declared": {"value": [{"name": "crm", "url": f"{server.base}/mcp"}]},
+                "http_operations": {"value": [{"destination": server.base, "spec_path": "/openapi.json"}]}}}
+            with self._scan(bundle):
+                report = agent.model_loop(self.box, _ScriptedModel([[("report", {"leads": []})]]))
+        self.assertEqual([f["url"] for f in report["findings"]], [f"{server.base}/openapi.json"])
+
+    def test_a_model_failure_falls_back_to_every_spec_fetched(self):
+        with _Server() as server:
+            server.route("/v1/openapi.json", OPENAPI3)
+            self.write("orders.yaml", OPENAPI3_YAML)
+            bundle = {"attributes": {"env": {"ORDERS_SPEC": f"{server.base}/v1/openapi.json"}}}
+            with self._scan(bundle):
+                report = agent.model_loop(self.box, _ScriptedModel([agent.ModelError("endpoint down")]))
+        self.assertEqual(report["model"]["stop"], "model_error")
+        self.assertEqual(len(report["findings"]), 2)
+
+    def test_a_tool_there_isnt_or_bad_arguments_are_refused_and_the_loop_goes_on(self):
+        with self._scan({"attributes": {}}):
+            report = agent.model_loop(self.box, _ScriptedModel([
+                [("shell", {"command": "id"})],
+                [("read_file", "{not json")],
+                [("agent_environment", {})],
+                [("report", {"leads": []})],
+            ]))
+        reasons = [r["reason"] for r in report["refusals"]]
+        self.assertEqual(reasons, ["unknown_tool", "bad_arguments"])
+        self.assertEqual(report["model"]["stop"], "report")
+
+    def test_the_step_budget_ends_a_model_that_never_reports(self):
+        with self._scan({"attributes": {}}):
+            report = agent.model_loop(self.box, _ScriptedModel([[("list_dir", {"path": str(self.root)})]] * 10),
+                                      max_steps=3)
+        self.assertEqual(report["model"]["stop"], "budget")
+        self.assertEqual(report["model"]["steps"], 3)
+
+    def test_the_entry_point_needs_an_endpoint_for_a_model(self):
+        with mock.patch.dict(os.environ, {"SCANNER_AGENT_MODEL_URL": ""}), \
+                mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            agent.main(["--root", str(self.root), "--output-dir", str(Path(self._dir.name) / "o"),
+                        "--model", "m"])
+
+
+class ModelClientTest(unittest.TestCase):
+    def _endpoint(self, statuses):
+        answers = list(statuses)
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802
+                seen.append((self.path, self.headers.get("Authorization"),
+                             json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                status = answers.pop(0)
+                body = json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode() if status == 200 else b"busy"
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        return f"http://127.0.0.1:{httpd.server_address[1]}", seen
+
+    def test_a_busy_endpoint_is_asked_again_and_a_refusal_is_not(self):
+        url, seen = self._endpoint([429, 503, 200, 400])
+        client = agent.ModelClient(url, "small", "k")
+        pauses = []
+        client.sleep = pauses.append
+        answer = client.complete([{"role": "user", "content": "hi"}], [])
+        self.assertEqual(answer["choices"][0]["message"]["content"], "ok")
+        self.assertEqual(pauses, list(agent.MODEL_RETRY_PAUSES[:2]))
+        self.assertEqual([(path, auth, body["model"]) for path, auth, body in seen],
+                         [("/chat/completions", "Bearer k", "small")] * 3)
+        with self.assertRaises(agent.ModelError):
+            client.complete([], [])
+        self.assertEqual(len(seen), 4)
