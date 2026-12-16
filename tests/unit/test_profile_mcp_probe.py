@@ -253,6 +253,8 @@ class UrlCredentialTest(unittest.TestCase):
             f"http://mcp:8080/mcp?x={KEY}",
             f"https://gateway.example.com/mcp/{KEY}/sse",
             "https://gateway.example.com/mcp/[redacted]/sse",
+            "https://gateway.example.com/mcp/%73k-live-abc12345/sse",
+            "https://gateway.example.com/mcp/%5Bredacted%5D/sse",
         ]
         clean = [
             "http://finretail-mcp-server:23004/mcp",

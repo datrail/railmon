@@ -54,9 +54,11 @@ __all__ = [
 #: Moves with a change to the rule a consumer must tell apart, and only with
 #: a RailMon `rule_pack_version` bump. Version 1 is the rule as RailMon applied it at rule
 #: pack 15, when it moved here. Pack 26 normalizes the path first, as
-#: railguard's port of version 1 already reads a call's path; the version stays
-#: 1 because no consumer applied the rule the other way (DR-334, before the
-#: first release).
+#: railguard's port of version 1 already reads a call's path, and keeps version
+#: 1 (DR-334, before the first release): railguard refuses a plan of any other
+#: version, and Rail Center withholds a plan whose bundle names one it doesn't
+#: pin. Rail Center's pinned copy re-redacts a pack-26 bundle's URLs, which are
+#: already normalized, to the same paths.
 REDACTION_VERSION = 1
 
 # Credentials in the shapes their vendors actually issue. Length alone cannot
@@ -144,8 +146,8 @@ def normalize_path(path: str) -> str:
     An escaped unreserved character is decoded (`%73k-…` reads `sk-…`), any
     other escape keeps upper-case hex, a `%` that starts no escape becomes
     `%25`, and a character a path can't hold unescaped (`é`, a space, `[`) is
-    escaped as UTF-8. Every escape left only lengthens a segment, so the key
-    tests after it can only catch more. Normalizing twice gives the same path.
+    escaped as UTF-8. A key spelled with escapes is then tested as the call
+    carries it. Normalizing twice gives the same path.
     """
     out: list[str] = []
     index = 0
