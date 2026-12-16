@@ -14,12 +14,13 @@ keeps are enforced here, not by the model:
 - `mcp_tools(server)`: the scanner's own `tools/list`, for servers the
   agent's config declares.
 - `fetch(lead)`: a GET of a URL lead, or a read of a path lead. A URL lead
-  must appear in what the agent's own files gave (`LeadGuard`), or in the
-  `servers` of a fetched file a fixed check recognised as a spec, or be such
-  a URL with one of the fixed `spec_paths()` appended. It sends no
-  credentials, never follows a redirect off the lead's origin, and goes to a
-  loopback or link-local address only when the agent's own files named it,
-  and to a cloud metadata address never.
+  must appear in what the agent's own files or `url_variables` gave
+  (`LeadGuard`), or in the `servers` of a fetched file a fixed check
+  recognised as a spec, or be such a URL with one of the fixed `spec_paths()`
+  appended. It sends no credentials, never follows a redirect off the lead's
+  origin, and goes to a loopback or link-local address only when the agent's
+  own files or variables named it, and to a cloud metadata address never. In
+  docker mode such an address is the scanner host's, not the container's.
 - `report(leads)`: ends the scan. A finding is fetched bytes a fixed check
   (`spec_kind`) recognised, masked, with the hash of the bytes as fetched and
   as sent, and where its lead was found. Nothing the model wrote is a finding.
