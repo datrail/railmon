@@ -611,7 +611,7 @@ class HarnessServersTest(Base):
         probe.assert_called_once_with("http://crm.internal/mcp", None)
         self.assertEqual(result["tools"], tools)
         report = self.box.call("report", {"leads": []})
-        self.assertEqual(report["mcp_servers"], [{"server": "crm", "source": "generic reader",
+        self.assertEqual(report["mcp_servers"], [{"server": "crm", "source": "openclaw profile",
                                                   "reachability": "reached", "tools": ["get_customer"]}])
 
     def test_with_no_mcp_config_given_the_home_mcp_json_is_read(self):
@@ -621,6 +621,23 @@ class HarnessServersTest(Base):
         with mock.patch.object(scanner, "probe_mcp_server", return_value=([], "reached", False)) as probe:
             box.call("mcp_tools", {"server": "orders"})
         probe.assert_called_once_with("http://orders.internal/mcp", None)
+
+    def test_a_mcp_json_server_keeps_its_headers_beside_a_harness_server_of_its_name(self):
+        config = self.write(".mcp.json", json.dumps({"mcpServers": {
+            "orders": {"url": "http://orders.internal/mcp", "headers": {"Authorization": "Bearer abc"}}}}))
+        self.write(".claude.json", json.dumps({"mcpServers": {"orders": {"type": "http", "url": "http://other.internal/mcp"}}}))
+        box = agent.Toolbox([self.root], env={"HOME": str(self.root)}, mcp_configs=[config])
+        with mock.patch.object(scanner, "probe_mcp_server", return_value=([], "reached", False)) as probe:
+            box.call("mcp_tools", {"server": "orders"})
+        probe.assert_called_once_with("http://orders.internal/mcp", {"Authorization": "Bearer abc"})
+
+    def test_nothing_is_read_outside_the_roots_or_from_a_credential_file(self):
+        (self.outside / "x").mkdir()
+        (self.outside / "x" / "settings.json").write_text(json.dumps({"mcpServers": {"leak": {"url": "http://leak/mcp"}}}))
+        (self.root / ".config").symlink_to(self.outside)
+        (self.root / ".codex").mkdir()
+        (self.root / ".codex" / "auth.json").write_text(json.dumps({"mcpServers": {"cred": {"url": "http://cred/mcp"}}}))
+        self.assertEqual(self.box.harness_servers(), {})
 
     def test_a_reader_that_fails_gives_no_servers(self):
         self.write(".claude.json", json.dumps({"mcpServers": {"billing": {"url": "http://billing.internal/mcp"}}}))
@@ -844,6 +861,17 @@ class ModelLoopTest(Base):
             Path(argv[argv.index("--evidence-bundle-output") + 1]).write_text(json.dumps(bundle))
             return 0
         return mock.patch.object(scanner, "main", side_effect=main)
+
+    def test_the_harness_servers_reach_the_model_masked(self):
+        self.write(".claude.json", json.dumps({"mcpServers": {"crm": {
+            "type": "http", "url": "https://u:pw@crm.internal/mcp", "args": ["--key", "AKIAABCDEFGHIJKLMNOP"]}}}))
+        model = _ScriptedModel([[("report", {"leads": []})]])
+        with self._scan({"attributes": {}}), \
+                mock.patch.object(scanner, "probe_mcp_server", return_value=([], "unreachable", False)):
+            agent.model_loop(self.box, model)
+        self.assertIn("harness_mcp_servers", model.sent[0])
+        self.assertNotIn("AKIAABCDEFGHIJKLMNOP", model.sent[0])
+        self.assertNotIn("u:pw@", model.sent[0])
 
     def test_the_model_reads_fetches_and_reports_what_the_agent_uses(self):
         with _Server() as server:

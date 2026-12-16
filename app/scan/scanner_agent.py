@@ -63,6 +63,8 @@ TOOL_NAMES = ("list_dir", "read_file", "agent_environment", "mcp_tools", "fetch"
 READ_MAX_BYTES = 256 * 1024
 # How many folders under the roots the generic reader looks in for a harness's config.
 HARNESS_FOLDERS_MAX = 64
+# How many harness servers the fixed first calls list; the model may ask for more.
+HARNESS_SERVERS_MAX = 16
 FETCH_MAX_BYTES = 16 * 1024 * 1024
 PREVIEW_BYTES = 4096
 LIST_MAX_ENTRIES = 500
@@ -573,6 +575,37 @@ def url_variables(env: dict[str, str]) -> dict[str, str]:
     return shown
 
 
+class _RootedSources:
+    """A harness reader's sources (reader.Sources) over this machine's files,
+    for the scanner agent: a path is read only if it is under the box's roots
+    once links are resolved and is not a credential file `read_file` refuses.
+    `folders` are the generic reader's config folders (as PodSources' volumes)."""
+
+    def __init__(self, box: "Toolbox", folders: list[Path]) -> None:
+        self.box = box
+        self.local = _scanner()._pod_mode()._harness_sources().reader().LocalSources()
+
+    def _allowed(self, path: str, file: bool) -> bool:
+        if not isinstance(path, str) or not path.startswith("/") or "\x00" in path:
+            return False
+        candidate = Path(path)
+        if not self.box._inside_roots(candidate):
+            return False
+        return not (file and self.box._credential_file(candidate.resolve()))
+
+    def read_bytes(self, path: str, max_bytes: int) -> bytes | None:
+        return self.local.read_bytes(path, max_bytes) if self._allowed(path, True) else None
+
+    def read_text(self, path: str, max_bytes: int) -> str | None:
+        return self.local.read_text(path, max_bytes) if self._allowed(path, True) else None
+
+    def list_dir(self, path: str) -> list[str] | None:
+        return self.local.list_dir(path) if self._allowed(path, False) else None
+
+    def mtime(self, path: str) -> float | None:
+        return self.local.mtime(path) if self._allowed(path, True) else None
+
+
 class Toolbox:
     """The six tools, bound to one agent. `roots` are the agent's home and
     workdirs. `scan_argv` is what `agent_environment` passes to RailMon's
@@ -606,6 +639,7 @@ class Toolbox:
         self._bodies: dict[str, bytes] = {}
         self._environment: dict[str, Any] | None = None
         self._harness: dict[str, dict[str, Any]] | None = None
+        self.harness_sources: dict[str, str] = {}
         self.listed: dict[str, dict[str, Any]] = {}
         self._agent_env: dict[str, str] = {}
         self._url_variables: dict[str, str] = {}
@@ -808,8 +842,11 @@ class Toolbox:
         `mcp_servers_declared` reads its files (OpenClaw's openclaw.json,
         Claude Code's scopes), then the generic reader reads the rest (a
         config.toml, top-level *.json), as pod mode reads them for its probe
-        (RC-531, RC-558); the first to name a server keeps it. Files are read
-        only under the roots. A reader that fails gives nothing, never the scan."""
+        (RC-531, RC-558); the first to name a server keeps it, and
+        `harness_sources` says which reader that was. Every file is read
+        through `_RootedSources`: only under the roots once links are
+        resolved, and never a credential file `read_file` would refuse. A
+        reader that fails gives nothing, never the scan."""
         if self._harness is not None:
             return self._harness
         self._harness = {}
@@ -819,66 +856,90 @@ class Toolbox:
             env = {**self.env, **self._agent_env}
             cwd = str(Path.cwd())
             agent = harness_reader.Agent(env=env, cwd=cwd)
-            sources = sources_module.PodSources(None, list(self.roots))
-            found: list[dict[str, Any]] = []
+            found: list[tuple[str, dict[str, Any]]] = []
             for profile in sources_module.profiles():
                 spec = profile.get("fields", {}).get("mcp_servers_declared")
                 if spec is None:
                     continue
-                ctx = harness_reader.Context(profile, harness_reader.with_derived(profile, agent), sources,
-                                             harness_reader.loads_json, False)
+                # harness_sources.read_declared_mcp_servers' steps for one profile,
+                # read through the rooted sources.
+                ctx = harness_reader.Context(profile, harness_reader.with_derived(profile, agent),
+                                             _RootedSources(self, []), harness_reader.loads_json, False)
                 ctx.config_sources = harness_reader._read_sources(ctx)
                 result = harness_reader._config_field(ctx, "mcp_servers_declared", spec, ctx.config_sources)
                 if isinstance(result.get("value"), dict):
-                    found.append(result["value"])
-            # With no command line to name the harness (~/.codex for codex), its
-            # folders are each root's hidden ones and ~/.config's.
-            generic = sources_module.read_declared_mcp_servers(
-                {"subject": {"cmdline": "", "env": env, "cwd": cwd, "root": None}}, self._config_folders(),
-                known_profiles=[])
-            if generic and isinstance(generic.get("value"), dict):
-                found.append(generic["value"])
+                    found.append((f"{profile['harness']} profile", result["value"]))
+            # The generic reader, as read_declared_mcp_servers runs it. With no
+            # command line to name the harness (~/.codex for codex), its folders
+            # are each root's hidden ones and ~/.config's.
+            folders = self._config_folders()
+            generic_module = harness_reader._generic_reader()
+            generic = generic_module.GenericReader(
+                harness_reader, harness_reader.with_derived({"harness": harness_reader.GENERIC_HARNESS}, agent),
+                _RootedSources(self, folders), [str(folder) for folder in folders], False,
+                harness_reader.loads_json)
+            walk = generic_module._Walk(harness_reader.is_credential_key)
+            for shown, path in generic._top_level_json():
+                doc = generic._parse(shown, path)
+                if doc is not harness_reader._MISSING:
+                    walk.document(shown, doc)
+            merged: dict[str, Any] = {}
+            for _, _, servers in reversed(walk.mcp):
+                merged.update(servers)
+            found.append(("generic reader", merged))
         except Exception as exc:  # noqa: BLE001 - the scan goes on without them
             print(f"railmon scanner-agent: the harness's MCP servers were not read: {str(exc)[:200]}",
                   file=sys.stderr)
             return self._harness
-        for servers in found:
+        for label, servers in found:
             for name, server in servers.items():
                 if isinstance(server, dict) and str(name) not in self._harness:
                     self._harness[str(name)] = {key: server[key] for key in sources_module.PROBE_SPEC_KEYS
                                                 if key in server}
+                    self.harness_sources[str(name)] = label
         # The agent's own files named these addresses: a lead may be one, or its origin plus a spec path.
         for name, server in self._harness.items():
             if isinstance(server.get("url"), str):
                 self.guard.admit_url(server["url"], "agent", f"harness:{name}")
         return self._harness
 
+    def _inside_roots(self, path: Path) -> bool:
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError):
+            return False
+        return any(resolved == root or root in resolved.parents for root in self.roots)
+
     def _config_folders(self) -> list[Path]:
         """Each root, then its hidden folders and those under its .config, in
-        name order, at most HARNESS_FOLDERS_MAX in all."""
+        name order, each still under a root once links are resolved, at most
+        HARNESS_FOLDERS_MAX in all."""
         folders: list[Path] = []
         for root in self.roots:
             folders.append(root)
             for parent in (root, root / ".config"):
+                if not self._inside_roots(parent):
+                    continue
                 try:
                     children = sorted(parent.iterdir(), key=lambda child: child.name)
                 except OSError:
                     continue
                 folders.extend(child for child in children
                                if (parent != root or child.name.startswith(".")) and child.name != ".config"
-                               and child.is_dir() and not child.is_symlink())
+                               and child.is_dir() and not child.is_symlink() and self._inside_roots(child))
         return folders[:HARNESS_FOLDERS_MAX]
 
     def mcp_tools(self, server: str) -> dict[str, Any]:
         scanner = _scanner()
         configs = self.mcp_configs if self.mcp_configs is not None else scanner.default_mcp_paths(self.env)
-        harness = self.harness_servers()
-        declared = {"status": "ANSWERED", "harness": "generic", "value": harness} if harness else None
-        plan = [entry for entry in scanner.mcp_probe_plan(list(configs), self.env, declared) if entry[0] == server]
+        # A .mcp.json's server keeps its own entry (and its headers); a harness
+        # file's server of another name is asked without headers, as pod mode asks it.
+        plan = [entry for entry in scanner.mcp_probe_plan(list(configs), self.env) if entry[0] == server]
+        from_harness = not plan and server in self.harness_servers()
+        if from_harness:
+            plan = [(server, self.harness_servers()[server], self.harness_sources[server], None)]
         if not plan:
             raise Refused("server_not_declared", str(server))
-        # A harness file's server is asked without headers, as pod mode asks it.
-        from_harness = plan[0][3][1] == "generic_reader"
         request = scanner.mcp_probe_request(plan[0][1], send_headers=not from_harness)
         if request is None:
             return {"server": server, "reachability": "not_http"}
@@ -1105,9 +1166,8 @@ def _seed(box: Toolbox, max_fetches: int) -> dict[str, Any]:
     scanned = {entry.get("server") for entry in
                ((((box._environment or {}).get("attributes") or {}).get("tool_schemas") or {}).get("value") or [])
                if isinstance(entry, dict)}
-    for server in box.harness_servers():
-        if server not in scanned:
-            box.call("mcp_tools", {"server": server})
+    for server in [name for name in box.harness_servers() if name not in scanned][:HARNESS_SERVERS_MAX]:
+        box.call("mcp_tools", {"server": server})
     hits = probe_hits(box._environment)
     leads = list(dict.fromkeys([*hits, *box.guard.spec_leads()]))
     kept: list[str] = []
@@ -1305,7 +1365,7 @@ def model_loop(box: Toolbox, client: Any, *, max_steps: int = MODEL_MAX_STEPS,
         "listings": seed["listings"],
         # The harness's servers (its own address, from the agent's files) and the
         # tool names each listed; the tools' descriptions are server text, left out.
-        "harness_mcp_servers": box.harness_servers(),
+        "harness_mcp_servers": json.loads(mask(json.dumps(box.harness_servers()))),
         "mcp_tools_listed": [box.listed[name] for name in sorted(box.listed)],
         "fetched": [{k: v for k, v in result.items() if k != "found_in"} for result in box.fetched.values()],
     }
