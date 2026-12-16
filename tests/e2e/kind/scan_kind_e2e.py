@@ -71,6 +71,8 @@ WRONG_TOKEN = "e2e-wrong-token-not-real-0000"
 REGISTER = "/v1/agents/register"
 SIDECAR = "rail-scan"
 WAIT = 360
+# Six sidecar intervals (values.yaml's sidecar.intervalSeconds is 20).
+SETTLE = 120
 
 failures: list[str] = []
 
@@ -337,13 +339,28 @@ def main() -> int:
                 if r["auth"] != f"Bearer {TOKEN}" or r["status"] != 200:
                     log(f"     {key(r)}: {describe_auth(r['auth'])}, status {r['status']}")
 
-        # 8: each mock agent's fields, from its newest accepted bundle.
-        newest: dict[str, dict] = {}
-        for r in wm.registrations():
-            k, b = key(r), r["bundle"]
-            if k and r["status"] == 200 and isinstance(b, dict) and \
-                    (k[1] not in newest or b.get("collected_at", "") > newest[k[1]].get("collected_at", "")):
-                newest[k[1]] = b
+        # 8: each mock agent's fields, from its newest accepted bundle. A
+        # sidecar's first scan can come before the agent's config is read or
+        # an external MCP server answers; the next one, an interval later, is
+        # what counts. So wait a few intervals for every agent's newest bundle
+        # to match, then check (and report) whatever is newest.
+        def newest_bundles() -> dict[str, dict]:
+            newest: dict[str, dict] = {}
+            for r in wm.registrations():
+                k, b = key(r), r["bundle"]
+                if k and r["status"] == 200 and isinstance(b, dict) and \
+                        (k[1] not in newest or b.get("collected_at", "") > newest[k[1]].get("collected_at", "")):
+                    newest[k[1]] = b
+            return newest
+
+        def fields_settled():
+            newest = newest_bundles()
+            return all((b := newest.get(modes.key(mode))) is not None
+                       and not modes.mismatches(mode, b.get("attributes") or {}) for mode in modes.MODES)
+
+        if not wait_for("each mock agent's fields", fields_settled, SETTLE):
+            log(f"     not every mock agent's fields matched within {SETTLE}s; checking the newest bundles")
+        newest = newest_bundles()
         for mode in modes.MODES:
             bundle = newest.get(modes.key(mode))
             if not check(bundle is not None, f"{modes.name(mode)}: registered"):
