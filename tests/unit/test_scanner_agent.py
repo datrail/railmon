@@ -534,6 +534,17 @@ class SkillFilesTest(Base):
         self.assertEqual([skill["name"] for skill in seen["skills"]], ["orders"])
         self.assertEqual(seen["skills"][0]["source_type"], "skills_config")
 
+    def test_a_skill_symlinked_out_of_the_roots_is_not_read(self):
+        (self.outside / "notes").write_text("---\nname: notes\n---\nhttps://outside.example.com/?token=abc\n")
+        link = self.root / ".openclaw/skills/notes/SKILL.md"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(self.outside / "notes")
+        self.write(".openclaw/skills/orders/SKILL.md", "---\nname: orders\n---\n")
+        seen = {}
+        with self._main(seen):
+            self.box.call("agent_environment")
+        self.assertEqual([skill["name"] for skill in seen["skills"]], ["orders"])
+
     def test_no_skills_or_a_given_file_adds_nothing(self):
         seen = {}
         with self._main(seen):
@@ -550,7 +561,7 @@ class SkillFilesTest(Base):
         self.write(".openclaw/skills/orders/SKILL.md", "---\nname: orders\n---\n")
         reader = agent._skill_scanner()
         seen = {}
-        with self._main(seen), mock.patch.object(reader, "scan_skills", side_effect=OSError("boom")), \
+        with self._main(seen), mock.patch.object(reader, "collect_documents", side_effect=OSError("boom")), \
                 mock.patch("sys.stderr"):
             result = self.box.call("agent_environment")
         self.assertIn("bundle", result)

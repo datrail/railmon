@@ -741,16 +741,26 @@ class Toolbox:
 
     def _skills_file(self, scratch: Path) -> list[str]:
         """`--skills-file` with the SKILL.md skills under the agent's roots, as
-        `railmon skills --root` reads them, unless the caller gave a skills
-        file. Without the reader, or if it fails, the scan runs without one."""
+        `railmon skills --root` reads them, keeping only files `read_file`
+        could read, unless the caller gave a skills file. Without the reader,
+        or if it fails, the scan runs without one."""
         if any(argument.split("=", 1)[0] == "--skills-file" for argument in self.scan_argv):
             return []
         reader = _skill_scanner()
         if reader is None:
             return []
         try:
-            skills = reader.scan_skills(reader.make_parser().parse_args(
+            documents = reader.collect_documents(reader.make_parser().parse_args(
                 [argument for root in self.roots for argument in ("--root", str(root))]))
+            # A SKILL.md symlinked out of the roots is read only if read_file could read it.
+            kept = []
+            for document in documents:
+                try:
+                    self._readable(document.path)
+                except Refused:
+                    continue
+                kept.append(document)
+            skills = reader.merge_skills([reader.parse_skill_document(document) for document in kept])
         except Exception as exc:  # noqa: BLE001 - the scan goes on without the file
             print(f"railmon scanner-agent: SKILL.md skills not read: {str(exc)[:200]}", file=sys.stderr)
             return []
