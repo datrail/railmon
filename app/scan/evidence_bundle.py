@@ -219,7 +219,11 @@ BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # carries, in tool_schemas, the tools of the last scan that reached it, with
 # `tools_read_at` (that scan's time); tool_schemas is then PARTIAL with
 # NO_SOURCE_ACCESS where it was BLIND or had no tools for that server.
-RULE_PACK_VERSION = 25
+# Pack 26 (DR-334): `asp_redaction.redact_url` normalizes a URL's path before
+# its key tests, as the proxy reads a call's path, so a key spelled with escapes
+# (`%73k-live-…`) is redacted and a path with non-ASCII characters or escapes
+# reads in one spelling. A URL with neither renders as before.
+RULE_PACK_VERSION = 26
 
 # The value shape of observed_file_access (DR-154), published in the v1
 # schema as `$defs.file_access_value`, which the v1 walk applies to an

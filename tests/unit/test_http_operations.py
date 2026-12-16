@@ -896,7 +896,7 @@ class DockerScanSpecProbeTest(unittest.TestCase):
             bundle = json.loads(path.read_text())
             evidence_bundle.verify_bundle(bundle)
             self.assertNotIn(KEY, path.read_text())
-            self.assertEqual(bundle["rule_pack_version"], 25)
+            self.assertEqual(bundle["rule_pack_version"], 26)
             attributes[name] = bundle["attributes"]
         return attributes
 
