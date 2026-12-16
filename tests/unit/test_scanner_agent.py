@@ -648,7 +648,7 @@ class _ScriptedModel:
         self.turns = list(turns)
         self.sent = []
 
-    def complete(self, messages, tools):
+    def complete(self, messages, tools, deadline=None):
         self.sent.append(json.dumps(messages))
         if not self.turns:
             raise agent.ModelError("no more turns")
@@ -784,7 +784,7 @@ class ModelLoopTest(Base):
             def __init__(self, answers):
                 self.answers = list(answers)
 
-            def complete(self, messages, tools):
+            def complete(self, messages, tools, deadline=None):
                 return self.answers.pop(0)
 
         dict_arguments = {"choices": [{"message": {"tool_calls": [
@@ -851,3 +851,24 @@ class ModelClientTest(unittest.TestCase):
         with self.assertRaises(agent.ModelError):
             client.complete([], [])
         self.assertEqual(len(seen), 4)
+
+    def test_no_request_or_pause_starts_past_the_deadline(self):
+        import time as _time
+        url, seen = self._endpoint([429, 200])
+        client = agent.ModelClient(url, "small")
+        client.sleep = lambda _: self.fail("paused past the deadline")
+        with self.assertRaises(agent.ModelError):
+            client.complete([], [], deadline=_time.monotonic() + 1)  # the 5 s pause would pass it
+        self.assertEqual(len(seen), 1)
+        with self.assertRaises(agent.ModelError):
+            client.complete([], [], deadline=_time.monotonic() - 1)
+        self.assertEqual(len(seen), 1)
+
+
+class ToolCallShapeTest(unittest.TestCase):
+    def test_a_call_goes_back_to_the_endpoint_in_the_shape_it_expects(self):
+        self.assertEqual(agent._tool_call({"function": {"name": "fetch", "arguments": {"lead": "x"}}}, 2),
+                         {"id": "call_2", "type": "function",
+                          "function": {"name": "fetch", "arguments": '{"lead": "x"}'}})
+        self.assertEqual(agent._tool_call({"id": 7, "function": None}, 0),
+                         {"id": "7", "type": "function", "function": {"name": "", "arguments": ""}})

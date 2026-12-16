@@ -954,8 +954,9 @@ MODEL_MAX_STEPS = 60
 MODEL_MAX_TOKENS = 400_000
 MODEL_RESULT_CHARS = 16_000
 MODEL_TIMEOUT_SECONDS = 180.0
-# Wall time for the model's turns, checked before each one: with one call's
-# timeout and its retry pauses after it, a scan ends within about 15 minutes.
+# Wall time for the model's turns after the fixed first calls. A model call
+# never starts or waits past it (`ModelClient.complete`'s deadline); the tool
+# calls of the last answer still run, inside their own limits.
 MODEL_MAX_SECONDS = 600.0
 MODEL_RETRY_PAUSES = (5.0, 15.0, 45.0)
 MODEL_RETRY_MAX_PAUSE = 60.0
@@ -1017,7 +1018,12 @@ class ModelClient:
         self.timeout = timeout
         self.sleep = time.sleep
 
-    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
+    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]],
+                 deadline: float | None = None) -> dict[str, Any]:
+        """One answer. With `deadline` (a `time.monotonic()` value), no request
+        or retry pause starts after it, and each request's timeout is cut to
+        what is left. urllib's timeout bounds the connect and each read, so an
+        endpoint that keeps trickling bytes can still run past it."""
         import urllib.error
         import urllib.request
         body = json.dumps({"model": self.model, "messages": messages, "tools": tools,
@@ -1026,16 +1032,22 @@ class ModelClient:
         if self.key:
             headers["Authorization"] = f"Bearer {self.key}"
         request = urllib.request.Request(self.url, data=body, headers=headers, method="POST")
-        for attempt, pause in enumerate((*MODEL_RETRY_PAUSES, None)):
+        for pause in (*MODEL_RETRY_PAUSES, None):
+            left = self.timeout if deadline is None else min(self.timeout, deadline - time.monotonic())
+            if left <= 0:
+                raise ModelError("out of time")
             try:
-                with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310 (configured endpoint)
+                with urllib.request.urlopen(request, timeout=left) as response:  # noqa: S310 (configured endpoint)
                     return json.loads(response.read())
             except urllib.error.HTTPError as exc:
                 # A busy endpoint (429, 5xx) is asked again after a pause; anything else is the answer.
                 if pause is None or (exc.code != 429 and exc.code < 500):
                     raise ModelError(str(exc)) from exc
                 after = exc.headers.get("Retry-After", "") if exc.headers else ""
-                self.sleep(min(float(after), MODEL_RETRY_MAX_PAUSE) if after.isdigit() else pause)
+                wait = min(float(after), MODEL_RETRY_MAX_PAUSE) if after.isdigit() else pause
+                if deadline is not None and time.monotonic() + wait >= deadline:
+                    raise ModelError(f"{exc}; out of time to ask again") from exc
+                self.sleep(wait)
             except (OSError, ValueError) as exc:
                 raise ModelError(str(exc)) from exc
         raise ModelError("unreachable")
@@ -1052,6 +1064,18 @@ def _shape(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _tool_call(call: dict[str, Any], n: int) -> dict[str, Any]:
+    """A tool call as the chat API expects it back: an id, a name and the
+    arguments as a JSON string, whatever shape the endpoint answered in."""
+    function = _shape(call.get("function"))
+    arguments = function.get("arguments")
+    if not isinstance(arguments, str):
+        arguments = json.dumps(arguments) if isinstance(arguments, dict) else ""
+    name = function.get("name")
+    return {"id": str(call.get("id") or f"call_{n}"), "type": "function",
+            "function": {"name": name if isinstance(name, str) else "", "arguments": arguments}}
+
+
 def model_loop(box: Toolbox, client: Any, *, max_steps: int = MODEL_MAX_STEPS,
                max_tokens: int = MODEL_MAX_TOKENS, max_fetches: int = FIXED_MAX_FETCHES,
                max_seconds: float = MODEL_MAX_SECONDS,
@@ -1066,8 +1090,8 @@ def model_loop(box: Toolbox, client: Any, *, max_steps: int = MODEL_MAX_STEPS,
     has. If the model fails before reporting, the report falls back to every
     spec fetched. `transcript` gets each step."""
     log = transcript if transcript is not None else []
-    started = time.monotonic()
     seed = _seed(box, max_fetches)
+    deadline = time.monotonic() + max_seconds
     steps = tokens = 0
     chosen: list[str] | None = None
 
@@ -1094,13 +1118,14 @@ def model_loop(box: Toolbox, client: Any, *, max_steps: int = MODEL_MAX_STEPS,
     fetches = seed["fetches"]
     stop = "budget"
     nudged = False
-    while steps < max_steps and tokens < max_tokens and time.monotonic() - started < max_seconds:
+    while steps < max_steps and tokens < max_tokens and time.monotonic() < deadline:
         try:
-            answer = _shape(client.complete(messages, MODEL_TOOLS))
+            answer = _shape(client.complete(messages, MODEL_TOOLS, deadline=deadline))
             choice = _shape((answer.get("choices") or [{}])[0]).get("message")
             if not isinstance(choice, dict):
                 raise ModelError("no message in the answer")
-            calls = [call for call in (choice.get("tool_calls") or []) if isinstance(call, dict)]
+            calls = [_tool_call(call, n) for n, call in enumerate(choice.get("tool_calls") or [])
+                     if isinstance(call, dict)]
             used = _shape(answer.get("usage")).get("total_tokens")
             tokens += int(used) if isinstance(used, (int, float)) else 0
         except (ModelError, IndexError, TypeError, AttributeError) as exc:
@@ -1109,8 +1134,8 @@ def model_loop(box: Toolbox, client: Any, *, max_steps: int = MODEL_MAX_STEPS,
             break
         content = choice.get("content") if isinstance(choice.get("content"), str) else None
         log.append({"step": steps, "content": (content or "")[:2000],
-                    "calls": [{"name": _shape(c.get("function")).get("name"),
-                               "arguments": _shape(c.get("function")).get("arguments")} for c in calls]})
+                    "calls": [{"name": c["function"]["name"], "arguments": c["function"]["arguments"]}
+                              for c in calls]})
         messages.append({"role": "assistant", "content": content, **({"tool_calls": calls} if calls else {})})
         if not calls:
             if nudged:
@@ -1120,12 +1145,10 @@ def model_loop(box: Toolbox, client: Any, *, max_steps: int = MODEL_MAX_STEPS,
             messages.append({"role": "user", "content": "Call a tool, or call report to end the scan."})
             continue
         for call in calls:
-            function = _shape(call.get("function"))
-            name = function.get("name")
-            raw = function.get("arguments")
+            name = call["function"]["name"]
             try:
-                arguments = raw if isinstance(raw, dict) else json.loads(raw or "{}")
-            except (TypeError, ValueError):
+                arguments = json.loads(call["function"]["arguments"] or "{}")
+            except ValueError:
                 arguments = None
             if steps >= max_steps:
                 # Past the budget: each call still gets an answer, and none runs.
@@ -1153,7 +1176,7 @@ def model_loop(box: Toolbox, client: Any, *, max_steps: int = MODEL_MAX_STEPS,
                 if name == "fetch":
                     fetches += 1
                 result = box.call(str(name), arguments)
-            messages.append({"role": "tool", "tool_call_id": str(call.get("id", "")), "content": _for_model(result)})
+            messages.append({"role": "tool", "tool_call_id": call["id"], "content": _for_model(result)})
         if chosen is not None:
             stop = "report"
             break
