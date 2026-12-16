@@ -1006,6 +1006,10 @@ class ModelError(Exception):
     pass
 
 
+class OutOfTime(ModelError):
+    """The deadline left no time for a request or a retry pause."""
+
+
 class ModelClient:
     """An OpenAI-compatible chat completions endpoint: `url` is its base
     (`…/v1`), `model` the model's name there, `key` a bearer token or None."""
@@ -1035,7 +1039,7 @@ class ModelClient:
         for pause in (*MODEL_RETRY_PAUSES, None):
             left = self.timeout if deadline is None else min(self.timeout, deadline - time.monotonic())
             if left <= 0:
-                raise ModelError("out of time")
+                raise OutOfTime("out of time")
             try:
                 with urllib.request.urlopen(request, timeout=left) as response:  # noqa: S310 (configured endpoint)
                     return json.loads(response.read())
@@ -1046,7 +1050,7 @@ class ModelClient:
                 after = exc.headers.get("Retry-After", "") if exc.headers else ""
                 wait = min(float(after), MODEL_RETRY_MAX_PAUSE) if after.isdigit() else pause
                 if deadline is not None and time.monotonic() + wait >= deadline:
-                    raise ModelError(f"{exc}; out of time to ask again") from exc
+                    raise OutOfTime(f"{exc}; out of time to ask again") from exc
                 self.sleep(wait)
             except (OSError, ValueError) as exc:
                 raise ModelError(str(exc)) from exc
@@ -1082,8 +1086,9 @@ def model_loop(box: Toolbox, client: Any, *, max_steps: int = MODEL_MAX_STEPS,
                transcript: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The fixed first calls (`_seed`), then a model choosing the next tool
     until it calls `report` or a budget runs out: `max_steps` tool calls,
-    `max_tokens`, `max_seconds` of wall time before each model call, and
-    `max_fetches` fetches counting the fixed ones. Every call goes through
+    `max_tokens`, `max_seconds` of wall time after the fixed first calls (a
+    deadline no model call starts or waits past), and `max_fetches` fetches
+    counting the fixed ones. Every call goes through
     `Toolbox.call`, so the model keeps the tools' own limits; it only chooses
     which fetched leads to report, and RailMon's own probe hits are always
     kept. If RailMon's scan fails, the scan stops there and reports what it
@@ -1130,7 +1135,8 @@ def model_loop(box: Toolbox, client: Any, *, max_steps: int = MODEL_MAX_STEPS,
             tokens += int(used) if isinstance(used, (int, float)) else 0
         except (ModelError, IndexError, TypeError, AttributeError) as exc:
             log.append({"error": str(exc)[:500]})
-            stop = "model_error"
+            # A call cut short by the deadline is the time budget, not the model failing.
+            stop = "budget" if time.monotonic() >= deadline or isinstance(exc, OutOfTime) else "model_error"
             break
         content = choice.get("content") if isinstance(choice.get("content"), str) else None
         log.append({"step": steps, "content": (content or "")[:2000],
@@ -1225,7 +1231,7 @@ def main(argv: list[str] | None = None) -> int:
                         "Without it the fixed loop runs and no model is called")
     parser.add_argument("--max-steps", type=int, default=MODEL_MAX_STEPS)
     parser.add_argument("--max-seconds", type=float, default=MODEL_MAX_SECONDS,
-                        help="wall time for the model's turns, checked before each one")
+                        help="wall time for the model's turns after the fixed first calls: no model call starts or waits past it")
     args = parser.parse_args(argv)
     url = os.environ.get("SCANNER_AGENT_MODEL_URL", "")
     if args.model and not url:

@@ -801,6 +801,11 @@ class ModelLoopTest(Base):
                 report = agent.model_loop(box, Odd(answers))
             self.assertEqual(report["model"]["stop"], stop, answers)
 
+    def test_a_call_cut_short_by_the_deadline_is_the_budget(self):
+        with self._scan({"attributes": {}}):
+            report = agent.model_loop(self.box, _ScriptedModel([agent.OutOfTime("out of time")]))
+        self.assertEqual(report["model"]["stop"], "budget")
+
     def test_the_wall_time_budget_ends_the_loop(self):
         with self._scan({"attributes": {}}):
             report = agent.model_loop(self.box, _ScriptedModel([[("report", {"leads": []})]]), max_seconds=0)
