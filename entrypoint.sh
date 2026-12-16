@@ -47,6 +47,11 @@ case "$command_name" in
     scan)
         exec python3 "$root/app/scan/scan_agent_environment.py" "$@"
         ;;
+    scanner-agent)
+        # DR-385's proof of concept: finds the specs an agent uses with fixed
+        # tools, writes them to --output-dir, and sends nothing.
+        exec python3 "$root/app/scan/scanner_agent.py" "$@"
+        ;;
     gke-scan)
         # The central GKE service, one per cluster in rail-system (RC-515,
         # RC-555): merges each workload's cluster view with its scan
@@ -189,6 +194,7 @@ Commands:
   collect    capture agent traffic and forward interactions   (default)
   scan       inspect and optionally register an agent
   gke-scan   the central GKE service: one merged bundle per GKE workload
+  scanner-agent  find the specs an agent uses, into a folder (proof of concept)
   skills     inventory OpenClaw/NemoClaw SKILL.md files
   forward    send captured interactions on to Rail Center
   listen     report sockets the agent opens to accept traffic (AgentSight)
