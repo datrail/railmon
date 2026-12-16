@@ -909,15 +909,16 @@ def probe_hits(bundle: dict[str, Any] | None) -> list[str]:
     return hits
 
 
-def _seed(box: Toolbox, max_fetches: int) -> list[str]:
+def _seed(box: Toolbox, max_fetches: int) -> dict[str, Any]:
     """The fixed first calls, the same with or without a model: the agent's
     environment, a listing of each root, then a fetch of each spec RailMon's
     probe answered and every lead that names a spec file, at most
-    `max_fetches`. Returns the probe's hits that gave a spec, the leads the
-    report always keeps so the scan never reports less than RailMon finds."""
-    box.call("agent_environment")
-    for root in box.roots:
-        box.call("list_dir", {"path": str(root)})
+    `max_fetches`. Returns what they gave: `environment` (None when RailMon's
+    scan failed), `listings`, `fetches` (how many fetches were made) and
+    `kept`, the probe's hits that gave a spec, which the report always keeps
+    so the scan never reports less than RailMon finds."""
+    environment = box.call("agent_environment")
+    listings = [box.call("list_dir", {"path": str(root)}) for root in box.roots]
     hits = probe_hits(box._environment)
     leads = list(dict.fromkeys([*hits, *box.guard.spec_leads()]))
     kept: list[str] = []
@@ -935,7 +936,8 @@ def _seed(box: Toolbox, max_fetches: int) -> list[str]:
             if "sent_sha256" in box.call("fetch", {"lead": upgraded}):
                 kept.append(upgraded)
             fetches += 1
-    return kept
+    return {"environment": environment if box._environment is not None else None,
+            "listings": listings, "fetches": fetches, "kept": kept}
 
 
 def fixed_loop(box: Toolbox, max_fetches: int = FIXED_MAX_FETCHES) -> dict[str, Any]:
@@ -952,6 +954,9 @@ MODEL_MAX_STEPS = 60
 MODEL_MAX_TOKENS = 400_000
 MODEL_RESULT_CHARS = 16_000
 MODEL_TIMEOUT_SECONDS = 180.0
+# Wall time for the model's turns, checked before each one: with one call's
+# timeout and its retry pauses after it, a scan ends within about 15 minutes.
+MODEL_MAX_SECONDS = 600.0
 MODEL_RETRY_PAUSES = (5.0, 15.0, 45.0)
 MODEL_RETRY_MAX_PAUSE = 60.0
 
@@ -1043,21 +1048,42 @@ def _for_model(result: Any, limit: int = MODEL_RESULT_CHARS) -> str:
     return text if len(text) <= limit else text[:limit] + f"... [cut at {limit} of {len(text)} characters]"
 
 
+def _shape(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
 def model_loop(box: Toolbox, client: Any, *, max_steps: int = MODEL_MAX_STEPS,
                max_tokens: int = MODEL_MAX_TOKENS, max_fetches: int = FIXED_MAX_FETCHES,
+               max_seconds: float = MODEL_MAX_SECONDS,
                transcript: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The fixed first calls (`_seed`), then a model choosing the next tool
-    until it calls `report` or a budget runs out. Every call goes through
-    `Toolbox.call`, so the model gets exactly the fixed loop's limits; it only
-    chooses which leads to report, and RailMon's own probe hits are always
-    kept. If the model fails before reporting, the report falls back to every
-    spec fetched, which is the fixed loop's. `transcript` gets each step."""
+    until it calls `report` or a budget runs out: `max_steps` tool calls,
+    `max_tokens`, `max_seconds` of wall time before each model call, and
+    `max_fetches` fetches counting the fixed ones. Every call goes through
+    `Toolbox.call`, so the model keeps the tools' own limits; it only chooses
+    which fetched leads to report, and RailMon's own probe hits are always
+    kept. If RailMon's scan fails, the scan stops there and reports what it
+    has. If the model fails before reporting, the report falls back to every
+    spec fetched. `transcript` gets each step."""
     log = transcript if transcript is not None else []
-    kept = _seed(box, max_fetches)
+    started = time.monotonic()
+    seed = _seed(box, max_fetches)
+    steps = tokens = 0
+    chosen: list[str] | None = None
+
+    def finish(stop: str) -> dict[str, Any]:
+        leads = chosen if chosen is not None else \
+            [lead for lead, result in box.fetched.items() if "sent_sha256" in result]
+        report = box.call("report", {"leads": list(dict.fromkeys([*seed["kept"], *leads]))})
+        report["model"] = {"name": getattr(client, "model", None), "steps": steps, "tokens": tokens, "stop": stop}
+        return report
+
+    if seed["environment"] is None:
+        return finish("scan_failed")
     seen = {
         "roots": [str(root) for root in box.roots],
-        "agent_environment": box.agent_environment(),
-        "listings": [box.call("list_dir", {"path": str(root)}) for root in box.roots],
+        "agent_environment": seed["environment"],
+        "listings": seed["listings"],
         "fetched": [{k: v for k, v in result.items() if k != "found_in"} for result in box.fetched.values()],
     }
     messages: list[dict[str, Any]] = [
@@ -1065,25 +1091,27 @@ def model_loop(box: Toolbox, client: Any, *, max_steps: int = MODEL_MAX_STEPS,
         {"role": "user", "content": "The fixed first calls returned this:\n" + _for_model(seen, 48_000)},
     ]
     allowed = {tool["function"]["name"] for tool in MODEL_TOOLS}
-    steps = tokens = 0
-    chosen: list[str] | None = None
+    fetches = seed["fetches"]
     stop = "budget"
     nudged = False
-    while steps < max_steps and tokens < max_tokens:
+    while steps < max_steps and tokens < max_tokens and time.monotonic() - started < max_seconds:
         try:
-            answer = client.complete(messages, MODEL_TOOLS)
-            choice = answer["choices"][0]["message"]
-        except (ModelError, KeyError, IndexError, TypeError) as exc:
+            answer = _shape(client.complete(messages, MODEL_TOOLS))
+            choice = _shape((answer.get("choices") or [{}])[0]).get("message")
+            if not isinstance(choice, dict):
+                raise ModelError("no message in the answer")
+            calls = [call for call in (choice.get("tool_calls") or []) if isinstance(call, dict)]
+            used = _shape(answer.get("usage")).get("total_tokens")
+            tokens += int(used) if isinstance(used, (int, float)) else 0
+        except (ModelError, IndexError, TypeError, AttributeError) as exc:
             log.append({"error": str(exc)[:500]})
             stop = "model_error"
             break
-        tokens += int(((answer.get("usage") or {}).get("total_tokens")) or 0)
-        calls = choice.get("tool_calls") or []
-        log.append({"step": steps, "content": (choice.get("content") or "")[:2000],
-                    "calls": [{"name": c.get("function", {}).get("name"),
-                               "arguments": c.get("function", {}).get("arguments")} for c in calls]})
-        messages.append({"role": "assistant", "content": choice.get("content"),
-                         **({"tool_calls": calls} if calls else {})})
+        content = choice.get("content") if isinstance(choice.get("content"), str) else None
+        log.append({"step": steps, "content": (content or "")[:2000],
+                    "calls": [{"name": _shape(c.get("function")).get("name"),
+                               "arguments": _shape(c.get("function")).get("arguments")} for c in calls]})
+        messages.append({"role": "assistant", "content": content, **({"tool_calls": calls} if calls else {})})
         if not calls:
             if nudged:
                 stop = "no_report"
@@ -1092,34 +1120,44 @@ def model_loop(box: Toolbox, client: Any, *, max_steps: int = MODEL_MAX_STEPS,
             messages.append({"role": "user", "content": "Call a tool, or call report to end the scan."})
             continue
         for call in calls:
-            steps += 1
-            name = call.get("function", {}).get("name")
+            function = _shape(call.get("function"))
+            name = function.get("name")
+            raw = function.get("arguments")
             try:
-                arguments = json.loads(call.get("function", {}).get("arguments") or "{}")
-            except ValueError:
+                arguments = raw if isinstance(raw, dict) else json.loads(raw or "{}")
+            except (TypeError, ValueError):
                 arguments = None
-            if name == "report" and isinstance(arguments, dict) and isinstance(arguments.get("leads"), list):
+            if steps >= max_steps:
+                # Past the budget: each call still gets an answer, and none runs.
+                result: Any = {"refused": "step_budget"}
+            elif name == "report" and isinstance(arguments, dict) and isinstance(arguments.get("leads"), list):
+                steps += 1
                 chosen = [lead for lead in arguments["leads"] if isinstance(lead, str)]
-                result: Any = {"ok": True}
-            elif name not in allowed:
+                result = {"ok": True}
+            elif name not in allowed or not isinstance(arguments, dict):
+                steps += 1
                 # agent_environment already ran; anything else is a tool there isn't.
-                result = {"refused": "unknown_tool" if name != "agent_environment" else "already_given"}
-                if name != "agent_environment":
-                    box.refusals.append({"tool": str(name)[:100], "arguments": {}, "reason": "unknown_tool"})
-            elif not isinstance(arguments, dict):
-                result = {"refused": "bad_arguments"}
-                box.refusals.append({"tool": str(name), "arguments": {}, "reason": "bad_arguments"})
+                reason = "already_given" if name == "agent_environment" else \
+                    "unknown_tool" if name not in allowed else "bad_arguments"
+                result = {"refused": reason}
+                if reason != "already_given":
+                    box.refusals.append({"tool": str(name)[:100], "arguments": {}, "reason": reason})
+            elif name == "fetch" and fetches >= max_fetches:
+                steps += 1
+                result = {"refused": "fetch_budget"}
+                box.refusals.append({"tool": "fetch", "arguments": {k: str(v)[:LEAD_MAX_CHARS]
+                                                                     for k, v in arguments.items()},
+                                     "reason": "fetch_budget"})
             else:
+                steps += 1
+                if name == "fetch":
+                    fetches += 1
                 result = box.call(str(name), arguments)
-            messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": _for_model(result)})
+            messages.append({"role": "tool", "tool_call_id": str(call.get("id", "")), "content": _for_model(result)})
         if chosen is not None:
             stop = "report"
             break
-    if chosen is None:
-        chosen = [lead for lead, result in box.fetched.items() if "sent_sha256" in result]
-    report = box.call("report", {"leads": list(dict.fromkeys([*kept, *chosen]))})
-    report["model"] = {"name": getattr(client, "model", None), "steps": steps, "tokens": tokens, "stop": stop}
-    return report
+    return finish(stop)
 
 
 def write_report(report: dict[str, Any], bundle: dict[str, Any] | None, out: Path) -> Path:
@@ -1163,6 +1201,8 @@ def main(argv: list[str] | None = None) -> int:
                         "SCANNER_AGENT_MODEL_URL (OpenAI-compatible, …/v1) and its token SCANNER_AGENT_MODEL_KEY. "
                         "Without it the fixed loop runs and no model is called")
     parser.add_argument("--max-steps", type=int, default=MODEL_MAX_STEPS)
+    parser.add_argument("--max-seconds", type=float, default=MODEL_MAX_SECONDS,
+                        help="wall time for the model's turns, checked before each one")
     args = parser.parse_args(argv)
     url = os.environ.get("SCANNER_AGENT_MODEL_URL", "")
     if args.model and not url:
@@ -1175,7 +1215,7 @@ def main(argv: list[str] | None = None) -> int:
         client = ModelClient(url, args.model, os.environ.get("SCANNER_AGENT_MODEL_KEY") or None)
         transcript: list[dict[str, Any]] = []
         report = model_loop(box, client, max_steps=max(0, args.max_steps), max_fetches=max(0, args.max_fetches),
-                            transcript=transcript)
+                            max_seconds=max(0.0, args.max_seconds), transcript=transcript)
         args.output_dir.mkdir(parents=True, exist_ok=True)
         (args.output_dir / "transcript.json").write_text(json.dumps(transcript, indent=1) + "\n", encoding="utf-8")
     else:

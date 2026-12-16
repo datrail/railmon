@@ -743,6 +743,69 @@ class ModelLoopTest(Base):
         self.assertEqual(report["model"]["stop"], "budget")
         self.assertEqual(report["model"]["steps"], 3)
 
+    def test_a_failed_scan_ends_the_scan_without_the_model(self):
+        model = _ScriptedModel([[("report", {"leads": []})]])
+        with mock.patch.object(scanner, "main", return_value=3) as scan:
+            report = agent.model_loop(self.box, model)
+        self.assertEqual(scan.call_count, 1)
+        self.assertEqual(report["model"]["stop"], "scan_failed")
+        self.assertEqual(model.sent, [])
+        self.assertEqual([r["reason"] for r in report["refusals"]], ["scan_failed"])
+
+    def test_one_turn_cant_run_past_the_step_budget(self):
+        with self._scan({"attributes": {}}):
+            model = _ScriptedModel([[("list_dir", {"path": str(self.root)})] * 200])
+            with mock.patch.object(self.box, "list_dir", wraps=self.box.list_dir) as listed:
+                report = agent.model_loop(self.box, model, max_steps=3)
+        self.assertEqual(report["model"]["steps"], 3)
+        self.assertEqual(listed.call_count, 1 + 3)  # the fixed first listing, then the model's three
+
+    def test_model_fetches_count_against_the_fetch_cap(self):
+        with _Server() as server:
+            for n in range(3):
+                server.route(f"/s{n}.json", OPENAPI3)
+            self.write("README.md", " ".join(f"{server.base}/s{n}.json" for n in range(3)))
+            readme = str(self.root / "README.md")
+            with self._scan({"attributes": {}}):
+                report = agent.model_loop(self.box, _ScriptedModel([
+                    [("read_file", {"path": readme})],
+                    [("fetch", {"lead": f"{server.base}/s{n}.json"}) for n in range(3)],
+                    [("report", {"leads": [f"{server.base}/s{n}.json" for n in range(3)]})],
+                ]), max_fetches=2)
+            served = [path for path, _ in _Handler.seen]
+        self.assertEqual(served, ["/s0.json", "/s1.json"])
+        self.assertEqual(len(report["findings"]), 2)
+        self.assertIn("fetch_budget", [r["reason"] for r in report["refusals"]])
+
+    def test_odd_answers_from_the_endpoint_fall_back_rather_than_crash(self):
+        class Odd:
+            model = "odd"
+
+            def __init__(self, answers):
+                self.answers = list(answers)
+
+            def complete(self, messages, tools):
+                return self.answers.pop(0)
+
+        dict_arguments = {"choices": [{"message": {"tool_calls": [
+            {"id": "a", "function": {"name": "list_dir", "arguments": {"path": str(self.root)}}},
+            {"id": "b", "function": None}]}}], "usage": "lots"}
+        for answers, stop in (([{"choices": [{"message": None}]}], "model_error"),
+                              ([{"choices": []}], "model_error"),
+                              (["not a dict"], "model_error"),
+                              ([dict_arguments, {"choices": [{"message": {"tool_calls": [
+                                  {"id": "c", "function": {"name": "report", "arguments": '{"leads": []}'}}]}}]}],
+                               "report")):
+            box = agent.Toolbox([self.root], env={"HOME": str(self.root)}, mcp_configs=[])
+            with self._scan({"attributes": {}}):
+                report = agent.model_loop(box, Odd(answers))
+            self.assertEqual(report["model"]["stop"], stop, answers)
+
+    def test_the_wall_time_budget_ends_the_loop(self):
+        with self._scan({"attributes": {}}):
+            report = agent.model_loop(self.box, _ScriptedModel([[("report", {"leads": []})]]), max_seconds=0)
+        self.assertEqual(report["model"]["stop"], "budget")
+
     def test_the_entry_point_needs_an_endpoint_for_a_model(self):
         with mock.patch.dict(os.environ, {"SCANNER_AGENT_MODEL_URL": ""}), \
                 mock.patch("sys.stderr"), self.assertRaises(SystemExit):
