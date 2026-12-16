@@ -602,6 +602,49 @@ class HarnessServersTest(Base):
         # The agent's own files named the address: its origin plus a spec path is a lead.
         self.assertIsNotNone(self.box.guard.url_source("http://crm.internal/mcp"))
 
+    def test_an_extensions_map_declares_its_enabled_servers(self):
+        # Goose's ~/.config/goose/config.yaml.
+        self.write(".config/goose/config.yaml", "\n".join([
+            "GOOSE_PROVIDER: openai",
+            "extensions:",
+            "  crm:",
+            "    enabled: true",
+            "    type: streamable_http",
+            "    uri: https://crm.internal/mcp",
+            "    headers:",
+            "      Authorization: Bearer not-taken",
+            "  partner:",
+            "    type: sse",
+            "    uri: https://partner.internal/sse",
+            "  off:",
+            "    enabled: false",
+            "    type: streamable_http",
+            "    uri: https://off.internal/mcp",
+            "  local:",
+            "    type: stdio",
+            "    cmd: npx",
+            "    args: [server-files]",
+            "    envs:",
+            "      TOKEN: not-taken",
+            "  developer:",
+            "    type: builtin",
+            ""]))
+        servers = self.box.harness_servers()
+        self.assertEqual(sorted(servers), ["crm", "local", "partner"])
+        self.assertEqual(servers["crm"], {"url": "https://crm.internal/mcp", "type": "streamable_http"})
+        self.assertEqual(servers["local"], {"command": "npx", "args": ["server-files"], "type": "stdio"})
+        self.assertEqual(self.box.harness_sources["crm"], "extensions reader")
+        self.assertIsNotNone(self.box.guard.url_source("https://partner.internal/sse"))
+        with mock.patch.object(scanner, "probe_mcp_server", return_value=([], "reached", False)) as probe:
+            self.box.call("mcp_tools", {"server": "crm"})
+        probe.assert_called_once_with("https://crm.internal/mcp", None)
+
+    def test_extension_servers_reads_only_an_extensions_map(self):
+        self.assertEqual(agent.extension_servers(None), {})
+        self.assertEqual(agent.extension_servers({"extensions": ["crm"]}), {})
+        self.assertEqual(agent.extension_servers({"extensions": {"crm": {"type": "sse"}}}), {})
+        self.assertEqual(agent.extension_servers({"extensions": {"crm": {"type": "sse", "uri": 7}}}), {})
+
     def test_a_harness_server_is_asked_without_headers_and_listed_in_the_report(self):
         self.write(".openclaw/openclaw.json", json.dumps({"mcp": {"servers": {
             "crm": {"url": "http://crm.internal/mcp", "headers": {"Authorization": "Bearer not-sent"}}}}}))

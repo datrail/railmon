@@ -15,8 +15,8 @@ keeps are enforced here, not by the model:
   agent's config declares: a `.mcp.json` RailMon reads, or a harness's own
   config under the agent's roots (`harness_servers`: OpenClaw's
   openclaw.json and Claude Code's scopes by their profiles, other harnesses'
-  config.toml and *.json by the generic reader), with no headers sent to the
-  latter. The fixed first calls list each harness server RailMon's scan
+  config.toml and *.json by the generic reader, and a top-level `extensions:`
+  map as Goose's config.yaml writes it), with no headers sent to the latter. The fixed first calls list each harness server RailMon's scan
   didn't, since outside pod mode the scan reads `.mcp.json` alone.
 - `fetch(lead)`: a GET of a URL lead, or a read of a path lead. A URL lead
   must appear in what the agent's own files or `url_variables` gave
@@ -575,6 +575,33 @@ def url_variables(env: dict[str, str]) -> dict[str, str]:
     return shown
 
 
+EXTENSION_REMOTE_TYPES = frozenset({"sse", "streamable_http", "streamable-http", "http"})
+
+
+def extension_servers(doc: Any) -> dict[str, dict[str, Any]]:
+    """The MCP servers a top-level `extensions:` map declares, as Goose's
+    config.yaml writes them, in the probe's spelling: a remote one
+    (`type: sse` or `streamable_http`) by its `uri` as `url`, a stdio one by
+    its `cmd` and `args` as `command` and `args`. One with `enabled: false`
+    is not one the agent runs, and a builtin or unknown type names no
+    server; both are left out. Nothing else (envs, headers) is taken."""
+    extensions = doc.get("extensions") if isinstance(doc, dict) else None
+    if not isinstance(extensions, dict):
+        return {}
+    servers: dict[str, dict[str, Any]] = {}
+    for name, entry in extensions.items():
+        if not isinstance(entry, dict) or entry.get("enabled") is False:
+            continue
+        kind = str(entry.get("type", "")).lower()
+        if kind in EXTENSION_REMOTE_TYPES and isinstance(entry.get("uri"), str) and entry["uri"]:
+            servers[str(name)] = {"url": entry["uri"], "type": kind}
+        elif kind == "stdio" and isinstance(entry.get("cmd"), str) and entry["cmd"]:
+            args = entry.get("args")
+            servers[str(name)] = {"command": entry["cmd"], "type": kind,
+                                  **({"args": [str(a) for a in args]} if isinstance(args, list) else {})}
+    return servers
+
+
 class _RootedSources:
     """A harness reader's sources (reader.Sources) over this machine's files,
     for the scanner agent: a path is read only if it is under the box's roots
@@ -842,7 +869,9 @@ class Toolbox:
         `mcp_servers_declared` reads its files (OpenClaw's openclaw.json,
         Claude Code's scopes), then the generic reader reads the rest (a
         config.toml, top-level *.json), as pod mode reads them for its probe
-        (RC-531, RC-558); the first to name a server keeps it, and
+        (RC-531, RC-558), then a top-level `extensions:` map
+        (`extension_servers`, Goose's config.yaml), which the generic reader
+        doesn't read as servers; the first to name a server keeps it, and
         `harness_sources` says which reader that was. Every file is read
         through `_RootedSources`: only under the roots once links are
         resolved, and never a credential file `read_file` would refuse. A
@@ -879,14 +908,22 @@ class Toolbox:
                 _RootedSources(self, folders), [str(folder) for folder in folders], False,
                 harness_reader.loads_json)
             walk = generic_module._Walk(harness_reader.is_credential_key)
+            extensions: list[dict[str, Any]] = []
             for shown, path in generic._top_level_json():
                 doc = generic._parse(shown, path)
                 if doc is not harness_reader._MISSING:
                     walk.document(shown, doc)
+                    extensions.append(extension_servers(doc))
             merged: dict[str, Any] = {}
             for _, _, servers in reversed(walk.mcp):
                 merged.update(servers)
             found.append(("generic reader", merged))
+            # A top-level `extensions:` map (Goose's config.yaml), which the
+            # generic walk doesn't read as MCP servers; the first file to name one keeps it.
+            merged = {}
+            for servers in reversed(extensions):
+                merged.update(servers)
+            found.append(("extensions reader", merged))
         except Exception as exc:  # noqa: BLE001 - the scan goes on without them
             print(f"railmon scanner-agent: the harness's MCP servers were not read: {str(exc)[:200]}",
                   file=sys.stderr)
