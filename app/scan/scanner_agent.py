@@ -158,6 +158,25 @@ def _sibling(name: str) -> Any:
     return module
 
 
+# RailMon's SKILL.md reader (`railmon skills`). The scan lists those skills
+# only from a skills file, so `agent_environment` writes one over the roots.
+# It isn't in the slim scan-sidecar image, where the scan runs without it.
+SKILL_SCANNER = Path(__file__).resolve().parent.parent / "skills" / "skill_scanner.py"
+
+
+def _skill_scanner() -> Any | None:
+    if "railmon_skill_scanner" in sys.modules:
+        return sys.modules["railmon_skill_scanner"]
+    if not SKILL_SCANNER.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("railmon_skill_scanner", SKILL_SCANNER)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["railmon_skill_scanner"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def _scanner() -> Any:
     return _sibling("scan_agent_environment")
 
@@ -710,8 +729,8 @@ class Toolbox:
         try:
             with tempfile.TemporaryDirectory(prefix="scanner-agent-") as scratch:
                 bundle = Path(scratch) / "bundle.json"
-                argv = [*self.scan_argv, "--no-feature-file", "--evidence-bundle-output", str(bundle),
-                        "--output", str(Path(scratch) / "registration.json")]
+                argv = [*self.scan_argv, *self._skills_file(Path(scratch)), "--no-feature-file",
+                        "--evidence-bundle-output", str(bundle), "--output", str(Path(scratch) / "registration.json")]
                 status = scanner.main(argv)
                 if status != 0 or not bundle.exists():
                     raise Refused("scan_failed", f"exit {status}")
@@ -719,6 +738,37 @@ class Toolbox:
         finally:
             scanner.scan = original
             os.environ.update(saved)
+
+    def _skills_file(self, scratch: Path) -> list[str]:
+        """`--skills-file` with the SKILL.md skills under the agent's roots, as
+        `railmon skills --root` reads them, keeping only files `read_file`
+        could read, unless the caller gave a skills file. Without the reader,
+        or if it fails, the scan runs without one."""
+        if any(argument.split("=", 1)[0] == "--skills-file" for argument in self.scan_argv):
+            return []
+        reader = _skill_scanner()
+        if reader is None:
+            return []
+        try:
+            documents = reader.collect_documents(reader.make_parser().parse_args(
+                [argument for root in self.roots for argument in ("--root", str(root))]))
+            # A SKILL.md symlinked out of the roots is read only if read_file could read it.
+            kept = []
+            for document in documents:
+                try:
+                    self._readable(document.path)
+                except Refused:
+                    continue
+                kept.append(document)
+            skills = reader.merge_skills([reader.parse_skill_document(document) for document in kept])
+        except Exception as exc:  # noqa: BLE001 - the scan goes on without the file
+            print(f"railmon scanner-agent: SKILL.md skills not read: {str(exc)[:200]}", file=sys.stderr)
+            return []
+        if not skills:
+            return []
+        path = scratch / "skills.json"
+        path.write_text(json.dumps(skills), encoding="utf-8")
+        return ["--skills-file", str(path)]
 
     def agent_environment(self) -> dict[str, Any]:
         if self._environment is None:
