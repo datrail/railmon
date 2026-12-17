@@ -66,6 +66,7 @@ UNPARSEABLE = _asp_redaction.UNPARSEABLE
 is_secret_token = _asp_redaction.is_secret_token
 looks_like_secret_segment = _asp_redaction.looks_like_secret_segment
 redact_path_segment = _asp_redaction.redact_path_segment
+normalize_path = _asp_redaction.normalize_path
 redact_url = _asp_redaction.redact_url
 # DR-366: the evidence bundle's envelope carries it beside rule_pack_version,
 # so Rail Center reads which rule a bundle's URLs were redacted by.
@@ -1507,9 +1508,11 @@ def url_carries_credential(url: str) -> bool:
         if CREDENTIAL_PARAM_RE.search(key) or REDACTED_SEGMENT in value or is_secret_token(value) \
                 or looks_like_secret_segment(value):
             return True
-    return any(
-        REDACTED_SEGMENT in segment or looks_like_secret_segment(segment)
-        for segment in parts.path.split("/") if segment
+    # The key test reads the path as redact_url does (DR-334), so a key spelled
+    # with escapes is caught; the marker test reads it as written.
+    return REDACTED_SEGMENT in parts.path or any(
+        redact_path_segment(segment) == REDACTED_SEGMENT
+        for segment in normalize_path(parts.path).split("/") if segment
     )
 
 

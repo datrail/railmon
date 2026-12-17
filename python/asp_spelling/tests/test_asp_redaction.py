@@ -118,6 +118,34 @@ class BracketTest(unittest.TestCase):
         self.assertEqual(redact_path_segment(once), once)
 
 
+class NormalizedPathTest(unittest.TestCase):
+    """The path is read as the proxy reads a call's path (DR-334), before the key tests."""
+
+    def test_an_escaped_key_is_tested_decoded(self):
+        self.assertEqual(redact_url("https://gw.example.com/mcp/%73k-live-abc12345"), "https://gw.example.com/mcp/[redacted]")
+
+    def test_escaped_unreserved_characters_are_decoded(self):
+        self.assertEqual(redact_url("https://h.example.com/m%63p/%7Euser"), "https://h.example.com/mcp/~user")
+
+    def test_other_escapes_keep_upper_case_hex(self):
+        self.assertEqual(redact_url("https://h.example.com/caf%c3%a9/a%2fb"), "https://h.example.com/caf%C3%A9/a%2Fb")
+
+    def test_a_character_a_path_cant_hold_is_escaped_as_utf8(self):
+        self.assertEqual(redact_url("https://h.example.com/café/a b"), "https://h.example.com/caf%C3%A9/a%20b")
+
+    def test_a_stray_percent_is_escaped(self):
+        self.assertEqual(redaction.normalize_path("/100%/50%2"), "/100%25/50%252")
+
+    def test_path_characters_are_kept(self):
+        self.assertEqual(redaction.normalize_path("/a:b@c/!$&'()*+,;=/-._~"), "/a:b@c/!$&'()*+,;=/-._~")
+
+    def test_normalizing_twice_is_normalizing_once(self):
+        for path in ("/caf%c3%a9", "/café", "/100%", "/%5bx%5d", "/[redacted]", "/m%63p"):
+            with self.subTest(path=path):
+                once = redaction.normalize_path(path)
+                self.assertEqual(redaction.normalize_path(once), once)
+
+
 class IdempotenceTest(unittest.TestCase):
     URLS = (
         "https://gw.example.com/mcp/sk-live-abc12345/sse?api_key=x",
@@ -128,6 +156,8 @@ class IdempotenceTest(unittest.TestCase):
         "https://h.example.com/[abcdefghijklmnop]",
         "https://api.example.com",
         "http://::1:8080/x",
+        "https://h.example.com/caf%c3%a9/%73k-live-abc12345/100%",
+        "https://h.example.com/café/" + "é" * 4,
     )
 
     def test_redacting_twice_is_redacting_once(self):
