@@ -1474,11 +1474,15 @@ mod tests {
         assert_eq!(pairer.outstanding(), 0);
         assert_eq!(pairer.unmatched_responses(), 0);
         // The timestamps were made epoch milliseconds before the parser saw
-        // them: a 2026 date, and a latency of a stream, not of nanoseconds.
-        assert!(paired[0]["timestamp"]
-            .as_str()
-            .unwrap()
-            .starts_with("2026-"));
+        // them: a date of this century, not 1970, and a latency of a stream,
+        // not of nanoseconds. Not a fixed year: the fixture's clock is
+        // nanoseconds since its own boot (14.5 days), which the normalizer
+        // adds to this machine's boot time, so on a runner booted after
+        // 2026-12-17 11:03 UTC the date is in 2027.
+        let year: u32 = paired[0]["timestamp"].as_str().unwrap()[..4]
+            .parse()
+            .unwrap();
+        assert!(year >= 2026, "{}", paired[0]["timestamp"]);
         let latency = paired[1]["latency_ms"].as_f64().unwrap();
         assert!((1_000.0..10_000.0).contains(&latency), "{latency}");
         // How the parser matched them stays out of the message.
