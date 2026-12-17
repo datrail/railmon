@@ -96,10 +96,19 @@ NON_SECRET_KEYS = frozenset({"PWD", "OLDPWD"})
 # APP_SESSION_ID) is a bearer credential, but SESSION is no marker: the
 # desktop's own XDG_SESSION_TYPE, DBUS_SESSION_BUS_ADDRESS and SESSION_MANAGER
 # carry no credential. So a name counts only when SESSION or COOKIE is its
-# last word, optionally followed by ID, apart from the login session's
-# DESKTOP_SESSION and XDG_SESSION_ID.
+# last word, optionally followed by ID, apart from the desktop's and the
+# terminal's own: every XDG_ name (XDG_SESSION_ID, ConsoleKit's
+# XDG_SESSION_COOKIE) and the names below.
 SESSION_CREDENTIAL_RE = re.compile(r"(?:^|.*_)(?:SESSION|COOKIE)_?ID|(?:^|.*_)(?:SESSION|COOKIE)")
-NON_SECRET_SESSION_KEYS = frozenset({"DESKTOP_SESSION", "XDG_SESSION_ID"})
+NON_SECRET_SESSION_KEYS = frozenset({
+    "DESKTOP_SESSION",           # the login's session name
+    "KDE_FULL_SESSION",          # KDE Plasma, `true`
+    "GNOME_DESKTOP_SESSION_ID",  # gnome-session, `this-is-deprecated`
+    "MATE_DESKTOP_SESSION_ID",
+    "TERM_SESSION_ID",           # macOS Terminal
+    "ITERM_SESSION_ID",          # iTerm2
+    "WT_SESSION",                # Windows Terminal, WSL
+})
 MODEL_KEYS = {
     "model",
     "llm_model",
@@ -275,7 +284,8 @@ def looks_secret(key: str) -> bool:
     upper = key.upper()
     if upper in NON_SECRET_KEYS:
         return False
-    if SESSION_CREDENTIAL_RE.fullmatch(upper) and upper not in NON_SECRET_SESSION_KEYS:
+    if (SESSION_CREDENTIAL_RE.fullmatch(upper) and upper not in NON_SECRET_SESSION_KEYS
+            and not upper.startswith("XDG_")):
         return True
     return any(marker in upper for marker in SECRET_MARKERS)
 

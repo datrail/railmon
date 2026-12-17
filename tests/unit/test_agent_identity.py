@@ -584,7 +584,7 @@ class SecretMarkerGateTest(unittest.TestCase):
     def test_a_session_or_cookie_handed_to_the_agent_is_a_credential(self):
         """DR-389: SUPPORT_SESSION in railbench's business-logic agents was
         missing from credential_inventory. SESSION or COOKIE as the name's last
-        word (optionally with ID) counts; the desktop's session variables don't."""
+        word (optionally with ID) counts; the desktop's and the terminal's don't."""
         env = {
             "SUPPORT_SESSION": "s-8f2c41d9",
             "AUTH_COOKIE": "sid=abc123",
@@ -595,6 +595,12 @@ class SecretMarkerGateTest(unittest.TestCase):
             "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
             "SESSION_MANAGER": "local/host:@/tmp/.ICE-unix/1",
             "SESSION_TIMEOUT": "300",
+            "XDG_SESSION_COOKIE": "4f2a-1765000000.1-1",
+            "KDE_FULL_SESSION": "true",
+            "GNOME_DESKTOP_SESSION_ID": "this-is-deprecated",
+            "TERM_SESSION_ID": "w0t0p0:5E2B",
+            "ITERM_SESSION_ID": "w0t0p0:5E2B",
+            "WT_SESSION": "b3c1e2a4-0000-4000-8000-000000000000",
         }
         entries = {entry["key"]: entry["secret_type"] for entry in scanner.collect_secret_hygiene(env)}
         self.assertEqual(
