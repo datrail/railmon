@@ -229,6 +229,9 @@ BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # as pod mode does; in both modes a profile lists at most 100 skills and cuts
 # a name at 255 characters and a description at 1000. Pack 26 is in no tag
 # yet, so this rides on it.
+# Also pack 26 (DR-389): credential_inventory lists a variable whose name ends
+# in SESSION or COOKIE (optionally with ID), type `session` or `cookie`, such as
+# SUPPORT_SESSION; the desktop's DESKTOP_SESSION and XDG_SESSION_ID stay out.
 RULE_PACK_VERSION = 26
 
 # The value shape of observed_file_access (DR-154), published in the v1
