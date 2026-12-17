@@ -464,6 +464,54 @@ class AgentEnvironmentTest(Base):
         self.assertEqual(result["bundle"]["attributes"]["tool_schemas"]["api_key"], "[redacted]")
 
 
+class UrlVariablesTest(Base):
+    """§7: the value of a variable whose name doesn't read as secret and whose
+    value is one credential-free URL is shown and admitted as the agent's own
+    text; every other variable stays name-only."""
+
+    def _scan_with_env(self, env):
+        def main(argv):
+            scanner.scan(None)
+            out = Path(argv[argv.index("--evidence-bundle-output") + 1])
+            out.write_text(json.dumps({"attributes": {}}))
+            return 0
+        context = ({"env": env}, {}, {})
+        return mock.patch.object(scanner, "main", side_effect=main), \
+            mock.patch.object(scanner, "scan", return_value=context)
+
+    def test_only_plain_url_values_of_non_secret_names_are_shown(self):
+        env = {
+            "ORDERS_API_URL": "https://orders.example.com/v1",
+            "BILLING_BASE": " http://billing.internal:8080/api ",
+            "DOCS_URL": "https://docs.example.com/openapi.json?api_key=abc123",
+            "WEBHOOK_URL": "https://user:pass@hooks.example.com/x",
+            "API_TOKEN": "https://tokens.example.com/",
+            "GREETING": "hello https://example.com/x",
+            "PORT": "8080",
+            "SCANNER_AGENT_MODEL_URL": "http://model:4000/v1",
+        }
+        main, scan = self._scan_with_env(env)
+        with main, scan:
+            result = self.box.call("agent_environment")
+        self.assertEqual(result["url_variables"], {
+            "BILLING_BASE": "http://billing.internal:8080/api",
+            "ORDERS_API_URL": "https://orders.example.com/v1",
+        })
+        self.assertEqual(self.box.guard.url_source("https://orders.example.com/v1")["kind"], "agent")
+        # A base URL in a variable reaches its spec at a fixed path, as one in a file does.
+        self.assertIsNotNone(self.box.guard.url_source("http://billing.internal:8080/api/openapi.json"))
+        for refused in ("https://tokens.example.com/", "https://hooks.example.com/x", "https://example.com/x"):
+            self.assertIsNone(self.box.guard.url_source(refused))
+
+    def test_the_scan_is_put_back_even_when_it_fails(self):
+        main, _ = self._scan_with_env({})
+        with main, mock.patch.object(scanner, "scan", side_effect=RuntimeError("boom")) as failing:
+            with self.assertRaises(RuntimeError):
+                self.box._run_scan()
+            self.assertIs(scanner.scan, failing)
+        self.assertEqual(self.box._agent_env, {})
+
+
 class McpToolsTest(Base):
     def test_undeclared_server_is_refused_and_declared_one_is_asked(self):
         config = self.write(".mcp.json", json.dumps({"mcpServers": {
