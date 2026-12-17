@@ -209,6 +209,18 @@ class DockerScanReadsTheHarness(unittest.TestCase):
         self.fake.process(base.PID + 7, "claude -p", AGENT_ENV)
         self.assertNotIn("scanner-only", json.dumps(self.bundle()["attributes"]["skills_inventory"]))
 
+    def test_the_agents_skill_files_cant_grow_the_bundle_without_bound(self):
+        for i in range(120):
+            self.fake.write(f"home/node/.claude/skills/s{i:03d}/SKILL.md",
+                            f"---\nname: s{i:03d}\ndescription: {'x' * 60_000}\n---\n")
+        self.fake.process(base.PID + 7, "claude -p", AGENT_ENV)
+        skills = self.bundle()["attributes"]["skills_inventory"]
+        self.assertEqual((skills["status"], skills["reason"]), ("PARTIAL", "SIZE_CAP_EXCEEDED"))
+        profile = [skill for skill in skills["value"] if skill["name"].startswith("s")]
+        self.assertEqual(len(profile), 100)
+        self.assertTrue(all(len(skill["description"]) <= 1000 for skill in profile))
+        self.assertLess(len(json.dumps(skills)), 200_000)
+
     def test_skills_stay_put_when_the_harness_has_exited(self):
         self.fake.write("home/node/.claude/skills/refunds/SKILL.md", "---\nname: refunds\n---\n")
         self.fake.process(base.PID + 7, "claude -p task", AGENT_ENV)

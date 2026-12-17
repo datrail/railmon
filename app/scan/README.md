@@ -1815,7 +1815,10 @@ that way: the `SKILL.md` skills in the folders the profile names (OpenClaw's
 project's `.claude/skills`), merged into the MCP skills the scan lists. A
 docker scan read `SKILL.md` skills only from `--skills-file`, which nothing in
 the stack passes, so an agent's own skills were missing. A self scan still
-takes them from `--skills-file`.
+takes them from `--skills-file`. In both modes a profile now lists at most
+100 skills (`PARTIAL` with `SIZE_CAP_EXCEEDED` past that), and cuts a skill's
+name at 255 characters and its description at 1000, as `railmon skills` does,
+so an agent's own files can't push its bundle past the 1 MiB bound.
 
 A self or docker scan probes its MCP servers one after another, with no
 deadline, and then asks their origins for their API specs (see

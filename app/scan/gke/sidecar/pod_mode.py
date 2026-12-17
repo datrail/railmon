@@ -5,7 +5,7 @@ API, naming the workload so the agent keeps one key across restarts, and the
 pod-mode values of the deployment, owner and agent_instance attributes.
 scan_agent_environment.py and evidence_bundle.py call into this module
 when the scan's mode is "pod", and a docker scan uses its harness_attributes
-alone, for the two harness fields it reads (DR-324); self scans never load
+alone, for the harness fields it reads (DR-324, DR-389); self scans never load
 it.
 
 The sidecar learns which pod it is in from the downward API: environment
@@ -218,9 +218,9 @@ def harness_attributes(context: dict[str, Any], builders: dict[str, Builder],
 
     `only`, when given, keeps the profile's values for those fields alone
     (and declared_destinations, recomputed from them), and nothing comes
-    from the generic reader: a docker-mode scan (DR-324) reads the MCP
-    servers and the model endpoint its agent's harness declares, and the
-    bundle's own accounts stand for the rest. A field in `keep_answered`
+    from the generic reader: a docker-mode scan reads the MCP servers and
+    the model endpoint its agent's harness declares (DR-324) and its SKILL.md
+    skills (DR-389), and the bundle's own accounts stand for the rest. A field in `keep_answered`
     keeps a value the bundle already has (a docker scan's model endpoint
     from the container's environment).
 
