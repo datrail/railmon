@@ -836,7 +836,12 @@ def subject_path_checker(context: dict[str, Any]) -> Callable[[str], bool] | Non
 # the profile only where the container's environment names none (an agent
 # started by a script that exports it); the other harness fields stay as a
 # docker scan has read them.
-DOCKER_HARNESS_FIELDS = ("mcp_servers_declared", "inference_endpoint")
+# DR-389: skills_inventory too. A docker scan lists SKILL.md skills only from
+# a --skills-file, which nothing in the stack passes, so an agent's own
+# skills (the profile's skill folders: OpenClaw's skills and workspace/skills,
+# Claude Code's ~/.claude/skills and the project's) were missing. They are
+# merged into the MCP skills the scan lists, as pod mode merges them.
+DOCKER_HARNESS_FIELDS = ("mcp_servers_declared", "inference_endpoint", "skills_inventory")
 
 
 # The harness process last seen in each container (DR-324): its command line,
@@ -900,7 +905,8 @@ def mode_attributes(
                "merge_skill_lists": merge_skill_lists, "url_host": url_host, "redact_url": redact_url}
     if context.get("mode") == "docker":
         # DR-324: the MCP servers and model endpoint the agent's harness
-        # declares, read with its profile through the container's root.
+        # declares, and (DR-389) its SKILL.md skills, read with its profile
+        # through the container's root.
         subject = context.get("harness_subject")
         if not subject:
             return {}

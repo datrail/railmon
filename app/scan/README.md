@@ -1809,6 +1809,13 @@ server (`mcp__crm__get_customer`), so without these RailDash could not line the
 model's tool names up with the calls it saw at each server's endpoint and read
 each as a call of its own. Like the files DR-300 reads, it needs `pid: host`
 and `CAP_SYS_PTRACE`; without them the two fields stay as before.
+Rule pack 26 (DR-389) adds `skills_inventory` to what a docker-mode scan reads
+that way: the `SKILL.md` skills in the folders the profile names (OpenClaw's
+`skills` and `workspace/skills`, Claude Code's `~/.claude/skills` and the
+project's `.claude/skills`), merged into the MCP skills the scan lists. A
+docker scan read `SKILL.md` skills only from `--skills-file`, which nothing in
+the stack passes, so an agent's own skills were missing. A self scan still
+takes them from `--skills-file`.
 
 A self or docker scan probes its MCP servers one after another, with no
 deadline, and then asks their origins for their API specs (see
