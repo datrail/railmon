@@ -93,7 +93,7 @@ bundle; without one it exits 2.
 | --- | --- | --- |
 | `collect` (default) | Captures the agent's TLS traffic as HTTP interactions, to a file or a webhook | [docs/collector.md](docs/collector.md) |
 | `scan` | Reads the agent's setup and the probes' files, builds an evidence bundle, delivers it to RailDash or registers it with Rail Center | [app/scan/README.md](app/scan/README.md) |
-| `scanner-agent` | A proof of concept: finds the MCP tool lists and API specs an agent uses, with fixed tools, and writes them to a folder; sends nothing | [app/scan/scanner_agent.py](app/scan/scanner_agent.py) |
+| `scanner-agent` | A proof of concept: finds the MCP tool lists and API specs an agent uses, with fixed tools and, with `--model`, a model choosing the calls, and writes them to a folder; sends nothing beyond the model endpoint | [app/scan/scanner_agent.py](app/scan/scanner_agent.py) |
 | `listen` | Records the sockets the agent opens to accept traffic | [docs/sensors.md](docs/sensors.md#listening-sockets) |
 | `files` | Records the files the agent opens to read, write or run | [docs/sensors.md](docs/sensors.md#opened-files) |
 | `openshell` | Posts an OpenShell sandbox's policy and denials to RailDash (opt-in) | [docs/sensors.md](docs/sensors.md#an-openshell-sandboxs-policy-and-denials) |
