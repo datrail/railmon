@@ -48,6 +48,11 @@
       "minimum": 1,
       "$comment": "DR-366: the asp_spelling URL redaction rule (asp_redaction.REDACTION_VERSION) the bundle's values passed. Optional: a bundle from before it carries none."
     },
+    "rule_pack_compatible_from": {
+      "type": "integer",
+      "minimum": 1,
+      "$comment": "DR-367: the oldest rule pack a baseline may come from and still be compared with this bundle. From that pack on a name keeps its meaning and every bundle carries every attribute and source its pack knows. Optional: a bundle without it is comparable within its own pack only."
+    },
     "sandbox": {
       "type": "object",
       "required": ["inputs_attempted", "attributes"],
