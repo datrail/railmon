@@ -137,7 +137,9 @@ def run(args: argparse.Namespace, home: Path, out: Path, extra: list[str], env: 
                   "--output-dir", "/out" if args.image else str(out), *extra,
                   "--", "--mode", "self", "--host-id", "ci"]
     if args.image:
-        command = ["docker", "run", "--rm", "--network", "host",
+        # As the runner's own user, as an agent isn't root: what it writes
+        # under /out stays the runner's to clean up.
+        command = ["docker", "run", "--rm", "--network", "host", "--user", f"{os.getuid()}:{os.getgid()}",
                    "-v", f"{home}:{AGENT_HOME}:ro", "-v", f"{out}:/out",
                    "-e", f"HOME={AGENT_HOME}", "-w", AGENT_HOME]
         for name, value in env.items():
