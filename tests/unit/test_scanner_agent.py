@@ -168,6 +168,8 @@ class MaskTest(Base):
         started = time.monotonic()
         agent.mask(" " * 256 * 1024 + "x")
         agent.mask("\t " * 64 * 1024 + "x")
+        agent.mask("authorization:" + " " * 256 * 1024 + "x")
+        agent.mask('authorization"' + " " * 256 * 1024 + ":" + " " * 256 * 1024 + "x")
         agent._mask_bytes(b'{"openapi": "3.0.0",\n' + b" " * 1024 * 1024 + b'"paths": {}}')
         self.assertLess(time.monotonic() - started, 5)
 
@@ -209,6 +211,9 @@ class MaskTest(Base):
                 ('{"Authorization": "Bearer [redacted]"}', {"secret_field"}),
             "headers:\n  authorization: Basic dXNlcjpwYXNzd29yZDEyMw==\n":
                 ("headers:\n  authorization: Basic [redacted]\n", {"secret_field"}),
+            'example: "{\\"Authorization\\": \\"Bearer abcd1234efgh5678\\"}"':
+                ('example: "{\\"Authorization\\": \\"Bearer [redacted]\\"}"', {"secret_field"}),
+            "Authorization:Bearer abcd1234efgh5678": ("Authorization:Bearer [redacted]", {"secret_field"}),
             "-H 'Proxy-Authorization: token ghx1234567890abcd'":
                 ("-H 'Proxy-Authorization: token [redacted]'", {"secret_field"}),
             # A stand-in is masked but not counted; a <token> example and prose stay.

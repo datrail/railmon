@@ -157,10 +157,12 @@ _TOKEN_SHAPES_RE = re.compile(
     r"(?<![A-Za-z0-9_-])(?:eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|1//0[A-Za-z0-9_-]{20,})")
 # An `Authorization` (or `Proxy-Authorization`) header's credential after its
 # scheme, in any shape a spec or a skill writes it: a curl `-H`, a raw HTTP
-# line, a JSON or YAML example. The header name isn't secret-looking, so the
+# line, a JSON or YAML example, or JSON escaped inside a string. Each whitespace
+# run is matched once, so the time stays linear. The header name isn't secret-looking, so the
 # field passes miss it. A `<token>`-style stand-in doesn't match and stays.
 _AUTH_HEADER_RE = re.compile(
-    r"""(?i)(?<![A-Za-z0-9_-])((?:proxy-)?authorization["']?[ \t]*[:=][ \t]*["']?[ \t]*(?:bearer|basic|token)[ \t]+)"""
+    r"""(?i)(?<![A-Za-z0-9_-])((?:proxy-)?authorization(?:\\?["'])?[ \t]*[:=][ \t]*(?:\\?["'][ \t]*)?"""
+    r"""(?:bearer|basic|token)[ \t]+)"""
     r"""([^\s"'<>`,;\\]+)""")
 
 
