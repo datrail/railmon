@@ -58,7 +58,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import parse_qsl, quote, urljoin, urlsplit
 
 TOOL_NAMES = ("list_dir", "read_file", "agent_environment", "mcp_tools", "fetch", "report")
 
@@ -214,7 +214,11 @@ def mask(text: str, kinds: set[str] | None = None) -> str:
     replaced by its `redact_url` form. A secret in another shape can still
     pass, which is why the model endpoint sits inside the customer's trust
     boundary (design §5). When `kinds` is given, the kind of each mask that
-    changed the text is added to it (`CREDENTIAL_KINDS`), never the value."""
+    hid what looks like a real credential is added to it (`CREDENTIAL_KINDS`),
+    never the value: a key or token shape always, a secret field's or a URL's
+    value only when `_real_credential` reads it as one, so a spec's
+    placeholder examples (`YOUR_API_KEY`, `${SECRET}`, `string`) are masked
+    but not counted."""
     scanner = _scanner()
     found: set[str] = set() if kinds is None else kinds
     redacted = scanner.redact_text(text)
@@ -230,13 +234,15 @@ def mask(text: str, kinds: set[str] | None = None) -> str:
 
     def assignment(match: re.Match[str]) -> str:
         if secret_key(match.group(2)) and match.group(4) != "[redacted]":
-            found.add("secret_field")
+            if _real_credential(match.group(4)):
+                found.add("secret_field")
             return f"{match.group(1)}{match.group(2)}{match.group(3)}[redacted]"
         return match.group(0)
 
     def json_pair(match: re.Match[str]) -> str:
         if secret_key(match.group(1)) and match.group(3) != "[redacted]":
-            found.add("secret_field")
+            if _real_credential(match.group(3)):
+                found.add("secret_field")
             return f'"{match.group(1)}"{match.group(2)}"[redacted]"'
         return match.group(0)
 
@@ -248,11 +254,52 @@ def mask(text: str, kinds: set[str] | None = None) -> str:
         value = match.group(0).rstrip(_URL_TRAILING)
         rest = match.group(0)[len(value):]
         if scanner.url_carries_credential(value):
-            found.add("url_credential")
+            if _url_real_credential(value):
+                found.add("url_credential")
             return (scanner.redact_url(value) or "[redacted]") + rest
         return match.group(0)
 
     return _URL_RE.sub(url, text)
+
+
+# A value that stands in for a credential in docs and spec examples.
+_PLACEHOLDER_RE = re.compile(
+    r"""^(?:\$\{.*\}|\$[A-Za-z_][A-Za-z0-9_]*|<.*>|\{.*\}|\[.*\]|[*xX•.#-]+)$""")
+_PLACEHOLDER_WORDS = ("your", "example", "placeholder", "changeme", "change_me", "redacted", "xxxx",
+                      "dummy", "sample", "replace", "insert", "token_here", "key_here")
+
+
+def _real_credential(value: str) -> bool:
+    """Whether a masked value reads as a real credential rather than a
+    placeholder: at least 8 characters with no space, a letter and a digit,
+    and not a template, a variable or a stand-in word. It decides only the
+    `credentials_in_spec` risk; masking doesn't ask it."""
+    value = value.strip().strip("'\"")
+    if len(value) < 8 or any(c.isspace() for c in value) or _PLACEHOLDER_RE.match(value):
+        return False
+    lowered = value.lower()
+    if any(word in lowered for word in _PLACEHOLDER_WORDS):
+        return False
+    return any(c.isalpha() for c in value) and any(c.isdigit() for c in value)
+
+
+def _url_real_credential(url: str) -> bool:
+    """Whether a URL `url_carries_credential` flags holds a real credential:
+    its userinfo, or a query value named like a credential, read by
+    `_real_credential`; a key-shaped value or path segment always counts."""
+    scanner = _scanner()
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    if parts.password or parts.username:
+        return _real_credential(parts.password or parts.username or "")
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        if scanner.is_secret_token(value) or scanner.looks_like_secret_segment(value):
+            return True
+        if scanner.CREDENTIAL_PARAM_RE.search(key) and _real_credential(value):
+            return True
+    return any(scanner.looks_like_secret_segment(segment) for segment in parts.path.split("/") if segment)
 
 
 # The kinds `mask` reports: a vendor key shape, a JWT or refresh token, the

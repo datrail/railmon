@@ -178,14 +178,26 @@ class MaskTest(Base):
             f"bearer {jwt}": {"token"},
             '{"client_secret": "d-FL95Q19q7MQmFpd7hHD0Ty"}': {"secret_field"},
             "DB_PASSWORD=hunter2hunter2\n": {"secret_field"},
-            "see https://user:pass@api.example.com/spec.json": {"url_credential"},
-            # Already masked, or nothing to mask: no kind.
+            "see https://user:s3cr3tP4ss9@api.example.com/spec.json": {"url_credential"},
+            "see https://api.example.com/openapi.json?api_key=a1b2c3d4e5f6": {"url_credential"},
+            # Already masked, nothing to mask, or a placeholder masked but not counted.
             '{"password": "[redacted]"}': set(),
             OPENAPI3_YAML: set(),
+            '{"apiKey": "YOUR_API_KEY"}': set(),
+            '{"client_secret": "${CLIENT_SECRET}"}': set(),
+            '{"password": "string"}': set(),
+            '{"password": "********"}': set(),
+            '{"api_key": "<api-key>"}': set(),
+            '{"x-api-key": "header"}': set(),
+            '{"password": "12345"}': set(),
+            "secret: true\npasswordPolicy: strong\napiKeyHeader: X-API-Key\n": set(),
+            "token: {{ token }}\n": set(),
+            "see https://api.example.com/spec.json?api_key=YOUR_KEY": set(),
+            "see https://user:password@api.example.com/spec.json": set(),
         }
         for text, expected in cases.items():
             kinds: set[str] = set()
-            agent.mask(text, kinds)
+            self.assertEqual(agent.mask(text, kinds), agent.mask(text), text)
             self.assertEqual(kinds, expected, text)
             self.assertLessEqual(kinds, set(agent.CREDENTIAL_KINDS))
 
