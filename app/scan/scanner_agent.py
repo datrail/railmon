@@ -155,6 +155,13 @@ _NOT_SECRET_KEYS = frozenset({"AGENT_KEY"})
 # OAuth refresh token.
 _TOKEN_SHAPES_RE = re.compile(
     r"(?<![A-Za-z0-9_-])(?:eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|1//0[A-Za-z0-9_-]{20,})")
+# An `Authorization` (or `Proxy-Authorization`) header's credential after its
+# scheme, in any shape a spec or a skill writes it: a curl `-H`, a raw HTTP
+# line, a JSON or YAML example. The header name isn't secret-looking, so the
+# field passes miss it. A `<token>`-style stand-in doesn't match and stays.
+_AUTH_HEADER_RE = re.compile(
+    r"""(?i)(?<![A-Za-z0-9_-])((?:proxy-)?authorization["']?[ \t]*[:=][ \t]*["']?[ \t]*(?:bearer|basic|token)[ \t]+)"""
+    r"""([^\s"'<>`,;\\]+)""")
 
 
 def _sibling(name: str) -> Any:
@@ -209,7 +216,8 @@ def mask(text: str, kinds: set[str] | None = None) -> str:
     model endpoint or into a finding: vendor key shapes (`redact_text`), a
     JWT or a Google refresh token, the value of a `KEY=value` line, a JSON
     `"key": "value"` or a YAML `key: value` whose key reads as secret
-    (`looks_secret`, a key naming a URL, host, path, type or name aside), and
+    (`looks_secret`, a key naming a URL, host, path, type or name aside), an
+    `Authorization: Bearer|Basic|token` header's credential, and
     a URL that carries a credential (`url_carries_credential`), which is
     replaced by its `redact_url` form. A secret in another shape can still
     pass, which is why the model endpoint sits inside the customer's trust
@@ -227,6 +235,15 @@ def mask(text: str, kinds: set[str] | None = None) -> str:
     text, count = _TOKEN_SHAPES_RE.subn("[redacted]", redacted)
     if count:
         found.add("token")
+
+    def auth_header(match: re.Match[str]) -> str:
+        if match.group(2) == "[redacted]":
+            return match.group(0)
+        if _real_credential(match.group(2)):
+            found.add("secret_field")
+        return f"{match.group(1)}[redacted]"
+
+    text = _AUTH_HEADER_RE.sub(auth_header, text)
 
     def secret_key(key: str) -> bool:
         key = key.rsplit(".", 1)[-1].upper().replace("-", "_")
