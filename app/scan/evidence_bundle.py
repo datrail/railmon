@@ -223,6 +223,12 @@ BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # its key tests, as the proxy reads a call's path, so a key spelled with escapes
 # (`%73k-live-…`) is redacted and a path with non-ASCII characters or escapes
 # reads in one spelling. A URL with neither renders as before.
+# Also pack 26 (DR-389): a docker-mode scan adds to skills_inventory the
+# SKILL.md skills in the folders its agent's harness profile names, read
+# through the container's root (scan_agent_environment.DOCKER_HARNESS_FIELDS),
+# as pod mode does; in both modes a profile lists at most 100 skills and cuts
+# a name at 255 characters and a description at 1000. Pack 26 is in no tag
+# yet, so this rides on it.
 RULE_PACK_VERSION = 26
 
 # The value shape of observed_file_access (DR-154), published in the v1

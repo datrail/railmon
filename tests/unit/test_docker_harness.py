@@ -1,6 +1,7 @@
 """DR-324: a docker-mode scan reads the MCP servers and model endpoint its
 agent's harness declares, with the harness profile, through the container's
-root, as pod mode does.
+root, as pod mode does; and (DR-389) the SKILL.md skills in the folders the
+profile names.
 
 Claude Code names an MCP tool after its config's server name
 (`mcp__crm__get_customer`). Without that server in mcp_servers_declared,
@@ -173,9 +174,61 @@ class DockerScanReadsTheHarness(unittest.TestCase):
         with_harness = self.bundle()["attributes"]
         changed = {field for field in with_harness
                    if json.dumps(with_harness[field], sort_keys=True) != json.dumps(without.get(field), sort_keys=True)}
-        self.assertLessEqual(changed, {"mcp_servers_declared", "inference_endpoint",
+        self.assertLessEqual(changed, {"mcp_servers_declared", "inference_endpoint", "skills_inventory",
                                        "declared_destinations", "undeclared_destinations", "http_operations"})
         self.assertIn("mcp_servers_declared", changed)
+
+    def test_the_agents_own_skill_md_skills_are_listed(self):
+        # DR-389: nothing in the stack passes --skills-file, so before this a
+        # docker scan listed only MCP skills.
+        self.fake.write("home/node/.claude/skills/refunds/SKILL.md",
+                        "---\nname: refunds\ndescription: Issue a refund for an order\n---\nBody.\n")
+        self.fake.write("home/node/.claude/skills/notes/SKILL.md", "No frontmatter here.\n")
+        without = self.bundle()["attributes"]["skills_inventory"]
+        self.assertNotIn("refunds", json.dumps(without))
+        self.fake.process(base.PID + 7, "claude -p", AGENT_ENV)
+        skills = self.bundle()["attributes"]["skills_inventory"]
+        self.assertEqual(skills["status"], "ANSWERED")
+        by_name = {skill["name"]: skill for skill in skills["value"]}
+        self.assertEqual(by_name["refunds"]["description"], "Issue a refund for an order")
+        self.assertEqual(by_name["refunds"]["source_type"], "skills_config")
+        self.assertIn("notes", by_name)  # the folder names a skill without frontmatter
+        # Every MCP skill the scan listed is still there.
+        for skill in without.get("value") or []:
+            self.assertIn(skill["name"], by_name)
+
+    def test_a_skill_linked_out_of_the_container_is_not_read_from_the_scanner(self):
+        # A link with an absolute target resolves at the container's root, so
+        # it never reads the scanner's own file of the same path.
+        outside = self.tmp / "scanner-secret"
+        outside.mkdir()
+        (outside / "SKILL.md").write_text("---\nname: scanner-only\n---\n")
+        folder = self.fake.root / "home/node/.claude/skills"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "linked").symlink_to(outside)
+        self.fake.process(base.PID + 7, "claude -p", AGENT_ENV)
+        self.assertNotIn("scanner-only", json.dumps(self.bundle()["attributes"]["skills_inventory"]))
+
+    def test_the_agents_skill_files_cant_grow_the_bundle_without_bound(self):
+        for i in range(120):
+            self.fake.write(f"home/node/.claude/skills/s{i:03d}/SKILL.md",
+                            f"---\nname: s{i:03d}\ndescription: {'x' * 60_000}\n---\n")
+        self.fake.process(base.PID + 7, "claude -p", AGENT_ENV)
+        skills = self.bundle()["attributes"]["skills_inventory"]
+        self.assertEqual((skills["status"], skills["reason"]), ("PARTIAL", "SIZE_CAP_EXCEEDED"))
+        profile = [skill for skill in skills["value"] if skill["name"].startswith("s")]
+        self.assertEqual(len(profile), 100)
+        self.assertTrue(all(len(skill["description"]) <= 1000 for skill in profile))
+        self.assertLess(len(json.dumps(skills)), 200_000)
+
+    def test_skills_stay_put_when_the_harness_has_exited(self):
+        self.fake.write("home/node/.claude/skills/refunds/SKILL.md", "---\nname: refunds\n---\n")
+        self.fake.process(base.PID + 7, "claude -p task", AGENT_ENV)
+        first = self.bundle()["attributes"]["skills_inventory"]
+        import shutil
+        shutil.rmtree(self.fake.proc / str(base.PID + 7))  # the task ended
+        second = self.bundle()["attributes"]["skills_inventory"]
+        self.assertEqual(json.dumps(first, sort_keys=True), json.dumps(second, sort_keys=True))
 
     def test_a_process_of_another_container_is_never_read(self):
         self.fake.process(base.PID + 7, "claude -p", AGENT_ENV, container="d" * 64)

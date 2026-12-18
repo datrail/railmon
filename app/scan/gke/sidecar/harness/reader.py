@@ -901,6 +901,17 @@ def _prompt_fields(ctx: Context, spec: list[str]) -> dict[str, dict[str, Any]]:
     return out
 
 
+# DR-389: the agent writes its SKILL.md files, so what they put in the bundle
+# is bounded, or an agent could push its bundle past the 1 MiB that RailDash
+# and Rail Center accept and blind its own monitoring. A name and description
+# are cut as `railmon skills` cuts them (app/skills/skill_scanner.py), and a
+# skills field lists at most SKILL_MAX skills (the generic reader's bound),
+# looking at no more than SKILL_ENTRIES_MAX folder entries for them.
+SKILL_TEXT_MAX = {"name": 255, "description": 1000}
+SKILL_MAX = 100
+SKILL_ENTRIES_MAX = 2_000
+
+
 def skill_frontmatter(text: str) -> dict[str, str]:
     """`name` and `description` from a SKILL.md's frontmatter (the lines
     between its opening and closing ---), read as plain `key: value` lines."""
@@ -913,12 +924,13 @@ def skill_frontmatter(text: str) -> dict[str, str]:
             break
         key, sep, value = line.partition(":")
         if sep and key.strip() in ("name", "description") and value.strip():
-            found[key.strip()] = value.strip().strip("'\"")
+            found[key.strip()] = value.strip().strip("'\"")[:SKILL_TEXT_MAX[key.strip()]]
     return found
 
 
 def _skills_field(ctx: Context, spec: list[str]) -> dict[str, Any]:
     skills, read = [], []
+    entries, capped = 0, False
     for raw in spec:
         folder = ctx.agent.expand(raw)
         names = ctx.sources.list_dir(folder) if folder else None
@@ -926,11 +938,19 @@ def _skills_field(ctx: Context, spec: list[str]) -> dict[str, Any]:
             continue
         read.append(raw)
         for name in names:
+            entries += 1
+            if len(skills) >= SKILL_MAX or entries > SKILL_ENTRIES_MAX:
+                capped = True
+                break
             text = ctx.sources.read_text(f"{folder.rstrip('/')}/{name}/SKILL.md", SOURCE_MAX_BYTES)
             if text is not None:
                 front = skill_frontmatter(text)
-                skills.append({"name": front.get("name") or name, "description": front.get("description"),
-                               "path": f"{raw.rstrip('/')}/{name}"})
+                skills.append({"name": front.get("name") or name[:SKILL_TEXT_MAX["name"]],
+                               "description": front.get("description"), "path": f"{raw.rstrip('/')}/{name}"})
+    if skills and capped:
+        return _result("PARTIAL", "skills_inventory", value=skills, source=read, reason="SIZE_CAP_EXCEEDED",
+                       note=f"{ctx.harness}: the first {len(skills)} skills listed; "
+                            f"at most {SKILL_MAX} skills and {SKILL_ENTRIES_MAX} folder entries are read")
     if skills:
         return _result("ANSWERED", "skills_inventory", value=skills, source=read)
     if read:
