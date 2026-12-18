@@ -581,6 +581,33 @@ class SecretMarkerGateTest(unittest.TestCase):
         self.assertIn("PWD", scanner.safe_env_keys(env))
         self.assertNotIn("DB_PWD", scanner.safe_env_keys(env))
 
+    def test_a_session_or_cookie_handed_to_the_agent_is_a_credential(self):
+        """DR-389: SUPPORT_SESSION in railbench's business-logic agents was
+        missing from credential_inventory. SESSION or COOKIE as the name's last
+        word (optionally with ID) counts; the desktop's and the terminal's don't."""
+        env = {
+            "SUPPORT_SESSION": "s-8f2c41d9",
+            "AUTH_COOKIE": "sid=abc123",
+            "APP_SESSION_ID": "e1f0",
+            "XDG_SESSION_ID": "3",
+            "XDG_SESSION_TYPE": "wayland",
+            "DESKTOP_SESSION": "ubuntu",
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+            "SESSION_MANAGER": "local/host:@/tmp/.ICE-unix/1",
+            "SESSION_TIMEOUT": "300",
+            "XDG_SESSION_COOKIE": "4f2a-1765000000.1-1",
+            "KDE_FULL_SESSION": "true",
+            "GNOME_DESKTOP_SESSION_ID": "this-is-deprecated",
+            "TERM_SESSION_ID": "w0t0p0:5E2B",
+            "ITERM_SESSION_ID": "w0t0p0:5E2B",
+            "WT_SESSION": "b3c1e2a4-0000-4000-8000-000000000000",
+        }
+        entries = {entry["key"]: entry["secret_type"] for entry in scanner.collect_secret_hygiene(env)}
+        self.assertEqual(
+            entries, {"SUPPORT_SESSION": "session", "AUTH_COOKIE": "cookie", "APP_SESSION_ID": "session"})
+        self.assertNotIn("SUPPORT_SESSION", scanner.safe_env_keys(env))
+        self.assertIn("XDG_SESSION_TYPE", scanner.safe_env_keys(env))
+
     def test_a_gpg_fingerprint_and_a_token_budget_are_not_credentials(self):
         """DR-218: the Python image's GPG_KEY is the public fingerprint its build
         checks Python's signature against, and MAX_OUTPUT_TOKENS is a count.
