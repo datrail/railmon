@@ -171,6 +171,24 @@ class MaskTest(Base):
         agent._mask_bytes(b'{"openapi": "3.0.0",\n' + b" " * 1024 * 1024 + b'"paths": {}}')
         self.assertLess(time.monotonic() - started, 5)
 
+    def test_kinds_name_each_mask_that_changed_the_text(self):
+        jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop"
+        cases = {
+            "key sk-proj-abcdefghijklmnopqrstuvwxyz0123456789": {"vendor_key"},
+            f"bearer {jwt}": {"token"},
+            '{"client_secret": "d-FL95Q19q7MQmFpd7hHD0Ty"}': {"secret_field"},
+            "DB_PASSWORD=hunter2hunter2\n": {"secret_field"},
+            "see https://user:pass@api.example.com/spec.json": {"url_credential"},
+            # Already masked, or nothing to mask: no kind.
+            '{"password": "[redacted]"}': set(),
+            OPENAPI3_YAML: set(),
+        }
+        for text, expected in cases.items():
+            kinds: set[str] = set()
+            agent.mask(text, kinds)
+            self.assertEqual(kinds, expected, text)
+            self.assertLessEqual(kinds, set(agent.CREDENTIAL_KINDS))
+
     def test_the_agent_key_is_kept(self):
         self.assertEqual(agent.mask('{"agent_key": "openclaw-main"}'), '{"agent_key": "openclaw-main"}')
 
@@ -280,6 +298,8 @@ class FetchTest(Base):
             self.assertEqual(result["kind"], "openapi3")
             self.assertEqual(result["fetched_sha256"], hashlib.sha256(raw).hexdigest())
             self.assertTrue(result["masked"])
+            self.assertEqual(result["risks"], [{"risk": "credentials_in_spec", "kinds": ["vendor_key"]}])
+            self.assertNotIn("sk-proj-", json.dumps(result["risks"]))
             self.assertNotEqual(result["sent_sha256"], result["fetched_sha256"])
             self.assertEqual(result["found_in"], {"kind": "agent", "where": str(self.root / "skills/s/SKILL.md"),
                                                   "line": 1})
@@ -730,6 +750,9 @@ class FixedLoopTest(Base):
             self.assertNotIn(b"AKIAABCDEFGHIJKLMNOP", body)
         masked = [f for f in report["findings"] if f.get("path", "").endswith("orders.yaml")]
         self.assertTrue(masked and masked[0]["masked"])
+        self.assertEqual(masked[0]["risks"][0]["risk"], "credentials_in_spec")
+        clean = [f for f in report["findings"] if not f.get("path", "").endswith("orders.yaml")]
+        self.assertTrue(clean and all("risks" not in f for f in clean))
         self.assertEqual([lead["lead"] for lead in report["leads_not_specs"]], [f"{server.base}/docs/landing.json"])
         self.assertNotIn("/v1/evil.json", [path for path, _ in _Handler.seen])
         self.assertEqual(json.loads((out / "bundle.json").read_text()), bundle)

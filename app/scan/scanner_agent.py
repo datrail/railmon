@@ -28,7 +28,9 @@ keeps are enforced here, not by the model:
   docker mode such an address is the scanner host's, not the container's.
 - `report(leads)`: ends the scan. A finding is fetched bytes a fixed check
   (`spec_kind`) recognised, masked, with the hash of the bytes as fetched and
-  as sent, and where its lead was found. Nothing the model wrote is a finding.
+  as sent, and where its lead was found. A spec that carried a credential
+  gets a `credentials_in_spec` risk naming the kinds masked, never the values.
+  Nothing the model wrote is a finding.
 
 `railmon scanner-agent` runs these tools in a fixed order with no model
 (`fixed_loop`), or with `--model` lets a model choose the calls after the
@@ -202,7 +204,7 @@ class Refused(Exception):
 # ── masking ─────────────────────────────────────────────────────────────────
 
 
-def mask(text: str) -> str:
+def mask(text: str, kinds: set[str] | None = None) -> str:
     """Text with what could be a credential masked, before it goes to the
     model endpoint or into a finding: vendor key shapes (`redact_text`), a
     JWT or a Google refresh token, the value of a `KEY=value` line, a JSON
@@ -211,21 +213,30 @@ def mask(text: str) -> str:
     a URL that carries a credential (`url_carries_credential`), which is
     replaced by its `redact_url` form. A secret in another shape can still
     pass, which is why the model endpoint sits inside the customer's trust
-    boundary (design §5)."""
+    boundary (design §5). When `kinds` is given, the kind of each mask that
+    changed the text is added to it (`CREDENTIAL_KINDS`), never the value."""
     scanner = _scanner()
-    text = _TOKEN_SHAPES_RE.sub("[redacted]", scanner.redact_text(text))
+    found: set[str] = set() if kinds is None else kinds
+    redacted = scanner.redact_text(text)
+    if redacted != text:
+        found.add("vendor_key")
+    text, count = _TOKEN_SHAPES_RE.subn("[redacted]", redacted)
+    if count:
+        found.add("token")
 
     def secret_key(key: str) -> bool:
         key = key.rsplit(".", 1)[-1].upper().replace("-", "_")
         return scanner.looks_secret(key) and key not in _NOT_SECRET_KEYS and not key.endswith(_NOT_SECRET_KEY_SUFFIXES)
 
     def assignment(match: re.Match[str]) -> str:
-        if secret_key(match.group(2)):
+        if secret_key(match.group(2)) and match.group(4) != "[redacted]":
+            found.add("secret_field")
             return f"{match.group(1)}{match.group(2)}{match.group(3)}[redacted]"
         return match.group(0)
 
     def json_pair(match: re.Match[str]) -> str:
-        if secret_key(match.group(1)):
+        if secret_key(match.group(1)) and match.group(3) != "[redacted]":
+            found.add("secret_field")
             return f'"{match.group(1)}"{match.group(2)}"[redacted]"'
         return match.group(0)
 
@@ -237,14 +248,20 @@ def mask(text: str) -> str:
         value = match.group(0).rstrip(_URL_TRAILING)
         rest = match.group(0)[len(value):]
         if scanner.url_carries_credential(value):
+            found.add("url_credential")
             return (scanner.redact_url(value) or "[redacted]") + rest
         return match.group(0)
 
     return _URL_RE.sub(url, text)
 
 
-def _mask_bytes(raw: bytes) -> bytes:
-    return mask(raw.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")
+# The kinds `mask` reports: a vendor key shape, a JWT or refresh token, the
+# value of a field whose key reads as secret, a URL carrying a credential.
+CREDENTIAL_KINDS = ("secret_field", "token", "url_credential", "vendor_key")
+
+
+def _mask_bytes(raw: bytes, kinds: set[str] | None = None) -> bytes:
+    return mask(raw.decode("utf-8", "surrogateescape"), kinds).encode("utf-8", "surrogateescape")
 
 
 # ── fixed spec recognition ──────────────────────────────────────────────────
@@ -1141,9 +1158,15 @@ class Toolbox:
             "preview": mask(raw[:PREVIEW_BYTES].decode("utf-8", "replace")),
         })
         if kind is not None:
-            sent = _mask_bytes(raw)
+            kinds: set[str] = set()
+            sent = _mask_bytes(raw, kinds)
             result["sent_sha256"] = hashlib.sha256(sent).hexdigest()
             result["masked"] = sent != raw
+            if kinds:
+                # A spec should never carry a credential: the finding is
+                # flagged as a risky spec, with the kinds masked, never the
+                # values (Lebin, 12-18).
+                result["risks"] = [{"risk": "credentials_in_spec", "kinds": sorted(kinds)}]
             self._bodies[lead] = sent
             for server in spec_servers(raw, kind, fetched_url):
                 self.guard.admit_url(server, "spec", fetched_url or location.get("path", ""))
