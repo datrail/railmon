@@ -168,6 +168,8 @@ class MaskTest(Base):
         started = time.monotonic()
         agent.mask(" " * 256 * 1024 + "x")
         agent.mask("\t " * 64 * 1024 + "x")
+        agent.mask("authorization:" + " " * 256 * 1024 + "x")
+        agent.mask('authorization"' + " " * 256 * 1024 + ":" + " " * 256 * 1024 + "x")
         agent._mask_bytes(b'{"openapi": "3.0.0",\n' + b" " * 1024 * 1024 + b'"paths": {}}')
         self.assertLess(time.monotonic() - started, 5)
 
@@ -200,6 +202,31 @@ class MaskTest(Base):
             self.assertEqual(agent.mask(text, kinds), agent.mask(text), text)
             self.assertEqual(kinds, expected, text)
             self.assertLessEqual(kinds, set(agent.CREDENTIAL_KINDS))
+
+    def test_an_authorization_header_credential_is_masked(self):
+        cases = {
+            'curl -H "Authorization: Bearer sk9fj3k2lsdf9xk2" https://api.example.com/v1':
+                ('curl -H "Authorization: Bearer [redacted]" https://api.example.com/v1', {"secret_field"}),
+            '{"Authorization": "Bearer abcd1234efgh5678"}':
+                ('{"Authorization": "Bearer [redacted]"}', {"secret_field"}),
+            "headers:\n  authorization: Basic dXNlcjpwYXNzd29yZDEyMw==\n":
+                ("headers:\n  authorization: Basic [redacted]\n", {"secret_field"}),
+            'example: "{\\"Authorization\\": \\"Bearer abcd1234efgh5678\\"}"':
+                ('example: "{\\"Authorization\\": \\"Bearer [redacted]\\"}"', {"secret_field"}),
+            "Authorization:Bearer abcd1234efgh5678": ("Authorization:Bearer [redacted]", {"secret_field"}),
+            "-H 'Proxy-Authorization: token ghx1234567890abcd'":
+                ("-H 'Proxy-Authorization: token [redacted]'", {"secret_field"}),
+            # A stand-in is masked but not counted; a <token> example and prose stay.
+            "Authorization: Bearer YOUR_TOKEN": ("Authorization: Bearer [redacted]", set()),
+            "Authorization: Bearer $TOKEN": ("Authorization: Bearer [redacted]", set()),
+            "Send Authorization: Bearer <token>": ("Send Authorization: Bearer <token>", set()),
+            "The Authorization header carries Bearer tokens.": ("The Authorization header carries Bearer tokens.", set()),
+            "scheme: bearer\nbearerFormat: JWT\n": ("scheme: bearer\nbearerFormat: JWT\n", set()),
+        }
+        for text, (expected, expected_kinds) in cases.items():
+            kinds: set[str] = set()
+            self.assertEqual(agent.mask(text, kinds), expected, text)
+            self.assertEqual(kinds, expected_kinds, text)
 
     def test_the_agent_key_is_kept(self):
         self.assertEqual(agent.mask('{"agent_key": "openclaw-main"}'), '{"agent_key": "openclaw-main"}')
