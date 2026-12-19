@@ -98,6 +98,12 @@ jobs:
       - name: Scan inside the built image
         run: docker run --rm railmon:ci scan --mode self --host-id ci --compact > /dev/null
 
+      # DR-385 step 5: `railmon scanner-agent` from this image in the agent's
+      # place (its home mounted, its variables, its network), the fixed loop
+      # and the model loop against a scripted model, both served on the runner.
+      - name: scanner-agent inside the built image
+        run: python3 tests/scanner_agent_image_acceptance.py --image railmon:ci
+
       # DR-204: the build already refuses an AgentSight download whose
       # SHA-256 is not the pinned one; this shows the binary it kept is the
       # pinned release and execs in this image (libelf, glibc), not merely
