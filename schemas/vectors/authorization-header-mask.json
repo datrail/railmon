@@ -1,0 +1,74 @@
+{
+  "description": "How RailMon masks the credential in an Authorization or Proxy-Authorization header (Bearer, Basic, token) wherever a spec or a skill writes one: a curl -H, a raw HTTP line, a JSON or YAML example, or JSON escaped inside a string. Each case is a text and the text it must come out as, the credential replaced by [redacted] and everything else kept. `credential` says whether the masked value reads as a real credential rather than a stand-in; only those count toward the scanner agent's credentials_in_spec risk. Written by hand, near misses included. A reader that masks headers, such as railguard, can run the same file.",
+  "readers": [
+    "app/scan/scanner_agent.py mask, run by tests/unit/test_scanner_agent.py"
+  ],
+  "cases": [
+    {
+      "id": "curl -H with a Bearer token",
+      "text": "curl -H \"Authorization: Bearer sk9fj3k2lsdf9xk2\" https://api.example.com/v1",
+      "masked": "curl -H \"Authorization: Bearer [redacted]\" https://api.example.com/v1",
+      "credential": true
+    },
+    {
+      "id": "a JSON header map",
+      "text": "{\"Authorization\": \"Bearer abcd1234efgh5678\"}",
+      "masked": "{\"Authorization\": \"Bearer [redacted]\"}",
+      "credential": true
+    },
+    {
+      "id": "a YAML header, Basic, lower case",
+      "text": "headers:\n  authorization: Basic dXNlcjpwYXNzd29yZDEyMw==\n",
+      "masked": "headers:\n  authorization: Basic [redacted]\n",
+      "credential": true
+    },
+    {
+      "id": "JSON escaped inside a string",
+      "text": "example: \"{\\\"Authorization\\\": \\\"Bearer abcd1234efgh5678\\\"}\"",
+      "masked": "example: \"{\\\"Authorization\\\": \\\"Bearer [redacted]\\\"}\"",
+      "credential": true
+    },
+    {
+      "id": "no space after the colon",
+      "text": "Authorization:Bearer abcd1234efgh5678",
+      "masked": "Authorization:Bearer [redacted]",
+      "credential": true
+    },
+    {
+      "id": "Proxy-Authorization with the token scheme",
+      "text": "-H 'Proxy-Authorization: token ghx1234567890abcd'",
+      "masked": "-H 'Proxy-Authorization: token [redacted]'",
+      "credential": true
+    },
+    {
+      "id": "a stand-in word is masked, not a credential",
+      "text": "Authorization: Bearer YOUR_TOKEN",
+      "masked": "Authorization: Bearer [redacted]",
+      "credential": false
+    },
+    {
+      "id": "a shell variable is masked, not a credential",
+      "text": "Authorization: Bearer $TOKEN",
+      "masked": "Authorization: Bearer [redacted]",
+      "credential": false
+    },
+    {
+      "id": "an angle-bracket example stays",
+      "text": "Send Authorization: Bearer <token>",
+      "masked": "Send Authorization: Bearer <token>",
+      "credential": false
+    },
+    {
+      "id": "prose stays",
+      "text": "The Authorization header carries Bearer tokens.",
+      "masked": "The Authorization header carries Bearer tokens.",
+      "credential": false
+    },
+    {
+      "id": "an OpenAPI security scheme stays",
+      "text": "scheme: bearer\nbearerFormat: JWT\n",
+      "masked": "scheme: bearer\nbearerFormat: JWT\n",
+      "credential": false
+    }
+  ]
+}
