@@ -110,7 +110,7 @@ railmon collect \
 `--registration-state` is optional. Give it the same **absolute** path the
 scanner writes with `--registration-output` (the scanner's default is
 relative, so set it explicitly); the collector reads `<path>.<agent_key>`
-every 5 s and uses it to judge unsigned `x-rail` tickets. Without it every
+every 5 s and uses it to judge unverified `x-rail` tickets. Without it every
 row is attributed by process target alone.
 
 All agents' rows go to the one `--output` file, interleaved; separate them by

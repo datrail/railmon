@@ -74,7 +74,7 @@ struct Args {
 
     /// Absolute path of the scanner's un-keyed `--registration-output`. With
     /// `--target-manifest`, each agent's `<path>.<agent_key>` registration
-    /// state maps the `agent_id` an unsigned `x-rail` ticket claims back to an
+    /// state maps the `agent_id` an unverified `x-rail` ticket claims back to an
     /// `agent_key`, so a ticket that agrees with the process target is
     /// recorded as corroboration and one naming a sibling agent as a
     /// `conflict`. Without it every claim stays unresolved and keyed rows are

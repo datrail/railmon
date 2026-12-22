@@ -1395,7 +1395,7 @@ on each of them whose status reports a window (`ANSWERED`, `PARTIAL` or
 bundle carried to a Rail Center that predates the member fails there.
 
 The keyed registration state is also what the collector's multi-target
-capture reads to judge an unsigned `x-rail` ticket. Start the
+capture reads to judge an unverified `x-rail` ticket. Start the
 collector with `--registration-state` set to the same absolute path passed
 here as `--registration-output`; it re-reads each `<path>.<agent_key>` every
 few seconds. A ticket claiming the capturing target's own registered
