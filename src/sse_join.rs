@@ -28,19 +28,20 @@
 //!   reply's own head;
 //! - the reply was already past what the parser would buffer (1 MiB of it on
 //!   the wire, or [`MAX_READS`] reads): it is passed on cut, with
-//!   `body_truncated`. 1.0.35 recorded such a reply when it passed that
-//!   bound, however it ended later. [`ReplyFramingNote`] counts both;
+//!   `body_truncated`. 1.0.35 recorded such an HTTP/1 reply when it passed
+//!   that bound, however it ended later. [`ReplyFramingNote`] counts both;
 //! - anything else (a close before a Content-Length or chunked reply ended, a
 //!   reset, a capture loss, a timeout): its pieces are dropped and the
 //!   terminal record passes on, so the pairer forwards the request as
 //!   incomplete. A stream that simply ends drops what it holds the same way.
 //!
-//! One outcome differs: a reply the probe itself cut inside one read
+//! Two outcomes differ. An HTTP/2 reply past 1 MiB of body, which 1.0.35 left
+//! incomplete, is passed on cut. A reply the probe itself cut inside one read
 //! (`truncated`) was recorded as far as it came on 1.0.35, and is dropped
 //! here like any other cut reply.
 //!
 //! Bounded as the parser was: a reply keeps at most [`MAX_BODY_BYTES`] of
-//! body, and is passed on cut, with `body_truncated`, as a longer one was. At
+//! body, and is passed on cut, with `body_truncated`, when it is longer. At
 //! most [`MAX_STREAMS`] replies are held; past that the one that moved least
 //! recently is dropped, with any later piece of it, leaving its request to
 //! the pairer's pending timeout.
@@ -297,7 +298,7 @@ impl SseChunkJoiner {
                                 .remove(&(reply.last.pid, connection))
                         })
                         .unwrap_or_default();
-                    // Over HTTP/2 the parser's bound was on the body alone.
+                    // Over HTTP/2 only the body kept here is bounded.
                     if reply.dropped > 0 || framing.past_the_buffer() {
                         return vec![joined(reply, Some(CUT)), event];
                     }
