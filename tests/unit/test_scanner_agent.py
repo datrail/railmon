@@ -291,6 +291,10 @@ class FileToolsTest(Base):
         path = "/".join(["\u5e97" * 80] * 5) + "/a.md"
         self.write(path, body)
         self.assertEqual(self.read_all(path), body)
+        # Control characters take six characters each as JSON: no room for a page.
+        path = "/".join(["\x01" * 250] * 10) + "/a.md"
+        self.write(path, body)
+        self.assertEqual(self.box.call("read_file", {"path": path})["refused"], "bad_path")
 
     def test_an_offset_is_a_character_count(self):
         self.write("a.txt", "abc")

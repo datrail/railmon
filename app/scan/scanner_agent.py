@@ -74,8 +74,11 @@ HARNESS_SERVERS_MAX = 16
 READ_PAGE_CHARS = 14_000
 READ_FIELDS_CHARS = 200
 # Left out before the READ_MAX_BYTES cut: a secret the cut runs through has no
-# end for `mask` to see. Longer than any value `mask` matches (4096).
-READ_CUT_MARGIN = 8192
+# end for `mask` to see. Room for the longest quoted value `mask` matches (4096
+# escape pairs); a token or a URL credential longer than this still shows its start.
+READ_CUT_MARGIN = 16_384
+# A path so long that its answer has less room than this for text is refused.
+READ_PAGE_MIN_CHARS = 1000
 FETCH_MAX_BYTES = 16 * 1024 * 1024
 PREVIEW_BYTES = 4096
 LIST_MAX_ENTRIES = 500
@@ -878,6 +881,8 @@ class Toolbox:
             text = text[:-READ_CUT_MARGIN]
         self.guard.admit(text, "agent", str(resolved), resolved.parent)
         room = min(READ_PAGE_CHARS, MODEL_RESULT_CHARS - READ_FIELDS_CHARS - len(json.dumps(str(resolved))))
+        if room < READ_PAGE_MIN_CHARS:
+            raise Refused("bad_path", "the path is too long")
         page = text[offset:offset + room]
         while len(json.dumps(page)) > room:  # escapes make it longer than its characters
             page = page[:len(page) * room // len(json.dumps(page))]
@@ -1367,7 +1372,7 @@ MODEL_TOOLS = [
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
     {"type": "function", "function": {
         "name": "read_file",
-        "description": ("Read a text file under the agent's roots (masked, its first 256 KB; credential files are "
+        "description": ("Read a text file under the agent's roots (masked, about its first 240 KB; credential files are "
                         "refused). A long file comes in pages: when the answer has next_offset, call again with it "
                         "as offset to read on."),
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "offset": {"type": "integer"}},
