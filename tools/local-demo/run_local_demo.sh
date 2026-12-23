@@ -9,8 +9,8 @@
 #     other agent traffic)
 #
 # Requires the same privileges `collect` always has: --privileged --pid=host,
-# and a Linux kernel with BTF/CO-RE, on x86_64 or arm64. See README.md's
-# "Platforms" section.
+# and a Linux kernel with BTF/CO-RE, on x86_64 or arm64. See
+# docs/configuration.md's "Platforms" section.
 set -eu
 
 root="${RAILMON_ROOT:-/opt/railmon}"
@@ -25,7 +25,7 @@ echo "railmon demo: 1/3 self-scan -> $out_dir/features.json"
 # The demo agent declares its own MCP server (DR-237; demo_server.py's
 # MCP_SERVER_NAME and MCP_URL), as datrail-project's demo-agent does.
 AGENT_MCP_NAME=demo AGENT_MCP_URL=https://127.0.0.1:8443/mcp \
-python3 "$root/tools/scan/scan_agent_environment.py" \
+python3 "$root/app/scan/scan_agent_environment.py" \
     --mode self --no-evidence-bundle --output "$out_dir/features.json" >/dev/null
 # store_json (scan_agent_environment.py) opens with O_TRUNC, so re-running
 # this replaces features.json rather than growing it — running the demo

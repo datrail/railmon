@@ -5,14 +5,14 @@ RailMon's scanner on a GKE cluster (RC-518): one release per cluster, in
 
 | Part | What it does |
 |---|---|
-| gke-scan | Takes each sidecar's bundle, checks the pod that sent it, and relays it to Rail Center ([`central_service/`](../../../tools/scan/gke/central_service/README.md)) |
-| The admission webhook | Adds the scan sidecar to pods labeled `rail.datrail.io/scan=true` in enrolled namespaces ([`webhook/`](../../../tools/scan/gke/webhook/README.md)) |
+| gke-scan | Takes each sidecar's bundle, checks the pod that sent it, and merges it with the cluster's view into one bundle per workload for Rail Center ([`central_service/`](../../../app/scan/gke/central_service/README.md)) |
+| The admission webhook | Adds the scan sidecar to pods labeled `rail.datrail.io/scan=true` in enrolled namespaces ([`webhook/`](../../../app/scan/gke/webhook/README.md)) |
 | The sidecar spec | The one definition of the sidecar, in the `rail-scan-sidecar-spec` ConfigMap, which the webhook reads |
 | A CA | Signs gke-scan's and the webhook's certificates; each enrolled namespace gets its certificate in the `rail-scan-ca` ConfigMap, which the sidecar trusts gke-scan with |
 | NetworkPolicies | Agent pods reach only gke-scan and DNS; gke-scan accepts only labeled pods |
 
 All three containers run the scan-sidecar image (`Dockerfile.scan-sidecar`):
-Python and `tools/scan`, read-only root filesystem, no capabilities.
+Python and `app/scan`, read-only root filesystem, no capabilities.
 
 ## Install
 
@@ -68,9 +68,43 @@ refused at install.
 |---|---|---|
 | `gkeScan.intervalSeconds` | `RAIL_INTERVAL_SECONDS` | `3600`: seconds between full lists of the cluster, and between each workload's builds |
 | `gkeScan.layerBudget` | `RAIL_LAYER_BUDGET` | `2Gi`: bytes of image layers read per image, plain or with `K`, `M`, `G`, `Ki`, `Mi`, `Gi` |
-| `gkeScan.probeExternal` | `RAIL_PROBE_EXTERNAL` | `false`: also fetch API specs from hosts outside the cluster. In-cluster MCP servers' Services and upstreams are asked either way, and every spec target needs its egress in `networkPolicy.specTargets` |
+| `gkeScan.probeExternal` | `RAIL_PROBE_EXTERNAL` | `false`: also fetch API specs from the upstreams of MCP servers outside the cluster. In-cluster MCP servers' Services and upstreams, and every MCP server an agent declares, are asked either way, and every spec target needs its egress in `networkPolicy.specTargets` |
 | `gkeScan.registerWithoutSidecar` | `RAIL_REGISTER_WITHOUT_SIDECAR` | `false`: send a cluster-only bundle for a labeled workload with no sidecar. Leave it off until Rail Center keeps an agent's skills for such a bundle (RC-519) |
 | `gkeScan.dataGuardrailUrl` | `RAIL_DATA_GUARDRAIL_URL` | empty: nothing is sent to `/data-guardrail`. Otherwise an http or https URL with a host |
+
+## The probes' CA and MCP servers outside the cluster (RC-619)
+
+The sidecar's MCP and spec probes, and gke-scan's for the same agent, trust
+the CAs the agent does and go through its proxy, found from the agent's
+environment and image with no value set
+([`app/scan/gke/sidecar/README.md`](../../../app/scan/gke/sidecar/README.md#trust-and-route-rc-619)).
+`probeCa` adds a CA the agent trusts some other way: `probeCa.pem` renders
+the `rail-probe-ca` ConfigMap in this namespace and each enrolled one, or
+`probeCa.configMap.name` and `.key` name a ConfigMap that already exists in
+each. It is mounted read-only into gke-scan and the sidecar at
+`/etc/rail/probe-ca` and named in `RAIL_PROBE_CA_FILE`. When it can't be
+read, gke-scan exits 2 at start. The sidecar's volume is optional, so a
+ConfigMap missing from an enrolled namespace never keeps an agent's pod from
+starting: its probes go on without the CA, and the bundle's notes say so.
+
+gke-scan finds an agent's MCP servers from its sidecar report, those outside
+the cluster included. Nothing in the cluster says what an outside server
+runs, so its `tool_capability_envelope` entry is BLIND with a note unless
+`gkeScan.externalMcpServers` lists it:
+
+```yaml
+gkeScan:
+  externalMcpServers:
+    - url: https://mcp.example.com            # its origin, as the agent reaches it
+      image: us-docker.pkg.dev/p/r/mcp@sha256:...   # by digest
+      source: github.com/org/repo@8f9d2ce#mcp-server  # optional
+      upstreams: [https://api.example.com]    # optional
+```
+
+The list is rendered into the `gke-scan-external-mcp-servers` ConfigMap,
+mounted into gke-scan as `RAIL_EXTERNAL_MCP_SERVERS_FILE`, and a change
+restarts gke-scan. An image not by digest, or a `url` that isn't http or
+https, is refused at render.
 
 `gkeScan.resources` asks for 256Mi and limits gke-scan to 512Mi: it holds the
 cluster reader's copy, each pod's latest sidecar report and the image cache
@@ -81,6 +115,26 @@ namespace selector, the CA ConfigMap the sidecar trusts gke-scan with and the
 agents' egress policy are made per namespace, so the chart can't cover a
 namespace it doesn't know. gke-scan's own `--namespaces '*'` still works
 outside the chart.
+
+## gke-scan's health, metrics and state
+
+gke-scan serves `/metrics`, `/healthz` and `/readyz` over plain HTTP on
+`gkeScan.metricsPort` (9090), inside the cluster only
+([`central_service/`](../../../app/scan/gke/central_service/README.md#delivery-logs-metrics-and-health-rc-556)).
+Its readiness probe is `/readyz`, which passes once every kind in every
+enrolled namespace has been listed, so a namespace gke-scan may not read
+keeps it out of its Service where you'll see it. Its liveness probe is
+`/healthz`, which fails once its main loop hasn't run for 2 minutes. The
+kubelet's probes come from the node, which GKE's NetworkPolicy enforcement
+allows; `networkPolicy.metricsFrom` says who else may reach the port, by
+default Google Cloud Managed Service for Prometheus' collectors in
+`gmp-system`, and nothing when it's empty.
+
+Each workload's last accepted bundle is kept in an emptyDir at
+`/var/lib/gke-scan` (1Gi; gke-scan keeps under 768 MiB there), so a
+restarted gke-scan resends unchanged content as a duplicate rather than as a
+new bundle. `terminationGracePeriodSeconds` is 30: SIGTERM gives posts in
+flight 8 seconds and gke-scan exits within 10.
 
 ## gke-scan's reads in the enrolled namespaces
 
@@ -93,16 +147,22 @@ pod's owner is checked against. `rail-gke-scan-namespace-reader` lets it
 ## gke-scan's access in kube-system
 
 gke-scan's one Role outside `rail-system` and the enrolled namespaces,
-`rail-gke-scan-enforcement-reader` in `kube-system`, allows exactly `get` on
-the `anetd` and `calico-node` DaemonSets, by name: whether the cluster
-enforces NetworkPolicies, for `egress_containment` (RC-552). It doesn't list
-pods there: a Role can't narrow a list by label, so that would read every
-kube-system pod's spec, and nothing in gke-scan reads them. Without this Role,
-`egress_containment` is PARTIAL with enforcement unknown, never "enforced".
-CI checks the rendered chart (`tests/chart_rbac_check.py`): gke-scan reads
-only, never Secrets, ConfigMaps' contents or a subresource such as
-`pods/exec` or `services/proxy`, nothing cluster-wide but objects it names,
-and in `kube-system` only this rule. It also checks gke-scan can list
+`rail-gke-scan-enforcement-reader` in `kube-system`, allows exactly:
+
+| Rule | For |
+|---|---|
+| `get` on the `anetd` and `calico-node` DaemonSets, by name | Whether the cluster has a NetworkPolicy enforcer (RC-552) |
+| `list` on pods | Which nodes those DaemonSets' pods run on and whether they're Ready, so `egress_containment` is judged on each agent pod's own node (RC-572) |
+
+A Role can't narrow a list by label, so the second rule could read any
+kube-system pod's spec. gke-scan asks only for the enforcers' pods (their
+DaemonSet's selector, owned by it) and keeps only each one's name, node and
+readiness. Without this Role, `egress_containment` is PARTIAL with
+enforcement unknown, never "enforced". CI checks the rendered chart
+(`tests/chart_rbac_check.py`): gke-scan reads only, never Secrets,
+ConfigMaps' contents or a subresource such as `pods/exec` or
+`services/proxy`, nothing cluster-wide but objects it names, and in
+`kube-system` only these two rules. It also checks gke-scan can list
 and watch each kind its cluster reader reads, in each enrolled namespace.
 
 ## Telling the webhook about the agent
@@ -204,10 +264,13 @@ policies, which must then allow gke-scan and DNS.
   `169.254.169.252:988` on Dataplane V2), the image registries it reads
   agents' and MCP servers' images from (`registryCidrs`, on 443), and
   `specTargets`: where it asks for API specs, the in-cluster MCP servers'
-  Services and upstreams (asked by default) and, with
-  `gkeScan.probeExternal`, outside hosts. A namespace selector and port per
-  MCP server is enough in the cluster; with `specTargets` empty, no spec
-  probe gets out.
+  Services and upstreams and the MCP servers agents declare outside the
+  cluster, or the egress proxy the agents go through (asked by default),
+  and, with `gkeScan.probeExternal`, outside upstreams. A namespace selector
+  and port per MCP server is enough in the cluster; with `specTargets` empty,
+  no spec probe gets out, and an outside server's entry is BLIND with a note
+  naming `networkPolicy.specTargets` (the sidecar's own probes, under the
+  agent's policy, still read it).
 - The webhook is the one other ingress: the API server calls it from
   addresses no selector can name, so its port is open to any source. It has
   no egress.
@@ -218,8 +281,11 @@ Access's `199.36.153.8/30` (`private.googleapis.com`, with `*.pkg.dev`
 resolving there) keeps the list short; without it, Google's published ranges
 (`goog.json`). Another registry (ghcr.io, Docker Hub) needs its addresses and
 those of the CDN it redirects blobs to. With `registryCidrs` empty, gke-scan
-reaches no registry unless another policy allows it, and each image read
-fails.
+reaches no registry unless another policy allows it, so
+`gkeScan.registryAccess: auto` (the default) turns the registry reads off:
+the image fields and `tool_capability_envelope` are BLIND with
+NO_SOURCE_ACCESS rather than each build waiting out a deadline. Set
+`gkeScan.registryAccess: true` when another policy allows them.
 
 ## GKE notes
 
@@ -234,10 +300,26 @@ fails.
 - **GKE Sandbox**: pods with `runtimeClassName: gvisor` get
   `RAIL_SANDBOX_TYPE=gvisor`.
 
-## The image
+## The image and the chart
 
-A release tag (`vX.Y.Z`) builds the scan-sidecar image for amd64 and arm64 and
-pushes it to Artifact Registry under the same version tags, with no key:
+A release tag (`vX.Y.Z`) builds the scan-sidecar image for amd64 and arm64,
+pushes it to `ghcr.io/datrail/railmon/scan-sidecar` (the default
+`image.repository`) under the same version tags, and then pushes this chart
+to `oci://ghcr.io/datrail/charts/railmon-gke` with the tag's version as its
+`version` and `appVersion`, so a chart's default image tag is the image its
+release published (RC-619):
+
+```bash
+helm pull oci://ghcr.io/datrail/charts/railmon-gke --version "$VERSION"
+docker pull ghcr.io/datrail/railmon/scan-sidecar:"$VERSION"
+```
+
+A new ghcr package starts private to the organization: an anonymous pull, or
+an Artifact Registry remote repository without credentials, needs it made
+public once in the package's settings.
+
+The release also pushes the image to Artifact Registry under the same version
+tags, with no key:
 GitHub Actions signs in as a Google service account through Workload Identity
 Federation. It needs three repository variables; until `SCAN_SIDECAR_IMAGE` is
 set, the push is skipped with a warning and the rest of the release goes on.

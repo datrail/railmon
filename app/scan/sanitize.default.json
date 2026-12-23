@@ -1,0 +1,11 @@
+{
+  "schema_version": "1.0",
+  "classes": {
+    "credential": "remove",
+    "person": "remove",
+    "query": "remove",
+    "account": "pseudonym",
+    "path-user": "pseudonym"
+  },
+  "free_text_detection": { "enabled": true }
+}

@@ -1,5 +1,8 @@
 # Publishes ghcr.io/<owner>/<repo>:X.Y.Z (and :X.Y and :latest for stable
-# releases) on a version tag push: `git tag v0.1.0 && git push --tags`.
+# releases) on a version tag push: `git tag v0.1.0 && git push --tags`. The
+# scan-sidecar image goes to ghcr.io/<owner>/<repo>/scan-sidecar under the same
+# tags, and the railmon-gke chart to oci://ghcr.io/<owner>/charts/railmon-gke,
+# its version and appVersion the tag's (RC-619).
 # Each architecture builds natively on its own runner, one job joins them under
 # the version tags and attests the result, and a last job creates the tag's
 # GitHub Release (a pre-release whenever the tag is kept off :latest), whose
@@ -25,6 +28,7 @@ jobs:
     runs-on: ubuntu-26.04
     outputs:
       latest: ${{ steps.version.outputs.latest }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - id: version
         env:
@@ -39,6 +43,7 @@ jobs:
           if [[ -z "$SCAN_SIDECAR_IMAGE" ]]; then
             echo "::warning::SCAN_SIDECAR_IMAGE isn't set: the scan-sidecar image won't be pushed to Artifact Registry (see the scan-sidecar-build job)."
           fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
           # A prerelease must not move :latest.
           if [[ "$TAG" == *-* ]]; then
             echo "latest=false" >> "$GITHUB_OUTPUT"
@@ -185,6 +190,161 @@ jobs:
             echo
             echo "digest: \`$DIGEST\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # RC-619: the scan-sidecar image on ghcr.io, beside the main image, under the
+  # same tags: ghcr.io/<owner>/<repo>/scan-sidecar, the chart's default
+  # image.repository. Built as the Artifact Registry copy below is, natively per
+  # architecture, and joined.
+  scan-sidecar-ghcr-build:
+    needs: ci
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}/scan-sidecar
+          tags: type=semver,pattern={{version}}
+
+      - id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.scan-sidecar
+          platforms: linux/${{ matrix.arch }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=ghcr.io/${{ github.repository }}/scan-sidecar,push-by-digest=true,name-canonical=true,push=true
+          sbom: true
+          provenance: false
+          cache-from: type=gha,scope=scan-sidecar-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=scan-sidecar-${{ matrix.arch }}
+
+      - env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "$DIGEST" > digest
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: scan-sidecar-ghcr-digest-${{ matrix.arch }}
+          path: digest
+          retention-days: 1
+
+  scan-sidecar-ghcr-publish:
+    needs: [version, scan-sidecar-ghcr-build]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      tags: ${{ steps.meta.outputs.tags }}
+      digest: ${{ steps.index.outputs.digest }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: scan-sidecar-ghcr-digest-*
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}/scan-sidecar
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ needs.version.outputs.latest == 'true' }}
+
+      - id: index
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}/scan-sidecar
+          TAGS: ${{ steps.meta.outputs.tags }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag_args=()
+          while read -r tag; do tag_args+=(-t "$tag"); done <<< "$TAGS"
+          sources=()
+          for digest in scan-sidecar-ghcr-digest-*/digest; do sources+=("$IMAGE@$(cat "$digest")"); done
+          docker buildx imagetools create "${tag_args[@]}" "${sources[@]}"
+          digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/scan-sidecar
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+  # RC-619: the railmon-gke chart, packaged with the tag's version as its
+  # version and appVersion (so its default image tag is the scan-sidecar image
+  # just published) and pushed to oci://ghcr.io/<owner>/charts/railmon-gke.
+  # After the image, so a chart never names a tag that isn't there.
+  chart:
+    needs: [version, scan-sidecar-ghcr-publish]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      ref: ${{ steps.push.outputs.ref }}
+      digest: ${{ steps.push.outputs.digest }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: azure/setup-helm@v5
+        with:
+          version: v3.19.0
+
+      - id: push
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          OWNER: ${{ github.repository_owner }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          owner=$(tr '[:upper:]' '[:lower:]' <<< "$OWNER")
+          helm package deploy/helm/railmon-gke --version "$VERSION" --app-version "$VERSION" -d "$RUNNER_TEMP"
+          printf '%s' "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+          helm push "$RUNNER_TEMP/railmon-gke-$VERSION.tgz" "oci://ghcr.io/$owner/charts" 2>&1 | tee push.log
+          digest=$(sed -n 's/^Digest: //p' push.log)
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::helm push gave no digest"
+            exit 1
+          fi
+          echo "ref=oci://ghcr.io/$owner/charts/railmon-gke" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
   # RC-518: the scan-sidecar image (Dockerfile.scan-sidecar), to Artifact
   # Registry, where GKE pulls it with no pull secret. Both architectures,
@@ -365,7 +525,7 @@ jobs:
   # The Release is the page people read. Its own job: only it holds `contents: write`, and a
   # failure once `publish` has succeeded re-runs just this.
   release:
-    needs: [version, publish]
+    needs: [version, publish, scan-sidecar-ghcr-publish, chart]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -379,6 +539,11 @@ jobs:
           TAGS: ${{ needs.publish.outputs.tags }}
           DIGEST: ${{ needs.publish.outputs.digest }}
           PRERELEASE: ${{ needs.version.outputs.latest != 'true' }}
+          VERSION: ${{ needs.version.outputs.version }}
+          SIDECAR_TAGS: ${{ needs.scan-sidecar-ghcr-publish.outputs.tags }}
+          SIDECAR_DIGEST: ${{ needs.scan-sidecar-ghcr-publish.outputs.digest }}
+          CHART_REF: ${{ needs.chart.outputs.ref }}
+          CHART_DIGEST: ${{ needs.chart.outputs.digest }}
         run: |
           set -euo pipefail
           if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
@@ -411,6 +576,19 @@ jobs:
             echo '```sh'
             echo "docker pull $IMAGE@$DIGEST"
             echo "gh attestation verify oci://$IMAGE@$DIGEST --repo $GH_REPO"
+            echo '```'
+            echo
+            echo "## GKE: the scan-sidecar image and the railmon-gke chart"
+            echo
+            echo '```'
+            echo "$SIDECAR_TAGS"
+            echo '```'
+            echo
+            echo "Image digest: \`$SIDECAR_DIGEST\`; chart digest: \`$CHART_DIGEST\`"
+            echo
+            echo '```sh'
+            echo "helm pull $CHART_REF --version $VERSION"
+            echo "helm install railmon-gke $CHART_REF --version $VERSION -n rail-system -f values.yaml"
             echo '```'
             echo
             gh api -X POST "repos/$GH_REPO/releases/generate-notes" -f tag_name="$TAG" --jq .body

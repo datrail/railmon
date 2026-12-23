@@ -84,6 +84,9 @@ redact_url("https://gw.example.com/mcp/sk-live-abc12345/sse?api_key=x")
 ```
 
 - `redact_url(url)` keeps scheme, host and port, drops userinfo and fragment,
+  normalizes the path as the proxy reads a call's path (`normalize_path`:
+  escaped unreserved characters decoded, other escapes in upper-case hex, a
+  stray `%` as `%25`, characters a path can't hold escaped as UTF-8),
   replaces a query with `REDACTED_QUERY` (`?[redacted]`) and a key-shaped path
   segment with `REDACTED_SEGMENT` (`[redacted]`), and gives `UNPARSEABLE`
   (`[unparseable]`) for a URL with no scheme or host or one `urllib` refuses
@@ -94,7 +97,9 @@ redact_url("https://gw.example.com/mcp/sk-live-abc12345/sse?api_key=x")
   percent-encoded, so a marker only ever comes from redaction.
 
 `REDACTION_VERSION` moves only with RailMon's `rule_pack_version`: changing the
-rule changes what a bundle carries.
+rule changes what a bundle carries. Each evidence bundle names it in its
+envelope as `redaction_version`, beside `rule_pack_version` (DR-366), so a
+consumer reads which rule a bundle's URLs passed from the bundle itself.
 
 ## Using it
 

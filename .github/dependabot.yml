@@ -18,8 +18,15 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 5
     groups:
+      # AgentSight moves with the image's AGENTSIGHT_VERSION pin and, when it
+      # changes what RailMon collects, with a rule_pack_version bump, so an
+      # unchanged agent never shows false drift. It comes as its own PR, and the
+      # cargo group's routine bumps don't wait on it (1.0.36, #180).
+      agentsight:
+        patterns: ["agentsight-capture"]
       cargo:
         update-types: ["minor", "patch"]
+        exclude-patterns: ["agentsight-capture"]
   - package-ecosystem: "pip"
     directory: "/python/asp_spelling"
     schedule:

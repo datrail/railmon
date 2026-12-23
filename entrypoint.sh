@@ -1,20 +1,10 @@
 #!/bin/sh
-# One container, four jobs (DR-84 / RM-F7).
+# RailMon's one image carries the collector, the scanner, the forwarder and
+# the probes; this dispatches to whichever of them was asked for.
 #
-# RailMon now carries the scanner and the forwarder that used to live in
-# railscan, so a stack pulls one image instead of two. This dispatches to
-# whichever of them was asked for.
-#
-# Backwards compatibility matters here in two directions:
-#
-#   * RailMon's image previously ran the collector directly as its entrypoint,
-#     so `docker run railmon --mode http …` must keep working. Anything that
-#     starts with a dash, and the empty invocation, go to the collector.
-#   * RailScan's image used long command names (`agent-environment-scanner`,
-#     `skills-scanner`, `rail-collector`). Those are kept as deprecated
-#     aliases so a compose file that switches image does not also have to
-#     rewrite its command, and so are the old script paths under
-#     $RAILMON_ROOT (symlinks to tools/scan, tools/skills, tools/forward).
+# RailMon's image first ran the collector directly as its entrypoint,
+# so `docker run railmon --mode http …` must keep working. Anything that
+# starts with a dash, and the empty invocation, go to the collector.
 set -eu
 
 root="${RAILMON_ROOT:-/opt/railmon}"
@@ -38,7 +28,7 @@ shift
 # the kernel's tracing folder (DR-301). It reports and never blocks.
 preflight() {
     if [ "${RAIL_PREFLIGHT:-1}" != "0" ]; then
-        python3 "$root/tools/listen/preflight.py" "$@" || true
+        python3 "$root/app/listen/preflight.py" "$@" || true
     fi
 }
 
@@ -49,25 +39,31 @@ case "$command_name" in
         # TLS library, runs the collector scoped to it and to the container's
         # process tree, and re-attaches after the agent restarts (DR-187).
         if [ -n "${RAIL_COLLECT_CONTAINER:-}" ]; then
-            exec python3 "$root/tools/collect/follow_container_tls.py" \
+            exec python3 "$root/app/collect/follow_container_tls.py" \
                 --collector "$collector" "$RAIL_COLLECT_CONTAINER" "$@"
         fi
         exec "$collector" "$@"
         ;;
-    scan|agent-environment-scanner)
-        exec python3 "$root/tools/scan/scan_agent_environment.py" "$@"
+    scan)
+        exec python3 "$root/app/scan/scan_agent_environment.py" "$@"
+        ;;
+    scanner-agent)
+        # DR-385's proof of concept: finds the specs an agent uses with fixed
+        # tools, writes them to --output-dir, and sends nothing.
+        exec python3 "$root/app/scan/scanner_agent.py" "$@"
         ;;
     gke-scan)
-        # The central GKE service, one per cluster in rail-system (RC-515):
-        # relays each scan sidecar's bundle to Rail Center after checking the
-        # pod that sent it. tools/scan/gke/central_service/README.md.
-        exec python3 "$root/tools/scan/gke/central_service/gke_scan.py" "$@"
+        # The central GKE service, one per cluster in rail-system (RC-515,
+        # RC-555): merges each workload's cluster view with its scan
+        # sidecar's report into one bundle and sends it to Rail Center.
+        # app/scan/gke/central_service/README.md.
+        exec python3 "$root/app/scan/gke/central_service/gke_scan.py" "$@"
         ;;
-    skills|skills-scanner)
-        exec python3 "$root/tools/skills/skill_scanner.py" "$@"
+    skills)
+        exec python3 "$root/app/skills/skill_scanner.py" "$@"
         ;;
-    forward|rail-collector)
-        exec python3 "$root/tools/forward/forward.py" "$@"
+    forward)
+        exec python3 "$root/app/forward/forward.py" "$@"
         ;;
     listen)
         # One JSON line per socket the agent opens to accept inbound traffic
@@ -76,7 +72,7 @@ case "$command_name" in
         # eBPF privilege. The probe is AgentSight's process probe (DR-170),
         # --pidns-of the agent so other namespaces' sockets stay out of the
         # file, its events written in listensnoop's lines by
-        # tools/listen/agentsight_adapter.py; --heartbeat lets the scan see a
+        # app/listen/agentsight_adapter.py; --heartbeat lets the scan see a
         # probe that stopped (RAIL_LISTEN_HEARTBEAT).
         #
         # With RAIL_LISTEN_CONTAINER (and --pid host plus the Docker
@@ -94,14 +90,14 @@ case "$command_name" in
         case "${RAIL_LISTEN_SOURCE:-agentsight}" in
             agentsight)
                 if [ -n "${RAIL_LISTEN_CONTAINER:-}" ]; then
-                    exec python3 "$root/tools/listen/follow_container.py" --source agentsight \
+                    exec python3 "$root/app/listen/follow_container.py" --source agentsight \
                         --heartbeat "$heartbeat" --snapshot-listeners "$RAIL_LISTEN_CONTAINER" "$@"
                 fi
                 if [ -n "${RAIL_LISTEN_FILE:-}" ]; then
-                    exec python3 "$root/tools/listen/agentsight_adapter.py" --mode listen \
+                    exec python3 "$root/app/listen/agentsight_adapter.py" --mode listen \
                         --heartbeat "$heartbeat" "$@" >> "$RAIL_LISTEN_FILE"
                 fi
-                exec python3 "$root/tools/listen/agentsight_adapter.py" --mode listen \
+                exec python3 "$root/app/listen/agentsight_adapter.py" --mode listen \
                     --heartbeat "$heartbeat" "$@"
                 ;;
             listensnoop)
@@ -117,7 +113,7 @@ case "$command_name" in
                 ;;
         esac
         if [ -n "${RAIL_LISTEN_CONTAINER:-}" ]; then
-            exec python3 "$root/tools/listen/follow_container.py" --source probe --probe "$listensnoop" \
+            exec python3 "$root/app/listen/follow_container.py" --source probe --probe "$listensnoop" \
                 --snapshot-listeners "$RAIL_LISTEN_CONTAINER" -n -H "$heartbeat" "$@"
         fi
         if [ -n "${RAIL_LISTEN_FILE:-}" ]; then
@@ -141,15 +137,15 @@ case "$command_name" in
         case "${RAIL_FILES_SOURCE:-agentsight}" in
             agentsight)
                 if [ -n "${RAIL_FILES_CONTAINER:-}" ]; then
-                    exec python3 "$root/tools/listen/follow_container.py" --source agentsight \
+                    exec python3 "$root/app/listen/follow_container.py" --source agentsight \
                         --command files --output "${RAIL_FILES_FILE:-}" --distinct-opens \
                         --heartbeat "$heartbeat" "$RAIL_FILES_CONTAINER" "$@"
                 fi
                 if [ -n "${RAIL_FILES_FILE:-}" ]; then
-                    exec python3 "$root/tools/listen/agentsight_adapter.py" --mode files \
+                    exec python3 "$root/app/listen/agentsight_adapter.py" --mode files \
                         --heartbeat "$heartbeat" "$@" >> "$RAIL_FILES_FILE"
                 fi
-                exec python3 "$root/tools/listen/agentsight_adapter.py" --mode files \
+                exec python3 "$root/app/listen/agentsight_adapter.py" --mode files \
                     --heartbeat "$heartbeat" "$@"
                 ;;
             filesnoop)
@@ -165,7 +161,7 @@ case "$command_name" in
                 ;;
         esac
         if [ -n "${RAIL_FILES_CONTAINER:-}" ]; then
-            exec python3 "$root/tools/listen/follow_container.py" --source probe \
+            exec python3 "$root/app/listen/follow_container.py" --source probe \
                 --command files --probe "$filesnoop" --output "${RAIL_FILES_FILE:-}" --distinct-opens \
                 "$RAIL_FILES_CONTAINER" -n -H "$heartbeat" "$@"
         fi
@@ -177,7 +173,12 @@ case "$command_name" in
     openshell)
         # DR-249: the opt-in collector that posts an OpenShell sandbox's
         # policy and the denials its supervisor logged to RailDash.
-        exec python3 "$root/tools/openshell/collector.py" "$@"
+        exec python3 "$root/app/openshell/collector.py" "$@"
+        ;;
+    lookup)
+        # What a pseudonym in a sanitized bundle stands for, from the lookup
+        # file this host's sanitization policy names (app/scan/README.md).
+        exec python3 "$root/app/scan/sanitize.py" "$@"
         ;;
     demo)
         # BDL-F4's local quickstart: self-scan plus a real, offline, local
@@ -192,20 +193,19 @@ Usage: railmon COMMAND [ARGS...]
 Commands:
   collect    capture agent traffic and forward interactions   (default)
   scan       inspect and optionally register an agent
-  gke-scan   the central GKE service: relays scan sidecars' bundles
+  gke-scan   the central GKE service: one merged bundle per GKE workload
+  scanner-agent  find the specs an agent uses, into a folder (proof of concept)
   skills     inventory OpenClaw/NemoClaw SKILL.md files
   forward    send captured interactions on to Rail Center
   listen     report sockets the agent opens to accept traffic (AgentSight)
   files      report files the agent opens to read, write or run (AgentSight)
   openshell  post an OpenShell sandbox's policy and denials to RailDash (opt-in)
+  lookup     print the value a pseudonym in a sanitized bundle stands for
   demo       self-scan + a local offline capture, for a clean-checkout first run
 
 Called with no command, or with a flag first, RailMon runs the collector —
 so `railmon --mode http --output x.jsonl` still means what it used to.
 
-RailScan's command names (agent-environment-scanner, skills-scanner,
-rail-collector) are still accepted as aliases, but are deprecated: use
-scan, skills and forward.
 EOF
         ;;
     python|python3|sh|/bin/sh)

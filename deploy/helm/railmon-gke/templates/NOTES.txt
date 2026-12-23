@@ -13,16 +13,21 @@ networkPolicy.agentEgress.enabled=false (they must then allow gke-scan and DNS).
 {{- if and .Values.networkPolicy.railSystem.enabled (not .Values.networkPolicy.registryCidrs) }}
 
 NOTE: networkPolicy.registryCidrs is empty, so gke-scan's NetworkPolicy lets it
-reach no image registry, and it can't read the agents' images (their user,
-framework and deleted secrets) unless another policy allows it. For Artifact
+reach no image registry, and gkeScan.registryAccess auto turns its image reads
+off: the agents' user, framework and deleted secrets are BLIND (set
+gkeScan.registryAccess=true if another policy allows them). For Artifact
 Registry through Private Google Access: networkPolicy.registryCidrs={199.36.153.8/30}.
 {{- end }}
 {{- if and .Values.networkPolicy.railSystem.enabled (not .Values.networkPolicy.specTargets) }}
 
 NOTE: networkPolicy.specTargets is empty, so gke-scan's NetworkPolicy lets no
-spec probe out, not even to the MCP servers' Services in the cluster, so no
-server's spec can be read. Add an egress rule for each MCP server's
-namespace and port (and for outside hosts, with gkeScan.probeExternal).
+spec probe out, not even to the MCP servers' Services in the cluster, so
+gke-scan reads no server's spec. An MCP server outside the cluster that an
+agent declares is still read by that agent's sidecar, under the agent's own
+policy, and gke-scan's entry for it is BLIND with a note naming
+networkPolicy.specTargets. Add an egress rule for each MCP server's namespace
+and port, and for each outside server's address (or the egress proxy the
+agents use).
 {{- end }}
 
 What the webhook had to guess for a pod (its UID, its config volume) is on the

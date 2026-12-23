@@ -98,6 +98,12 @@ jobs:
       - name: Scan inside the built image
         run: docker run --rm railmon:ci scan --mode self --host-id ci --compact > /dev/null
 
+      # DR-385 step 5: `railmon scanner-agent` from this image in the agent's
+      # place (its home mounted, its variables, its network), the fixed loop
+      # and the model loop against a scripted model, both served on the runner.
+      - name: scanner-agent inside the built image
+        run: python3 tests/scanner_agent_image_acceptance.py --image railmon:ci
+
       # DR-204: the build already refuses an AgentSight download whose
       # SHA-256 is not the pinned one; this shows the binary it kept is the
       # pinned release and execs in this image (libelf, glibc), not merely
@@ -121,20 +127,6 @@ jobs:
           docker run --rm railmon:ci openshell --help > /dev/null
           docker image inspect railmon:ci --format 'image size: {{.Size}} bytes'
 
-      # The RailScan-era command names and script paths are deprecated but
-      # kept: the old paths are symlinks, which only a run in the image shows
-      # survived COPY.
-      - name: Legacy names inside the built image
-        run: |
-          docker run --rm railmon:ci agent-environment-scanner --mode self --host-id ci --compact > /dev/null
-          docker run --rm railmon:ci skills-scanner --help > /dev/null
-          docker run --rm railmon:ci rail-collector --help > /dev/null
-          for script in tools/agent-environment-scanner/scan_agent_environment.py \
-                        tools/skills-scanner/skill_scanner.py \
-                        rail-collector/rail_collector.py; do
-            docker run --rm --entrypoint python3 railmon:ci "/opt/railmon/$script" --help > /dev/null
-          done
-
       # The built-binary acceptance scripts (DR-109 M3/M4, DR-129) need root so
       # the supervisor and each agent run under distinct UIDs. The container's
       # root gives them that, and their AgentSight is a stub each script writes,
@@ -143,7 +135,7 @@ jobs:
       # the scanner the image ships, since /tests has no source tree beside it.
       - name: Acceptance against the built image
         run: |
-          for t in two_agent target_restart ticket_claim analyzer_panic fail_closed ambiguous_capture webhook_auth raildash_token; do
+          for t in two_agent target_restart ticket_claim analyzer_panic fail_closed ambiguous_capture webhook_auth raildash_token file_content extra_binary_path record_step; do
             echo "::group::${t}_acceptance"
             docker run --rm --user 0 --entrypoint python3 \
               -e RAILMON_BIN=/usr/local/bin/railmon-collector \
@@ -172,7 +164,7 @@ jobs:
             -v "$PWD/tests:/tests:ro" \
             railmon:ci /tests/pid_reuse_acceptance.py
 
-      # DR-143: the probe the image ships, deployed the way the README says.
+      # DR-143: the probe the image ships, deployed the way docs/sensors.md says.
       # An agent container opens a port. `railmon listen`, a privileged
       # supervisor in the host PID namespace, runs AgentSight's process probe
       # scoped to the agent's (DR-170) and appends to a volume the agent does
@@ -300,7 +292,7 @@ jobs:
           - arch: arm64
             runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
 
@@ -330,6 +322,28 @@ jobs:
         run: |
           docker image inspect scan-sidecar:ci --format 'image size: {{.Size}} bytes'
 
+      # DR-343 E1's scanner half and E3's (RC-558's kind suite): the five
+      # workload cases registering under their keys with WireMock as Rail
+      # Center, the webhook's sidecar matching the hand-written one, and
+      # gke-scan's bearer token. amd64 only: one run says what kind shows.
+      - uses: azure/setup-helm@v5
+        if: matrix.arch == 'amd64'
+        with:
+          version: v3.19.0
+
+      - uses: helm/kind-action@v1
+        if: matrix.arch == 'amd64'
+        with:
+          cluster_name: railmon-e2e
+          config: tests/e2e/kind/kind-config.yaml
+
+      - name: e2e on kind
+        if: matrix.arch == 'amd64'
+        timeout-minutes: 20
+        run: |
+          tests/e2e/kind/up.sh scan-sidecar:ci
+          python3 tests/e2e/kind/scan_kind_e2e.py
+
   # RC-518: the chart renders and lints, and the webhook's patch tests run
   # again against the sidecar spec the chart really renders, not only the
   # tests' own copy of it.
@@ -352,11 +366,35 @@ jobs:
           helm lint deploy/helm/railmon-gke -f deploy/helm/railmon-gke/ci/test-values.yaml
           helm template railmon-gke deploy/helm/railmon-gke -n rail-system \
             -f deploy/helm/railmon-gke/ci/test-values.yaml > "$RUNNER_TEMP/railmon-gke.yaml"
+          # gke-scan's NetworkPolicy drops registry reads unless it has
+          # registryCidrs, so registryAccess auto turns them off without any
+          # (RC-555). ci/test-values.yaml gives some.
+          registry_access() {
+            awk '/name: RAIL_REGISTRY_ACCESS/ {getline; print $2; exit}'
+          }
+          on=$(registry_access < "$RUNNER_TEMP/railmon-gke.yaml")
+          off=$(helm template railmon-gke deploy/helm/railmon-gke -n rail-system \
+            -f deploy/helm/railmon-gke/ci/test-values.yaml --set 'networkPolicy.registryCidrs=null' | registry_access)
+          if [[ "$off" != '"false"' || "$on" != '"true"' ]]; then
+            echo "::error::RAIL_REGISTRY_ACCESS should be false without registryCidrs and true with them (got $off, $on)"
+            exit 1
+          fi
           # Without its required values the chart refuses to render.
           if helm template railmon-gke deploy/helm/railmon-gke -n rail-system > /dev/null 2>&1; then
             echo "::error::the chart rendered without clusterName, gkeScan.centerUrl and enrolledNamespaces"
             exit 1
           fi
+
+      # gke-scan's Rail Center credential in each gkeScan.authMode: gcp, bearer
+      # from a Secret or a volume, none, and gcp-dev's values.
+      - name: gke-scan's credential modes
+        run: python3 tests/chart_auth_check.py
+
+      # RC-619: probeCa's ConfigMaps and mounts in gke-scan and the sidecar,
+      # gkeScan.externalMcpServers' file, NOTES.txt's specTargets warning,
+      # and the values each refuses.
+      - name: The probes' CA and the MCP servers outside the cluster
+        run: python3 tests/chart_probe_check.py
 
       # A render that can't read the cluster (helm template, Argo CD) keeps the
       # webhook's caBundle across renders when it is given tls.ca.
@@ -385,7 +423,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tests/extract_sidecar_spec.py "$RUNNER_TEMP/railmon-gke.yaml" > "$RUNNER_TEMP/sidecar.json"
-          RAILMON_SIDECAR_SPEC="$RUNNER_TEMP/sidecar.json" python3 -m unittest tests-python/test_scan_webhook.py
+          RAILMON_SIDECAR_SPEC="$RUNNER_TEMP/sidecar.json" python3 -m unittest tests/unit/test_scan_webhook.py
 
       # RC-557: gke-scan reads only what it needs, never a Secret or a write,
       # and in kube-system only the enforcers; its settings are checked.

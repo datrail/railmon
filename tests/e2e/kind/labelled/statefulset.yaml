@@ -1,0 +1,58 @@
+# DR-343 E3's scanner half: sts, labelled only. The webhook adds the scan
+# sidecar. Written by workloads.py; edit there.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: agent-sts-l
+  namespace: agents
+spec:
+  replicas: 2
+  serviceName: agent-sts-l
+  selector:
+    matchLabels:
+      app: agent-sts-l
+  template:
+    metadata:
+      labels:
+        app: agent-sts-l
+        rail.datrail.io/scan: 'true'
+        rail.datrail.io/owner: e2e
+      annotations:
+        rail.datrail.io/scan-config-path: /home/agent/.openclaw
+    spec:
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+      containers:
+      - name: agent
+        image: scan-sidecar:e2e
+        imagePullPolicy: Never
+        command:
+        - python3
+        - -c
+        - import os; os.execvp('sleep', ['openclaw-gateway', 'infinity'])
+        env:
+        - name: HOME
+          value: /home/agent
+        - name: AGENT_LLM_API_KEY
+          value: e2e-agent-key-not-real-5d21
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: openclaw-config
+          mountPath: /home/agent/.openclaw
+          readOnly: true
+      volumes:
+      - name: openclaw-config
+        configMap:
+          name: openclaw-config
+          items:
+          - key: openclaw.json
+            path: openclaw.json
+          - key: agents-main-keep
+            path: agents/main/.keep

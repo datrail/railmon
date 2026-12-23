@@ -1,0 +1,31 @@
+# The markers a sanitized value is written as, the pseudonym, and the rules
+# that find a value in free text: the part of RailMon's sanitizer that other
+# components share. Standard library only.
+# A consumer installs it pinned to a railmon commit:
+#   rail-sanitize @ git+https://github.com/datrail/railmon@<commit>#subdirectory=python/rail_sanitize
+# or vendors this directory's `__init__.py` and `key-shapes.json` as a package
+# of the same name.
+[build-system]
+# 77 is the first that reads an SPDX `license` string.
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rail-sanitize"
+description = "The markers a value RailMon sanitized is written as, the pseudonym, and the rules that find a value in free text"
+version = "1"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = []
+
+# This directory is the package: its `__init__.py` is the module, at the path
+# RailMon's scanner loads it from.
+[tool.setuptools]
+packages = ["rail_sanitize"]
+
+[tool.setuptools.package-dir]
+rail_sanitize = "."
+
+# The module reads the key shapes as it is loaded, so an install carries them.
+[tool.setuptools.package-data]
+rail_sanitize = ["key-shapes.json"]

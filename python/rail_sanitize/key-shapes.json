@@ -1,0 +1,19 @@
+{
+  "about": "The shapes a vendor's key is written in, as regular expressions, for RailMon's text rules (python/rail_sanitize). They are asp_redaction.SECRET_TOKEN_RES as text, in the same order, and a RailMon test holds this file equal to that list: a shape is added there, and then here. Each is written in the syntax Python's re and Rust's regex crate both read, with no look-around. A text rule finds a shape only where it does not start right after an ASCII letter or digit.",
+  "shapes": [
+    "sk-[A-Za-z0-9_-]{8,}",
+    "(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{20,}",
+    "gh[pousr]_[A-Za-z0-9]{12,}",
+    "github_pat_[A-Za-z0-9_]{20,}",
+    "glpat-[A-Za-z0-9_-]{6,}",
+    "xox[baprs]-[A-Za-z0-9-]{10,}",
+    "xapp-[0-9]-[A-Za-z0-9-]{10,}",
+    "npm_[A-Za-z0-9]{30,}",
+    "shpat_[a-f0-9]{20,}",
+    "hf_[A-Za-z0-9]{30,}",
+    "dop_v1_[a-f0-9]{32,}",
+    "AIza[0-9A-Za-z_-]{30,}",
+    "ya29\\.[A-Za-z0-9_-]{20,}",
+    "A(?:KIA|SIA)[0-9A-Z]{16}"
+  ]
+}

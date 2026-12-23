@@ -8,9 +8,13 @@ has to redact its own side by the same rule first. This module is that rule;
 import it rather than re-implementing it, so the two sides can't drift.
 
 - `redact_url(url)`: scheme, host, port and a path shape, with userinfo and
-  fragment dropped, a query replaced by `REDACTED_QUERY`, every path segment
-  that could be a key replaced by `REDACTED_SEGMENT`, and `UNPARSEABLE` for a
+  fragment dropped, the path normalized by `normalize_path` first, a query
+  replaced by `REDACTED_QUERY`, every path segment that could be a key
+  replaced by `REDACTED_SEGMENT`, and `UNPARSEABLE` for a
   URL with no scheme or host or one `urllib` refuses to parse.
+- `normalize_path(path)`: a path spelled one way, as the proxy reads a call's
+  path (railxia/docs `design/2026-12-14-rules-language`), so a key escaped
+  in a config URL is tested decoded and a plan path matches the call's.
 - `redact_path_segment(segment)`: one path segment by the same rule.
 - `is_secret_token(value)` / `looks_like_secret_segment(segment)`: the key
   tests behind it, over `SECRET_TOKEN_RES`.
@@ -23,7 +27,10 @@ It uses only the standard library. RailMon's scanner imports it from here.
 
 **Versioning.** `REDACTION_VERSION` moves only with RailMon's
 `rule_pack_version`: any change to this rule changes what a bundle carries, so
-it is a rule-pack bump on RailMon's side, never a silent one.
+it is a rule-pack bump on RailMon's side, never a silent one. Each evidence
+bundle names it in its envelope as `redaction_version`, beside
+`rule_pack_version` (DR-366), so a consumer reads it from the bundle rather
+than mapping rule packs to it.
 """
 
 from __future__ import annotations
@@ -39,13 +46,19 @@ __all__ = [
     "UNPARSEABLE",
     "is_secret_token",
     "looks_like_secret_segment",
+    "normalize_path",
     "redact_path_segment",
     "redact_url",
 ]
 
-#: Moves with every change to the rule, and only with a RailMon
-#: `rule_pack_version` bump. Version 1 is the rule as RailMon applied it at rule
-#: pack 15, when it moved here.
+#: Moves with a change to the rule a consumer must tell apart, and only with
+#: a RailMon `rule_pack_version` bump. Version 1 is the rule as RailMon applied it at rule
+#: pack 15, when it moved here. Pack 26 normalizes the path first, as
+#: railguard's port of version 1 already reads a call's path, and keeps version
+#: 1 (DR-334, before the first release): railguard refuses a plan of any other
+#: version, and Rail Center withholds a plan whose bundle names one it doesn't
+#: pin. Rail Center's pinned copy re-redacts a pack-26 bundle's URLs, which are
+#: already normalized, to the same paths.
 REDACTION_VERSION = 1
 
 # Credentials in the shapes their vendors actually issue. Length alone cannot
@@ -115,10 +128,47 @@ def redact_url(url: str | None) -> str | None:
     # Re-bracketed, so the result parses back the same way. Emitting a bare
     # `::1:8080` would make this function crash on its own output.
     netloc = (f"[{host}]" if ":" in host else host) + (f":{port}" if port else "")
-    segments = [segment for segment in parts.path.split("/") if segment]
+    segments = [segment for segment in normalize_path(parts.path).split("/") if segment]
     path = "/".join(redact_path_segment(segment) for segment in segments)
     suffix = REDACTED_QUERY if parts.query else ""
     return f"{parts.scheme}://{netloc}" + (f"/{path}" if path else "") + suffix
+
+
+# What a path keeps unescaped (RFC 3986 `pchar` and `/`): unreserved, sub-delims, `:` and `@`.
+_UNRESERVED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+_PATH_CHARS = _UNRESERVED | frozenset("!$&'()*+,;=:@/")
+_HEX = frozenset("0123456789abcdefABCDEF")
+
+
+def normalize_path(path: str) -> str:
+    """A path spelled one way: the proxy's reading of a call's path.
+
+    An escaped unreserved character is decoded (`%73k-…` reads `sk-…`), any
+    other escape keeps upper-case hex, a `%` that starts no escape becomes
+    `%25`, and a character a path can't hold unescaped (`é`, a space, `[`) is
+    escaped as UTF-8. A key spelled with escapes is then tested as the call
+    carries it. Normalizing twice gives the same path.
+    """
+    out: list[str] = []
+    index = 0
+    while index < len(path):
+        char = path[index]
+        if char == "%":
+            hex_digits = path[index + 1 : index + 3]
+            if len(hex_digits) == 2 and set(hex_digits) <= _HEX:
+                decoded = chr(int(hex_digits, 16))
+                out.append(decoded if decoded in _UNRESERVED else "%" + hex_digits.upper())
+                index += 3
+            else:
+                out.append("%25")
+                index += 1
+            continue
+        if char in _PATH_CHARS:
+            out.append(char)
+        else:
+            out.extend(f"%{byte:02X}" for byte in char.encode("utf-8", "surrogatepass"))
+        index += 1
+    return "".join(out)
 
 
 def redact_path_segment(segment: str) -> str:

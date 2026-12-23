@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The built image reports a file an agent writes, through `files` and `scan` (DR-154).
 
-Containers from one image, deployed the way the README says:
+Containers from one image, deployed the way docs/sensors.md says:
 
 - an "agent" that waits for a go-ahead, then writes a file inside its own
   container;

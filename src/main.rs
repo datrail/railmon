@@ -14,9 +14,12 @@ mod http1_decode;
 mod http1_guard;
 mod identity;
 mod interaction;
+mod model_api;
 mod observed;
 mod pipeline;
 mod process_tree;
+mod sanitize;
+mod served;
 mod sink;
 mod sse_join;
 
@@ -93,6 +96,16 @@ struct Args {
     #[arg(long)]
     binary_path: Option<String>,
 
+    /// Another file to attach beside `--binary-path`, each in a probe of its
+    /// own with the same filters, their records read as one stream (DR-339).
+    /// AgentSight takes one `--binary-path` per probe, and an agent with TLS
+    /// built in (Claude Code, Codex, Node) runs its tools (curl, git,
+    /// python) over the system libssl, which that probe never attaches.
+    /// Repeatable. The capture stops, as it does with one probe, when any of
+    /// them stops.
+    #[arg(long, value_name = "PATH", conflicts_with = "target_manifest")]
+    extra_binary_path: Vec<String>,
+
     #[arg(long)]
     pid: Option<i32>,
     #[arg(long)]
@@ -151,6 +164,14 @@ struct Args {
     /// RAIL_COLLECT_SUMMARY_FILE. HTTP mode only.
     #[arg(long, value_name = "PATH")]
     summary_file: Option<PathBuf>,
+
+    /// RailMon's state directory for written-file content (DR-337): with
+    /// RAIL_FILE_CONTENT=on, keyed digests of the values each response
+    /// served, with the host, method and field they came from, and the
+    /// install key, both 0600, for `railmon files` to match written files
+    /// against. Defaults to RAIL_FILE_CONTENT_DIR. HTTP mode only.
+    #[arg(long, value_name = "DIR")]
+    file_content_dir: Option<PathBuf>,
 }
 
 /// SIGINT or SIGTERM, whichever comes first. Both mean "stop and flush": SIGTERM
@@ -279,9 +300,37 @@ impl PairingReport {
     }
 }
 
+/// The sanitizer's record step for this run, with every rule built, or
+/// `None` where sanitization or the step is off. A rule that cannot be built
+/// is an error: the step never runs without one of its rules.
+///
+/// Raw mode does not run while the step is on. `--mode raw` writes each
+/// captured event as it is, before a request is paired with its reply. The
+/// step reads a pair to tell a conversation with a model from other traffic,
+/// so it would read no raw event, and each would leave as captured under a
+/// start line that says records are sanitized. The error names the two
+/// settings that turn the step off.
+fn record_step(
+    mode: Mode,
+    sanitization: Option<&sanitize::Policy>,
+) -> Result<Option<sanitize::TextSanitizer>> {
+    let Some(policy) = sanitization.filter(|policy| policy.record_step) else {
+        return Ok(None);
+    };
+    if matches!(mode, Mode::Raw) {
+        anyhow::bail!("{}", sanitize::raw_mode_refusal());
+    }
+    let step = sanitize::TextSanitizer::new(policy).context("sanitization")?;
+    Ok(Some(step))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // Before anything is read: what a panic inside the sanitizer's record
+    // step says can quote captured text, and it is written when the panic
+    // happens, not where it is caught.
+    sanitize::keep_step_failures_out_of_the_log();
     let args = Args::parse();
 
     let target_manifest = if let Some(path) = args.target_manifest.as_deref() {
@@ -308,6 +357,25 @@ async fn main() -> Result<()> {
         );
         return Ok(());
     }
+
+    // The sanitization settings are read before anything is captured or
+    // sent: a setting or a policy file that cannot be used stops the
+    // collector here, and never turns into records that leave as captured.
+    let environment = |name: &str| std::env::var_os(name);
+    let operator_policy = std::path::Path::new(sanitize::OPERATOR_POLICY_PATH);
+    let sanitization =
+        sanitize::Policy::load(environment, operator_policy).context("sanitization")?;
+    for member in sanitization.iter().flat_map(|policy| &policy.ignored) {
+        log::warn!("sanitization policy: unknown member {member:?} is ignored");
+    }
+    log::info!(
+        "{}",
+        sanitize::start_line(sanitization.as_ref(), environment, operator_policy)
+    );
+    // The record step's rules are built here too, before a process is
+    // attached to: a rule that cannot be built stops the collector, and
+    // never leaves a step that says it is on and finds nothing.
+    let text_sanitizer = record_step(args.mode, sanitization.as_ref())?;
 
     // The webhook's credential is checked, and a first one produced, before
     // anything is captured: a collector that cannot authenticate would
@@ -381,6 +449,9 @@ async fn main() -> Result<()> {
         raildash_token.clone(),
         heartbeat::interval_from_lookup(|name| std::env::var(name).ok()),
     )?;
+    if let Some(step) = text_sanitizer {
+        sink = sink.with_text_sanitizer(step);
+    }
     if let (Some(token), Some(heartbeat)) = (raildash_token.as_ref(), sink.heartbeat_settings()) {
         log::info!(
             "webhook carries RailDash's write token ({}); heartbeat as {} to {} every {}s while a tap is attached",
@@ -421,6 +492,32 @@ async fn main() -> Result<()> {
         }
     }
 
+    if served::enabled_from(std::env::var("RAIL_FILE_CONTENT").ok().as_deref()) {
+        let dir = args.file_content_dir.clone().or_else(|| {
+            std::env::var_os("RAIL_FILE_CONTENT_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        });
+        match dir {
+            Some(_) if !matches!(args.mode, Mode::Http) => {
+                log::warn!("RAIL_FILE_CONTENT is for --mode http; served values are not kept")
+            }
+            Some(dir) => match served::ServedValues::open(&dir, flush_interval) {
+                Ok(store) => {
+                    log::info!("served values for written-file content: {}", dir.display());
+                    sink = sink.with_served(store);
+                }
+                Err(error) => {
+                    log::warn!("RAIL_FILE_CONTENT=on, but served values can't be kept: {error:#}")
+                }
+            },
+            None => log::warn!(
+                "RAIL_FILE_CONTENT=on needs --file-content-dir or RAIL_FILE_CONTENT_DIR; \
+                 served values are not kept"
+            ),
+        }
+    }
+
     if sink.is_silent() {
         log::warn!(
             "no --webhook, --output or --summary-file: interactions will be counted but not stored"
@@ -454,7 +551,9 @@ async fn main() -> Result<()> {
     };
 
     log::info!("session {session_id}, agentsight at {}", agentsight);
-    let (mut stream, stream_status) = pipeline::event_stream(&agentsight, &filters).await?;
+    let (mut stream, mut probe_statuses) =
+        start_probes(&agentsight, &filters, &args.extra_binary_path).await?;
+    let mut ended_probe: Option<usize> = None;
 
     let mut pairer = Pairer::new();
     let pending_timeout = pending_timeout(&args);
@@ -481,10 +580,20 @@ async fn main() -> Result<()> {
             // keeping the flush a lower priority than not losing data.
             biased;
 
-            maybe_event = stream.next() => {
-                let Some(event) = maybe_event else {
-                    stream_ended = true;
-                    break;
+            maybe_item = stream.next() => {
+                let event = match maybe_item {
+                    Some(ProbeItem::Event(event)) => event,
+                    // One probe's output ended: the capture ends with it, as
+                    // it did with one probe, and its status says why.
+                    Some(ProbeItem::Ended(index)) => {
+                        ended_probe = Some(index);
+                        stream_ended = true;
+                        break;
+                    }
+                    None => {
+                        stream_ended = true;
+                        break;
+                    }
                 };
 
                 let emitted = match args.mode {
@@ -526,8 +635,9 @@ async fn main() -> Result<()> {
                 sink.flush_if_due().await
             }
 
-            // The one tap is attached for as long as its probe's output runs;
-            // the loop ends with it.
+            // The one agent's tap is attached for as long as its probes'
+            // output runs (one probe per attached file, DR-339); the loop ends
+            // with the first that stops.
             _ = heartbeat_ticker.tick(), if sink.heartbeat_interval().is_some() => sink.heartbeat(1).await,
 
             _ = shutdown.requested() => {
@@ -564,6 +674,15 @@ async fn main() -> Result<()> {
     // CAP_BPF and a matching kernel. Exiting 0 after it fails makes Docker,
     // systemd and k8s all read the collector as healthy, so nothing restarts
     // and nothing alerts. Report the probe's own status instead.
+    // Only the probe whose output ended has a status to report; the others'
+    // were stopped by the drop above.
+    let stream_status = match ended_probe {
+        Some(index) => probe_statuses.swap_remove(index),
+        None => {
+            let (_tx, rx) = tokio::sync::oneshot::channel();
+            rx
+        }
+    };
     match stream_status.await {
         Ok(Some(status)) if !status.success() => {
             anyhow::bail!("probe exited with {status}")
@@ -578,6 +697,50 @@ async fn main() -> Result<()> {
         // output ended, which is what a shutdown signal does. Not a failure.
         _ => Ok(()),
     }
+}
+
+/// One record from the single-target capture's probes, or the end of one
+/// probe's output (its index in the probe list).
+enum ProbeItem {
+    Event(agentsight_capture::Event),
+    Ended(usize),
+}
+
+/// Starts one probe for `--binary-path` (or none: the probe's own default
+/// libraries) and one more for each `--extra-binary-path`, all with the same
+/// filters, and reads their records as one stream (DR-339). Each probe's
+/// records are paired on their own (pid, tid), and two probes attach to
+/// different files, so a record is never seen twice. Every probe's exit
+/// status is returned in probe order.
+async fn start_probes(
+    agentsight: &str,
+    filters: &CaptureFilters,
+    extra_binary_paths: &[String],
+) -> Result<(
+    Pin<Box<dyn Stream<Item = ProbeItem> + Send>>,
+    Vec<pipeline::ProbeStatus>,
+)> {
+    let mut probe_filters = vec![filters.clone()];
+    probe_filters.extend(extra_binary_paths.iter().map(|path| CaptureFilters {
+        binary_path: Some(path.clone()),
+        ..filters.clone()
+    }));
+    let mut streams = Vec::with_capacity(probe_filters.len());
+    let mut statuses = Vec::with_capacity(probe_filters.len());
+    for (index, probe) in probe_filters.iter().enumerate() {
+        // An error here drops the probes already started, which stops them.
+        let (stream, status) = pipeline::event_stream(agentsight, probe).await?;
+        streams.push(
+            stream
+                .map(ProbeItem::Event)
+                .chain(futures::stream::once(
+                    async move { ProbeItem::Ended(index) },
+                ))
+                .boxed(),
+        );
+        statuses.push(status);
+    }
+    Ok((Box::pin(futures::stream::select_all(streams)), statuses))
 }
 
 struct TargetRuntime {
@@ -1632,5 +1795,38 @@ agents:
             DiscoveryOutcome::NotFound("gone".into()),
         ];
         assert!(plan_shared_taps(&manifest(), &outcomes, None).is_empty());
+    }
+
+    #[test]
+    fn raw_mode_does_not_start_while_the_record_step_is_on() {
+        let unset = |_: &str| None;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sanitize.json");
+
+        // No setting at all: the default policy, with the record step on.
+        let on = sanitize::Policy::load(unset, &file).unwrap();
+        assert!(on.as_ref().is_some_and(|policy| policy.record_step));
+        let refused = record_step(Mode::Raw, on.as_ref())
+            .err()
+            .expect("raw mode with the step on")
+            .to_string();
+        assert!(refused.contains("--mode raw"), "{refused}");
+        assert!(refused.contains("free_text_detection.enabled"), "{refused}");
+        assert!(refused.contains("RAIL_SANITIZE=off"), "{refused}");
+        assert!(record_step(Mode::Http, on.as_ref()).unwrap().is_some());
+
+        // Each of the two settings the error names lets raw mode start, and
+        // leaves no step.
+        std::fs::write(
+            &file,
+            r#"{"schema_version": "1.0", "free_text_detection": {"enabled": false}}"#,
+        )
+        .unwrap();
+        let step_off = sanitize::Policy::load(unset, &file).unwrap();
+        assert!(step_off.as_ref().is_some_and(|policy| !policy.record_step));
+        for mode in [Mode::Raw, Mode::Http] {
+            assert!(record_step(mode, step_off.as_ref()).unwrap().is_none());
+            assert!(record_step(mode, None).unwrap().is_none());
+        }
     }
 }

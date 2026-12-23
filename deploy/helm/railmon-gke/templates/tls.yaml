@@ -11,7 +11,7 @@ certificate (the reporter reads the CA file on every post) and the API server
 keeps trusting the webhook's. `helm template` and Argo CD can't read the
 cluster, so without `tls.ca` they make a new CA each time. The certificates
 are signed again on every render either way; gke-scan and the webhook load
-them again when their Secret changes (tools/scan/gke/tls_reload.py).
+them again when their Secret changes (app/scan/gke/tls_reload.py).
 */ -}}
 {{- $ns := .Release.Namespace -}}
 {{- $ca := dict -}}
