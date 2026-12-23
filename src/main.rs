@@ -21,6 +21,7 @@ mod process_tree;
 mod sanitize;
 mod served;
 mod sink;
+mod sse_join;
 
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
