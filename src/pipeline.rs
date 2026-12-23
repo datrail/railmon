@@ -463,7 +463,7 @@ pub async fn event_stream(
     // AuthHeaderRemover scrubs only the parsed header map — so credentials
     // would survive into the record written to disk and posted onward.
     let ended = crate::http1_close::Ended::default();
-    let close_delimited = crate::sse_join::CloseDelimited::default();
+    let framing = crate::sse_join::ReplyFraming::default();
     let mut analyzers: Vec<Box<dyn Analyzer>> = vec![
         // First, and required, not optional: sslsniff timestamps are
         // `bpf_ktime_get_ns()`, nanoseconds since *boot*, and this is the
@@ -489,13 +489,14 @@ pub async fn event_stream(
         // HTTP/2 replies.
         Box::new(CompressedReplyDecoder::new()),
         // Reads each named connection's reply head for SseChunkJoiner, since
-        // the parser takes the framing headers out of a streamed reply.
-        Box::new(ReplyFramingNote::new(close_delimited.clone())),
+        // the parser takes the framing headers out of a streamed reply, and
+        // counts how much of the reply was read.
+        Box::new(ReplyFramingNote::new(framing.clone())),
         Box::new(HTTPParser::new().disable_raw_data()),
         // Joins a streamed SSE reply, which the parser emits in pieces since
         // agentsight-capture 1.0.36, back into one response by its
         // `http_exchange_id` (DR-332). Before anything that reads responses.
-        Box::new(SseChunkJoiner::new(close_delimited)),
+        Box::new(SseChunkJoiner::new(framing)),
         Box::new(MarkEndedAtClose::new(ended)),
         Box::new(RestoreDiverted),
         Box::new(HTTPDecompressor::new()),

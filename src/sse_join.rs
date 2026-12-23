@@ -26,10 +26,18 @@
 //!   close. The parser takes those headers out of a streamed reply, so
 //!   [`ReplyFramingNote`], in front of the parser, reads them from the
 //!   reply's own head;
+//! - the reply was already past what the parser would buffer (1 MiB of it on
+//!   the wire, or [`MAX_READS`] reads): it is passed on cut, with
+//!   `body_truncated`. 1.0.35 recorded such a reply when it passed that
+//!   bound, however it ended later. [`ReplyFramingNote`] counts both;
 //! - anything else (a close before a Content-Length or chunked reply ended, a
 //!   reset, a capture loss, a timeout): its pieces are dropped and the
 //!   terminal record passes on, so the pairer forwards the request as
 //!   incomplete. A stream that simply ends drops what it holds the same way.
+//!
+//! One outcome differs: a reply the probe itself cut inside one read
+//! (`truncated`) was recorded as far as it came on 1.0.35, and is dropped
+//! here like any other cut reply.
 //!
 //! Bounded as the parser was: a reply keeps at most [`MAX_BODY_BYTES`] of
 //! body, and is passed on cut, with `body_truncated`, as a longer one was. At
@@ -49,26 +57,54 @@ use std::sync::{Arc, Mutex};
 /// The parser's `message_type` for one piece of a streamed reply.
 const CHUNK: &str = "response_chunk";
 
+/// The parser's `completion_reason` for a message it recorded cut.
+const CUT: &str = "truncated";
+
 /// The parser's reason for a cut body (`TRUNCATION_BODY_LIMIT` there).
 const BODY_LIMIT: &str = "body_limit";
 
-/// The named connections, keyed as [`connection_key`] keys them, whose
-/// latest HTTP/1 reply head framed its body by the connection's close:
-/// neither Content-Length nor Transfer-Encoding.
-pub type CloseDelimited = Arc<Mutex<HashSet<(u32, u64)>>>;
+/// The reads the parser buffered of one HTTP/1 message on 1.0.35 before it
+/// recorded it cut (`MAX_BUFFERED_FRAGMENTS` there).
+const MAX_READS: usize = 4096;
+
+/// What [`ReplyFramingNote`] knows of a connection's latest HTTP/1 reply.
+#[derive(Default)]
+pub struct Framing {
+    /// Its head framed the body by the connection's close: neither
+    /// Content-Length nor Transfer-Encoding.
+    close_delimited: bool,
+    /// Its bytes on the wire so far, head and chunk framing included.
+    bytes: usize,
+    reads: usize,
+    /// When it last moved, in reads noted, for dropping the stalest.
+    moved: u64,
+}
+
+impl Framing {
+    /// 1.0.35's parser had recorded the reply, cut, by now.
+    fn past_the_buffer(&self) -> bool {
+        self.bytes > MAX_BODY_BYTES || self.reads >= MAX_READS
+    }
+}
+
+/// The named connections' latest replies, keyed as [`connection_key`] keys
+/// them.
+pub type ReplyFraming = Arc<Mutex<HashMap<(u32, u64), Framing>>>;
 
 /// In front of the parser: notes, for each named connection, whether the
-/// reply head it read last is close-delimited, for [`SseChunkJoiner`]. A head
-/// it can't read whole in one read is noted as not close-delimited, so such
-/// a reply cut by a close is dropped rather than passed on as whole.
+/// reply head it read last is close-delimited and how much of that reply has
+/// been read, for [`SseChunkJoiner`]. A head it can't read whole in one read
+/// is noted as not close-delimited, so such a reply cut by a close is dropped
+/// rather than passed on as whole.
 #[derive(Default)]
 pub struct ReplyFramingNote {
-    close_delimited: CloseDelimited,
+    framing: ReplyFraming,
+    reads: u64,
 }
 
 impl ReplyFramingNote {
-    pub fn new(close_delimited: CloseDelimited) -> Self {
-        Self { close_delimited }
+    pub fn new(framing: ReplyFraming) -> Self {
+        Self { framing, reads: 0 }
     }
 
     fn observe(&mut self, event: &Event) {
@@ -91,19 +127,29 @@ impl ReplyFramingNote {
             return;
         };
         let bytes = event_bytes(event, text);
-        if !bytes.starts_with(b"HTTP/1.") {
-            return;
-        }
         let key = (event.pid, connection);
-        let mut set = self.close_delimited.lock().expect("close-delimited set");
-        if close_delimited_head(&bytes) {
-            if set.len() >= MAX_STREAMS {
-                // Entries of connections long gone; the set only bounds them.
-                set.clear();
+        self.reads += 1;
+        let mut noted = self.framing.lock().expect("reply framing");
+        if bytes.starts_with(b"HTTP/1.") {
+            if noted.len() >= MAX_STREAMS && !noted.contains_key(&key) {
+                // Most entries are connections long gone.
+                let stalest = noted.iter().min_by_key(|(_, f)| f.moved).map(|(k, _)| *k);
+                if let Some(stalest) = stalest {
+                    noted.remove(&stalest);
+                }
             }
-            set.insert(key);
-        } else {
-            set.remove(&key);
+            noted.insert(
+                key,
+                Framing {
+                    close_delimited: close_delimited_head(&bytes),
+                    ..Framing::default()
+                },
+            );
+        }
+        if let Some(framing) = noted.get_mut(&key) {
+            framing.bytes += bytes.len();
+            framing.reads += 1;
+            framing.moved = self.reads;
         }
     }
 }
@@ -169,7 +215,7 @@ struct Reply {
 pub struct SseChunkJoiner {
     replies: HashMap<String, Reply>,
     pieces: u64,
-    close_delimited: CloseDelimited,
+    framing: ReplyFraming,
     /// Exchanges dropped past [`MAX_STREAMS`], whose later pieces are
     /// dropped too rather than joined into a reply missing its start.
     retired: HashSet<String>,
@@ -177,9 +223,9 @@ pub struct SseChunkJoiner {
 }
 
 impl SseChunkJoiner {
-    pub fn new(close_delimited: CloseDelimited) -> Self {
+    pub fn new(framing: ReplyFraming) -> Self {
         Self {
-            close_delimited,
+            framing,
             ..Self::default()
         }
     }
@@ -238,17 +284,24 @@ impl SseChunkJoiner {
             if let Some(id) = exchange {
                 self.retired.remove(&id);
                 if let Some(reply) = self.replies.remove(&id) {
-                    let closed = data.get("completion_reason").and_then(Value::as_str)
-                        == Some("closed")
-                        && data.get("correlation_method").and_then(Value::as_str)
-                            == Some("h1_connection_fifo");
-                    let framed_by_close = connection_key(&reply.last).is_some_and(|connection| {
-                        self.close_delimited
-                            .lock()
-                            .expect("close-delimited set")
-                            .remove(&(reply.last.pid, connection))
-                    });
-                    if closed && framed_by_close {
+                    let http1 = data.get("correlation_method").and_then(Value::as_str)
+                        == Some("h1_connection_fifo");
+                    let closed =
+                        data.get("completion_reason").and_then(Value::as_str) == Some("closed");
+                    let framing = connection_key(&reply.last)
+                        .filter(|_| http1)
+                        .and_then(|connection| {
+                            self.framing
+                                .lock()
+                                .expect("reply framing")
+                                .remove(&(reply.last.pid, connection))
+                        })
+                        .unwrap_or_default();
+                    // Over HTTP/2 the parser's bound was on the body alone.
+                    if reply.dropped > 0 || framing.past_the_buffer() {
+                        return vec![joined(reply, Some(CUT)), event];
+                    }
+                    if closed && framing.close_delimited {
                         // The response goes first and takes the request;
                         // the terminal record after it then finds none.
                         // Dated by the close, as the parser dated it.
@@ -387,11 +440,11 @@ fn joined(reply: Reply, reason: Option<&str>) -> Event {
         obj.insert("has_body".into(), json!(!body.is_empty()));
         obj.insert("end_stream".into(), json!(true));
         obj.remove("capture_metadata_scope");
-        if dropped > 0 {
+        if dropped > 0 || reason == Some(CUT) {
             obj.insert("body_truncated".into(), json!(true));
             obj.insert("body_truncation_reason".into(), json!(BODY_LIMIT));
             obj.insert("body_captured_bytes".into(), json!(body.len()));
-            obj.insert("completion_reason".into(), json!("truncated"));
+            obj.insert("completion_reason".into(), json!(CUT));
         } else {
             obj.insert("completion_reason".into(), json!(reason.unwrap_or("done")));
         }
@@ -470,7 +523,7 @@ mod tests {
     /// The reply heads `heads` read on the pieces' connection go through
     /// the note first.
     fn run_noting(heads: &[&[u8]], events: Vec<Event>) -> Vec<Event> {
-        let set = CloseDelimited::default();
+        let set = ReplyFraming::default();
         let mut note = ReplyFramingNote::new(set.clone());
         for head in heads {
             note.observe(&read(head));
@@ -671,9 +724,48 @@ mod tests {
         assert_eq!(response.data["completion_reason"], "truncated");
     }
 
+    /// Counted on the wire: neither reply's own body reaches the bound.
+    #[test]
+    fn a_reply_past_the_parsers_buffer_is_passed_on_cut_however_it_ended() {
+        let head: &[u8] = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let big = vec![b'a'; MAX_BODY_BYTES];
+        let mut many: Vec<&[u8]> = vec![b"x"; MAX_READS];
+        many[0] = head;
+        for (reads, reason) in [(vec![head, &big[..]], "closed"), (many, "connection_reset")] {
+            let out = run_noting(
+                &reads,
+                vec![
+                    piece(1, "ex-1", b"data: a\n\n", false),
+                    terminal(2, Some("ex-1"), reason),
+                ],
+            );
+            assert_eq!(out.len(), 2, "{out:?}");
+            assert_eq!(out[0].data["message_type"], "response");
+            assert_eq!(out[0].data["body"], "data: a\n\n");
+            assert_eq!(out[0].data["body_truncated"], true);
+            assert_eq!(out[0].data["completion_reason"], CUT);
+            assert_eq!(out[0].data["content_length"], Value::Null);
+        }
+    }
+
+    /// The count starts again at each reply's head.
+    #[test]
+    fn a_short_reply_after_a_long_one_on_its_connection_is_still_dropped() {
+        let head: &[u8] = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let big = vec![b'a'; MAX_BODY_BYTES];
+        let out = run_noting(
+            &[head, &big, head],
+            vec![
+                piece(1, "ex-2", b"data: a\n\n", false),
+                terminal(2, Some("ex-2"), "closed"),
+            ],
+        );
+        assert_eq!(out.len(), 1, "{out:?}");
+    }
+
     #[test]
     fn past_the_bound_on_replies_the_stalest_is_dropped_with_its_later_pieces() {
-        let mut joiner = SseChunkJoiner::new(CloseDelimited::default());
+        let mut joiner = SseChunkJoiner::new(ReplyFraming::default());
         for i in 0..MAX_STREAMS {
             assert!(joiner
                 .observe(piece(i as u64, &format!("ex-{i}"), b"", false))

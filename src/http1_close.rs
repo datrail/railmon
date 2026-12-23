@@ -347,16 +347,14 @@ mod tests {
 
     async fn chain(events: Vec<Event>) -> Vec<Event> {
         let ended = Ended::default();
-        let close_delimited = crate::sse_join::CloseDelimited::default();
+        let framing = crate::sse_join::ReplyFraming::default();
         let mut stream: EventStream = Box::pin(futures::stream::iter(events));
         let mut analyzers: Vec<Box<dyn Analyzer>> = vec![
             Box::new(ClosedReplyEnder::new(ended.clone())),
             Box::new(CompressedReplyDecoder::new()),
-            Box::new(crate::sse_join::ReplyFramingNote::new(
-                close_delimited.clone(),
-            )),
+            Box::new(crate::sse_join::ReplyFramingNote::new(framing.clone())),
             Box::new(HTTPParser::new().disable_raw_data()),
-            Box::new(crate::sse_join::SseChunkJoiner::new(close_delimited)),
+            Box::new(crate::sse_join::SseChunkJoiner::new(framing)),
             Box::new(MarkEndedAtClose::new(ended)),
             Box::new(HTTPDecompressor::new()),
         ];
@@ -498,6 +496,35 @@ mod tests {
         events.push(close(90, Some("0xa")));
         let out = chain(events).await;
         assert!(of_type(&out, "response").is_empty(), "{out:?}");
+    }
+
+    /// Past the parser's buffer (1 MiB), a chunked reply closed without its
+    /// last chunk is recorded cut, as 1.0.35 recorded it, not lost (DR-332).
+    #[tokio::test]
+    async fn a_reply_past_the_buffer_closed_early_is_recorded_cut() {
+        let mut events = exchange(Some("0xa"), HEAD, b"");
+        let piece = format!("data: {}\n\n", "a".repeat(15_992));
+        for i in 0..70 {
+            let bytes = chunk(piece.as_bytes());
+            events.push(ssl(21 + i, "READ/RECV", &bytes, Some("0xa")));
+        }
+        events.push(close(200, Some("0xa")));
+        let out = chain(events).await;
+        let [request] = of_type(&out, "request")[..] else {
+            panic!("no request")
+        };
+        let [response] = of_type(&out, "response")[..] else {
+            panic!("no response")
+        };
+        assert_eq!(
+            response.data["http_exchange_id"],
+            request.data["http_exchange_id"]
+        );
+        assert_eq!(response.data["body_truncated"], true);
+        assert_eq!(
+            response.data["body"].as_str().unwrap().len(),
+            MAX_BODY_BYTES
+        );
     }
 
     #[tokio::test]
