@@ -67,6 +67,9 @@ READ_MAX_BYTES = 256 * 1024
 HARNESS_FOLDERS_MAX = 64
 # How many harness servers the fixed first calls list; the model may ask for more.
 HARNESS_SERVERS_MAX = 16
+# One read_file answer's text, as JSON: with its other fields it stays under
+# MODEL_RESULT_CHARS, so the model gets a whole page and where the next starts.
+READ_PAGE_CHARS = 14_000
 FETCH_MAX_BYTES = 16 * 1024 * 1024
 PREVIEW_BYTES = 4096
 LIST_MAX_ENTRIES = 500
@@ -768,8 +771,10 @@ class Toolbox:
                 raise Refused("unknown_tool", str(name))
             expected = {"list_dir": {"path"}, "read_file": {"path"}, "agent_environment": set(),
                         "mcp_tools": {"server"}, "fetch": {"lead"}, "report": {"leads"}}[name]
-            if set(arguments) != expected:
-                raise Refused("bad_arguments", f"{name} takes {sorted(expected)}")
+            optional = {"offset"} if name == "read_file" else set()
+            if not expected <= set(arguments) <= expected | optional:
+                raise Refused("bad_arguments", f"{name} takes {sorted(expected)}"
+                                               + (f", and may take {sorted(optional)}" if optional else ""))
             return getattr(self, name)(**arguments)
         except Refused as refused:
             entry = {"tool": name, "arguments": {k: str(v)[:LEAD_MAX_CHARS] for k, v in arguments.items()},
@@ -851,14 +856,25 @@ class Toolbox:
         self.guard.admit(listing, "agent", str(resolved), resolved)
         return {"path": str(resolved), "entries": entries, "truncated": len(children) > LIST_MAX_ENTRIES}
 
-    def read_file(self, path: str) -> dict[str, Any]:
+    def read_file(self, path: str, offset: int = 0) -> dict[str, Any]:
+        """One page of a file's masked text from character `offset`; a file
+        with more gives `next_offset`, where the next page starts. The whole
+        file is masked and admitted on every call, so a page boundary can't
+        split a secret or a lead."""
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            raise Refused("bad_arguments", "offset is a character count from 0")
         resolved = self._readable(path)
         data, truncated = self._read(resolved, READ_MAX_BYTES)
         if b"\x00" in data[:8192]:
             return {"path": str(resolved), "binary": True, "size": resolved.stat().st_size}
         text = mask(data.decode("utf-8", "replace"))
         self.guard.admit(text, "agent", str(resolved), resolved.parent)
-        return {"path": str(resolved), "text": text, "truncated": truncated}
+        page = text[offset:offset + READ_PAGE_CHARS]
+        while len(json.dumps(page)) > READ_PAGE_CHARS:  # escapes make it longer than its characters
+            page = page[:len(page) * READ_PAGE_CHARS // len(json.dumps(page))]
+        end = offset + len(page)
+        return {"path": str(resolved), "text": page, "truncated": truncated,
+                **({"next_offset": end} if end < len(text) else {})}
 
     def _run_scan(self) -> dict[str, Any]:
         """RailMon's scan as it runs today, writing its evidence bundle to a
@@ -1342,8 +1358,11 @@ MODEL_TOOLS = [
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
     {"type": "function", "function": {
         "name": "read_file",
-        "description": "Read a text file under the agent's roots (masked, at most 256 KB; credential files are refused).",
-        "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
+        "description": ("Read a text file under the agent's roots (masked, its first 256 KB; credential files are "
+                        "refused). A long file comes in pages: when the answer has next_offset, call again with it "
+                        "as offset to read on."),
+        "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "offset": {"type": "integer"}},
+                       "required": ["path"]}}},
     {"type": "function", "function": {
         "name": "mcp_tools", "description": "Call tools/list on an MCP server the agent's config declares (a .mcp.json, or harness_mcp_servers), by its name.",
         "parameters": {"type": "object", "properties": {"server": {"type": "string"}}, "required": ["server"]}}},
