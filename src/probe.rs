@@ -1,15 +1,17 @@
-//! Stopping a probe so that nothing it started stays attached.
+//! Stopping a probe so that its `sslsniff` doesn't stay attached.
 //!
 //! AgentSight runs `sslsniff` in a process group of its own and stops it when
 //! it is itself asked to stop (SIGTERM). Killed instead, it leaves `sslsniff`
 //! attached until that next writes, which for an idle agent is never, and
 //! AgentSight can't read a Codex binary right while another probe is attached
 //! to it (eunomia-bpf/agentsight#292). AgentSight also prints a line as it
-//! stops, and hangs if its stdout is closed, so that is read to the end.
+//! stops, and hangs if its stdout is closed, so that is read to the end. In
+//! its first moments it ignores the request and starts `sslsniff` after it, so
+//! it is asked again, and what it has started is looked up until it is gone.
 
 use std::process::ExitStatus;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{BufReader, Lines};
 use tokio::process::{Child, ChildStdout};
 use tokio::task::JoinHandle;
@@ -17,6 +19,12 @@ use tokio::task::JoinHandle;
 /// How long a probe may take to stop before it is killed. AgentSight and its
 /// `sslsniff` need about a second.
 const GRACE: Duration = Duration::from_secs(5);
+
+/// How long after asking a probe that is still running to ask it again.
+const ASK_AGAIN: Duration = Duration::from_secs(1);
+
+/// How often a stopping probe is looked at.
+const POLL: Duration = Duration::from_millis(20);
 
 /// The probes still being stopped, for `all_stopped`.
 static STOPPING: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
@@ -73,30 +81,49 @@ pub async fn all_stopped() {
 }
 
 async fn stop(mut child: Child, pid: u32, mut stdout: BufReader<ChildStdout>, grace: Duration) {
-    let started = Process::children_of(pid);
-    signal(pid, libc::SIGTERM);
+    let mut started: Vec<Process> = Vec::new();
     let stopped = async {
-        tokio::select! {
-            _ = child.wait() => {}
-            _ = async {
-                let _ = tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await;
-                std::future::pending::<()>().await
-            } => {}
+        let mut asked: Option<Instant> = None;
+        // Until it is reaped its PID is its own, and so are its children.
+        while matches!(child.try_wait(), Ok(None)) {
+            for process in Process::children_of(pid) {
+                if !started.contains(&process) {
+                    started.push(process);
+                }
+            }
+            if asked.is_none_or(|at| at.elapsed() >= ASK_AGAIN) {
+                if asked.is_some() {
+                    signal_all(&started, libc::SIGTERM);
+                }
+                signal(pid, libc::SIGTERM);
+                asked = Some(Instant::now());
+            }
+            tokio::time::sleep(POLL).await;
         }
-        // Again for a probe that was asked before it could pass that on.
-        for process in started.iter().filter(|process| process.is_running()) {
-            signal(process.pid, libc::SIGTERM);
-        }
+        // Again for a probe that went without passing the request on.
+        signal_all(&started, libc::SIGTERM);
         while started.iter().any(Process::is_running) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(POLL).await;
         }
     };
-    if tokio::time::timeout(grace, stopped).await.is_err() {
+    let read_to_the_end = async {
+        let _ = tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await;
+        std::future::pending::<()>().await
+    };
+    let in_time = tokio::select! {
+        result = tokio::time::timeout(grace, stopped) => result.is_ok(),
+        _ = read_to_the_end => false,
+    };
+    if !in_time {
         log::warn!("probe {pid} did not stop within {grace:?}; killing it");
         let _ = child.kill().await;
-        for process in started.iter().filter(|process| process.is_running()) {
-            signal(process.pid, libc::SIGKILL);
-        }
+        signal_all(&started, libc::SIGKILL);
+    }
+}
+
+fn signal_all(processes: &[Process], number: libc::c_int) {
+    for process in processes.iter().filter(|process| process.is_running()) {
+        signal(process.pid, number);
     }
 }
 
@@ -107,6 +134,7 @@ fn signal(pid: u32, signal: libc::c_int) {
 }
 
 /// One process, told from a later one with its PID by its start time.
+#[derive(PartialEq)]
 struct Process {
     pid: u32,
     start_time_ticks: u64,
@@ -158,9 +186,13 @@ fn state_and_start(pid: u32) -> Option<(char, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
     use std::process::Stdio;
     use tokio::io::AsyncBufReadExt;
+
+    /// Keeps a stand-in running, though not for ever if its test fails.
+    const RUN: &str = "i=0; while [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done";
+    /// A child in a process group of its own, as `sslsniff` is.
+    const CHILD: &str = "setsid sleep 20 >/dev/null 2>&1 & child=$!";
 
     /// Starts a shell stand-in for AgentSight and reads the PIDs on its first line.
     async fn start(script: &str) -> (Probe, Vec<u32>) {
@@ -183,7 +215,20 @@ mod tests {
         state_and_start(pid).is_some_and(|(state, _)| state != 'Z')
     }
 
-    /// Runs `stop` with a short grace, as dropping the probe does with GRACE.
+    /// Waits up to `limit` for the processes to be gone.
+    async fn gone(pids: &[u32], limit: Duration) -> bool {
+        let start = Instant::now();
+        while pids.iter().any(|pid| running(*pid)) {
+            if start.elapsed() > limit {
+                return false;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        true
+    }
+
+    /// `stop`, to its end. The tests share STOPPING, so one of them can't
+    /// count on `all_stopped` to wait for its own probe.
     async fn stop_within(mut probe: Probe, grace: Duration) {
         let (child, lines) = probe.running.take().expect("running");
         let pid = child.id().expect("not reaped");
@@ -191,57 +236,63 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dropping_a_probe_lets_it_stop_its_own_child() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let asked = dir.path().join("asked");
+    async fn dropping_a_probe_stops_it_and_its_child() {
         let (probe, pids) = start(&format!(
-            "setsid sleep 60 >/dev/null & child=$!
-             trap 'echo > {}; kill $child; exit 0' TERM
-             echo $$ $child; wait",
-            asked.display()
+            "{CHILD}; trap 'kill $child; exit 0' TERM; echo $$ $child; {RUN}"
         ))
         .await;
         drop(probe);
-        all_stopped().await;
-        assert!(Path::new(&asked).exists(), "asked, not killed");
-        assert_eq!(pids.iter().filter(|pid| running(**pid)).count(), 0);
+        assert!(gone(&pids, GRACE + ASK_AGAIN).await);
     }
 
-    /// AgentSight prints as it stops. With its output closed, the write fails.
+    /// AgentSight prints as it stops, and hangs if nobody reads that.
     #[tokio::test]
     async fn output_written_while_stopping_is_read() {
         let dir = tempfile::tempdir().expect("tempdir");
         let written = dir.path().join("written");
         // More than a pipe holds.
         let (probe, _) = start(&format!(
-            "trap 'head -c 300000 /dev/zero && echo > {}; exit 0' TERM
-             echo $$; while :; do sleep 0.05; done",
+            "trap 'head -c 300000 /dev/zero && echo > {}; exit 0' TERM; echo $$; {RUN}",
             written.display()
         ))
         .await;
-        drop(probe);
-        all_stopped().await;
-        assert!(Path::new(&written).exists(), "the last output was not read");
+        stop_within(probe, GRACE).await;
+        assert!(written.exists(), "the last output was not read");
     }
 
     #[tokio::test]
     async fn a_child_its_probe_left_behind_is_stopped() {
-        let (probe, pids) = start(
-            "setsid sleep 60 >/dev/null & echo $$ $!; trap 'exit 0' TERM; while :; do sleep 0.05; done",
-        )
+        let (probe, pids) = start(&format!(
+            "{CHILD}; trap 'exit 0' TERM; echo $$ $child; {RUN}"
+        ))
         .await;
-        stop_within(probe, Duration::from_secs(5)).await;
-        assert_eq!(pids.iter().filter(|pid| running(**pid)).count(), 0);
+        stop_within(probe, GRACE).await;
+        assert!(gone(&pids, Duration::ZERO).await);
+    }
+
+    /// AgentSight in its first moments: the request is lost, and `sslsniff`
+    /// starts after it.
+    #[tokio::test]
+    async fn a_child_started_after_the_request_is_stopped() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("child");
+        let (probe, mut pids) = start(&format!(
+            "trap : TERM; echo $$; sleep 0.3; {CHILD}; echo $child > {}; trap 'exit 0' TERM; {RUN}",
+            file.display()
+        ))
+        .await;
+        let asked = Instant::now();
+        stop_within(probe, GRACE).await;
+        assert!(asked.elapsed() < GRACE, "asked again, not killed");
+        let child = std::fs::read_to_string(&file).expect("the child was started");
+        pids.push(child.trim().parse().expect("a pid"));
+        assert!(gone(&pids, Duration::ZERO).await);
     }
 
     #[tokio::test]
     async fn a_probe_that_ignores_the_request_is_killed_with_its_child() {
-        let (probe, pids) = start(
-            "trap '' TERM; setsid sleep 60 >/dev/null & echo $$ $!; while :; do sleep 0.05; done",
-        )
-        .await;
+        let (probe, pids) = start(&format!("trap '' TERM; {CHILD}; echo $$ $child; {RUN}")).await;
         stop_within(probe, Duration::from_millis(300)).await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(pids.iter().filter(|pid| running(**pid)).count(), 0);
+        assert!(gone(&pids, ASK_AGAIN).await);
     }
 }
