@@ -11,6 +11,7 @@
 use crate::http1_close::{ClosedReplyEnder, MarkEndedAtClose};
 use crate::http1_decode::CompressedReplyDecoder;
 use crate::http1_guard::{Http1FramingGuard, RestoreDiverted};
+use crate::probe::Probe;
 use crate::sanitize::{removed, Class};
 use crate::sse_join::{ReplyFramingNote, SseChunkJoiner};
 use agentsight_capture::analyzers::{
@@ -388,51 +389,6 @@ fn is_http_start_line(line: &str) -> bool {
         .any(char::is_whitespace)
 }
 
-/// How long a probe asked to stop may take before it is killed. AgentSight
-/// needs about a second.
-const PROBE_STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// The probe, asked to stop (SIGTERM) when dropped.
-///
-/// Not `kill_on_drop`: AgentSight runs `sslsniff` in a process group of its
-/// own and stops it when it is itself asked to stop. Killed, it leaves
-/// `sslsniff` attached until that next writes, which for an idle agent is
-/// never, and AgentSight can't read a Codex binary right while another probe
-/// is attached to it (eunomia-bpf/agentsight#292).
-struct RunningProbe(Option<tokio::process::Child>);
-
-impl RunningProbe {
-    async fn wait(&mut self) -> Option<std::process::ExitStatus> {
-        self.0.as_mut()?.wait().await.ok()
-    }
-}
-
-impl Drop for RunningProbe {
-    fn drop(&mut self) {
-        if let Some(child) = self.0.take() {
-            stop_probe(child, PROBE_STOP_GRACE);
-        }
-    }
-}
-
-/// Asks the probe to stop and returns at once; it is reaped, or killed after
-/// `grace`, in the background. When RailMon itself is exiting that task may
-/// never run, and the probe finishes stopping by itself.
-fn stop_probe(mut child: tokio::process::Child, grace: std::time::Duration) {
-    // No id once it has been waited for: the PID may be another process's.
-    let Some(pid) = child.id() else { return };
-    // SAFETY: a plain kill(2) on our own child, not reaped yet.
-    unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
-    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-        runtime.spawn(async move {
-            if tokio::time::timeout(grace, child.wait()).await.is_err() {
-                log::warn!("probe {pid} did not stop within {grace:?}; killing it");
-                let _ = child.kill().await;
-            }
-        });
-    }
-}
-
 /// Spawn the probe and return a stream of analyzed events, plus a handle to the
 /// probe's exit status so the caller can tell "captured nothing because the
 /// agent was idle" from "captured nothing because the probe could not attach".
@@ -440,6 +396,7 @@ pub async fn event_stream(
     agentsight_path: &str,
     filters: &CaptureFilters,
 ) -> Result<(EventStream, ProbeStatus)> {
+    crate::probe::all_stopped().await;
     let cmd = build_command(agentsight_path, filters);
     log::info!("starting: {}", cmd.join(" "));
 
@@ -461,29 +418,28 @@ pub async fn event_stream(
         .stdout
         .take()
         .context("probe produced no stdout pipe")?;
-    let lines = BufReader::new(stdout).lines();
-    let child = RunningProbe(Some(child));
+    let probe = Probe::new(child, BufReader::new(stdout).lines());
 
     let (status_tx, status_rx) = tokio::sync::oneshot::channel();
 
-    // The child rides in the stream's state, so it lives exactly as long as the
-    // capture and `RunningProbe` stops it when the stream is dropped. When its
+    // The probe rides in the stream's state, so it lives exactly as long as the
+    // capture and is stopped when the stream is dropped. When its
     // output ends we reap it and publish the exit status.
     let tree = filters
         .process_tree
         .map(crate::process_tree::ProcessTree::new);
     let raw = stream::unfold(
-        (lines, child, Some(status_tx), tree),
-        |(mut lines, mut child, mut status_tx, mut tree)| async move {
+        (probe, Some(status_tx), tree),
+        |(mut probe, mut status_tx, mut tree)| async move {
             loop {
-                let line = match lines.next_line().await {
+                let line = match probe.next_line().await {
                     Ok(Some(line)) => line,
                     end => {
                         if let Err(error) = end {
                             log::warn!("reading probe output: {error}");
                         }
                         if let Some(tx) = status_tx.take() {
-                            let _ = tx.send(child.wait().await);
+                            let _ = tx.send(probe.wait().await);
                         }
                         return None;
                     }
@@ -492,7 +448,7 @@ pub async fn event_stream(
                     if tree.as_mut().is_some_and(|tree| !tree.admits(event.pid)) {
                         continue;
                     }
-                    return Some((event, (lines, child, status_tx, tree)));
+                    return Some((event, (probe, status_tx, tree)));
                 }
             }
         },
@@ -595,7 +551,7 @@ pub async fn event_stream(
 /// exact pin, and one panic would otherwise abort every keyed target.
 /// On a panic the inner stream is dropped right away, not merely no longer
 /// polled: the probe child and the status sender live in its state, so
-/// dropping it stops the probe (`RunningProbe`) and closes the status channel,
+/// dropping it stops the probe and closes the status channel,
 /// which is what lets a keyed target restart through the ordinary tap-ended
 /// path. The parser's state after a panic is unknown, so nothing more is read
 /// from it.
@@ -1093,85 +1049,6 @@ mod tests {
         // is what kills the probe and closes its status channel.
         assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
         assert!(guarded.next().await.is_none());
-    }
-
-    /// Writes an executable `agentsight` stand-in.
-    fn shell_probe(dir: &Path, script: &str) -> String {
-        let path = dir.join("agentsight");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}")).expect("write probe");
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .expect("chmod probe");
-        path.display().to_string()
-    }
-
-    /// The PID a stand-in wrote to `file`, once it has.
-    async fn pid_in(file: &Path) -> i32 {
-        for _ in 0..100 {
-            if let Some(pid) = std::fs::read_to_string(file)
-                .ok()
-                .filter(|text| text.ends_with('\n'))
-                .and_then(|text| text.trim().parse().ok())
-            {
-                return pid;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        panic!("{} was never written", file.display());
-    }
-
-    /// Whether the process is gone (or a zombie) within five seconds.
-    async fn gone(pid: i32) -> bool {
-        for _ in 0..100 {
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-            if stat.is_empty() || stat.contains(") Z ") {
-                return true;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        false
-    }
-
-    /// AgentSight's `sslsniff` is in a process group of its own, so only
-    /// AgentSight can stop it, and a killed AgentSight doesn't.
-    #[tokio::test]
-    async fn dropping_the_stream_lets_the_probe_stop_its_own_child() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let file = dir.path().join("child");
-        let probe = shell_probe(
-            dir.path(),
-            &format!(
-                "setsid sleep 60 &\nchild=$!\ntrap 'kill $child; exit 0' TERM\n\
-                 echo $child > '{}'\nwait\n",
-                file.display()
-            ),
-        );
-        let (stream, _status) = event_stream(&probe, &CaptureFilters::default())
-            .await
-            .expect("start fake probe");
-        let child = pid_in(&file).await;
-        drop(stream);
-        let stopped = gone(child).await;
-        if !stopped {
-            unsafe { libc::kill(child, libc::SIGKILL) };
-        }
-        assert!(stopped, "the probe's child outlived the stream");
-    }
-
-    #[tokio::test]
-    async fn a_probe_that_ignores_the_request_is_killed() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let file = dir.path().join("probe");
-        let probe = shell_probe(
-            dir.path(),
-            &format!(
-                "trap '' TERM\necho $$ > '{}'\nwhile :; do sleep 0.1; done\n",
-                file.display()
-            ),
-        );
-        let child = Command::new(&probe).spawn().expect("start fake probe");
-        let pid = pid_in(&file).await;
-        stop_probe(child, std::time::Duration::from_millis(200));
-        assert!(gone(pid).await, "a stubborn probe was left running");
     }
 
     /// A probe that emits one HTTP/2 HEADERS frame whose HPACK block is a

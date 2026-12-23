@@ -46,7 +46,11 @@ What the collector checks beyond the schema, and what a violation looks like:
   ambiguous — a shared uid or session is not an attribution boundary. Neither
   gets a tap of its own or evidence; each process session they resolved to is
   tapped once instead, and its rows are `ambiguous` with no agent. Two agents
-  may run the same binary; each gets its own tap. The probe keeps only the
+  may run the same binary; each gets its own tap. The exception is Codex: a
+  second agent on the same Codex binary that starts while the first is being
+  captured may be captured in part or not at all, until RailMon carries an
+  AgentSight release with
+  [agentsight#327](https://github.com/eunomia-bpf/agentsight/pull/327). The probe keeps only the
   agent's uid, and RailMon keeps the agent's processes: those descended from
   it, or in its session. A worker that starts a session of its own, as
   OpenClaw's CLI does every turn, is still the agent's. A process that
