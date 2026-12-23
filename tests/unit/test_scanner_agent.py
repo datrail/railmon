@@ -278,6 +278,20 @@ class FileToolsTest(Base):
             self.box.call("read_file", {"path": "lead.txt"})
             self.assertIsNotNone(self.box.guard.url_source(lead))
 
+    def test_a_secret_the_size_cap_cuts_never_shows(self):
+        for value in ("hunter2-Correct-Horse-9", "x1 " * 1300):
+            line = f'"password": "{value}"'
+            for inside in (14, 25, len(line) - 1):
+                self.write("big.json", "a" * (agent.READ_MAX_BYTES - inside) + line + "\n" + "b" * 99)
+                text = self.read_all("big.json")
+                self.assertEqual(set(text), {"a"}, (value[:9], inside))
+
+    def test_a_long_path_leaves_room_for_the_page(self):
+        body = "".join(f"line {n}\n" for n in range(6000))
+        path = "/".join(["\u5e97" * 80] * 5) + "/a.md"
+        self.write(path, body)
+        self.assertEqual(self.read_all(path), body)
+
     def test_an_offset_is_a_character_count(self):
         self.write("a.txt", "abc")
         for offset in (-1, "2", 1.5, True, None):
@@ -316,7 +330,7 @@ class FileToolsTest(Base):
         self.write("big.txt", "a" * (agent.READ_MAX_BYTES + 10))
         result = self.box.call("read_file", {"path": "big.txt"})
         self.assertTrue(result["truncated"])
-        self.assertEqual(len(self.read_all("big.txt")), agent.READ_MAX_BYTES)
+        self.assertEqual(len(self.read_all("big.txt")), agent.READ_MAX_BYTES - agent.READ_CUT_MARGIN)
         (self.root / "bin").write_bytes(b"\x7fELF\x00\x00")
         self.assertTrue(self.box.call("read_file", {"path": "bin"})["binary"])
         self.assertEqual(self.box.call("read_file", {"path": "nope"})["refused"], "not_found")

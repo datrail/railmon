@@ -5,8 +5,9 @@ finds the MCP tool lists and API specs an agent uses by calling these tools
 and nothing else; this module is the whole list, and the limits each tool
 keeps are enforced here, not by the model:
 
-- `list_dir(path)` and `read_file(path)`: only under the agent's roots;
-  credential files are refused, text is masked (`mask`).
+- `list_dir(path)` and `read_file(path, offset)`: only under the agent's
+  roots; credential files are refused, text is masked (`mask`) and a long
+  file comes in pages.
 - `agent_environment()`: RailMon's whole scan as it is today (the scanner's
   `main`, spec probe included), returning its evidence bundle, and the value
   of each agent variable whose name doesn't read as secret and whose value is
@@ -67,9 +68,14 @@ READ_MAX_BYTES = 256 * 1024
 HARNESS_FOLDERS_MAX = 64
 # How many harness servers the fixed first calls list; the model may ask for more.
 HARNESS_SERVERS_MAX = 16
-# One read_file answer's text, as JSON: with its other fields it stays under
-# MODEL_RESULT_CHARS, so the model gets a whole page and where the next starts.
+# The most of one read_file answer that is text, as JSON. A long path takes
+# from it (READ_FIELDS_CHARS is the rest), so an answer stays under
+# MODEL_RESULT_CHARS and the model gets a whole page and where the next starts.
 READ_PAGE_CHARS = 14_000
+READ_FIELDS_CHARS = 200
+# Left out before the READ_MAX_BYTES cut: a secret the cut runs through has no
+# end for `mask` to see. Longer than any value `mask` matches (4096).
+READ_CUT_MARGIN = 8192
 FETCH_MAX_BYTES = 16 * 1024 * 1024
 PREVIEW_BYTES = 4096
 LIST_MAX_ENTRIES = 500
@@ -868,10 +874,13 @@ class Toolbox:
         if b"\x00" in data[:8192]:
             return {"path": str(resolved), "binary": True, "size": resolved.stat().st_size}
         text = mask(data.decode("utf-8", "replace"))
+        if truncated:
+            text = text[:-READ_CUT_MARGIN]
         self.guard.admit(text, "agent", str(resolved), resolved.parent)
-        page = text[offset:offset + READ_PAGE_CHARS]
-        while len(json.dumps(page)) > READ_PAGE_CHARS:  # escapes make it longer than its characters
-            page = page[:len(page) * READ_PAGE_CHARS // len(json.dumps(page))]
+        room = min(READ_PAGE_CHARS, MODEL_RESULT_CHARS - READ_FIELDS_CHARS - len(json.dumps(str(resolved))))
+        page = text[offset:offset + room]
+        while len(json.dumps(page)) > room:  # escapes make it longer than its characters
+            page = page[:len(page) * room // len(json.dumps(page))]
         end = offset + len(page)
         return {"path": str(resolved), "text": page, "truncated": truncated,
                 **({"next_offset": end} if end < len(text) else {})}
