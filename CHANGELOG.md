@@ -30,6 +30,10 @@ Each PR adds its line under `## Unreleased`.
 - **Rule pack 26:** `asp_redaction.redact_url` normalizes a URL's path before its key tests, as the proxy reads a call's path (DR-334): escaped unreserved characters are decoded, other escapes keep upper-case hex, a stray `%` reads `%25`, and characters a path can't hold are escaped as UTF-8. A key spelled with escapes (`/mcp/%73k-live-abc12345`) is now redacted, and a config URL spelled `/m%63p` or `/café` gives the path the proxy matches. `REDACTION_VERSION` stays 1. A URL with neither renders as before.
 - The README is a short user page; its reference is in `docs/collector.md`, `docs/sensors.md` and `docs/configuration.md` (DR-380). The scanner's, forwarder's and skills scanner's log lines start with `railmon scan`, `[railmon forward]` and `railmon skills`, where they started with `agent-environment-scanner`, `[rail-collector]` and `skills-scanner`; the skills inventory's `"scanner": "skills-scanner"` is unchanged.
 
+### Fixed
+
+- The scanner agent fetches a spec file whose path ends a sentence ("It is in api/orders.json."). It took the full stop as part of the path, so the file was no lead unless its folder had been listed (DR-385). The scan, the bundle and the rule pack are unchanged.
+
 ### Removed
 
 - The `make build-ebpf` alias (use `make fetch-agentsight`), and `RAIL_AGENT_HARDENING_ROOT` in `app/skills/run-*.sh`, which run the Compose files under `app/skills/examples/` (DR-380).
