@@ -39,6 +39,10 @@ Each PR adds its line under `## Unreleased`.
 
 - The `make build-ebpf` alias (use `make fetch-agentsight`), and `RAIL_AGENT_HARDENING_ROOT` in `app/skills/run-*.sh`, which run the Compose files under `app/skills/examples/` (DR-380).
 
+### Fixed
+
+- `railmon collect` stops a probe by asking AgentSight to stop, and waits for it (DR-332). It killed AgentSight, which left `sslsniff` attached until its agent next used TLS: one more for each restart of an idle agent, and after a native collector exits. A Codex agent restarted that way was then captured with the wrong hooks or not at all.
+
 ## [v0.1.0-m26] - 2026-12-11
 
 ### Added

@@ -11,6 +11,7 @@
 use crate::http1_close::{ClosedReplyEnder, MarkEndedAtClose};
 use crate::http1_decode::CompressedReplyDecoder;
 use crate::http1_guard::{Http1FramingGuard, RestoreDiverted};
+use crate::probe::Probe;
 use crate::sanitize::{removed, Class};
 use crate::sse_join::{ReplyFramingNote, SseChunkJoiner};
 use agentsight_capture::analyzers::{
@@ -395,6 +396,7 @@ pub async fn event_stream(
     agentsight_path: &str,
     filters: &CaptureFilters,
 ) -> Result<(EventStream, ProbeStatus)> {
+    crate::probe::all_stopped().await;
     let cmd = build_command(agentsight_path, filters);
     log::info!("starting: {}", cmd.join(" "));
 
@@ -409,9 +411,6 @@ pub async fn event_stream(
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
-        // Otherwise the probe outlives us with its eBPF programs still
-        // attached, and the next run fails to attach.
-        .kill_on_drop(true)
         .spawn()
         .with_context(|| format!("failed to start {}", cmd[0]))?;
 
@@ -419,28 +418,28 @@ pub async fn event_stream(
         .stdout
         .take()
         .context("probe produced no stdout pipe")?;
-    let lines = BufReader::new(stdout).lines();
+    let probe = Probe::new(child, BufReader::new(stdout).lines());
 
     let (status_tx, status_rx) = tokio::sync::oneshot::channel();
 
-    // The child rides in the stream's state, so it lives exactly as long as the
-    // capture and `kill_on_drop` stops it when the stream is dropped. When its
+    // The probe rides in the stream's state, so it lives exactly as long as the
+    // capture and is stopped when the stream is dropped. When its
     // output ends we reap it and publish the exit status.
     let tree = filters
         .process_tree
         .map(crate::process_tree::ProcessTree::new);
     let raw = stream::unfold(
-        (lines, child, Some(status_tx), tree),
-        |(mut lines, mut child, mut status_tx, mut tree)| async move {
+        (probe, Some(status_tx), tree),
+        |(mut probe, mut status_tx, mut tree)| async move {
             loop {
-                let line = match lines.next_line().await {
+                let line = match probe.next_line().await {
                     Ok(Some(line)) => line,
                     end => {
                         if let Err(error) = end {
                             log::warn!("reading probe output: {error}");
                         }
                         if let Some(tx) = status_tx.take() {
-                            let _ = tx.send(child.wait().await.ok());
+                            let _ = tx.send(probe.wait().await);
                         }
                         return None;
                     }
@@ -449,7 +448,7 @@ pub async fn event_stream(
                     if tree.as_mut().is_some_and(|tree| !tree.admits(event.pid)) {
                         continue;
                     }
-                    return Some((event, (lines, child, status_tx, tree)));
+                    return Some((event, (probe, status_tx, tree)));
                 }
             }
         },
@@ -552,7 +551,7 @@ pub async fn event_stream(
 /// exact pin, and one panic would otherwise abort every keyed target.
 /// On a panic the inner stream is dropped right away, not merely no longer
 /// polled: the probe child and the status sender live in its state, so
-/// dropping it kills the probe (`kill_on_drop`) and closes the status channel,
+/// dropping it stops the probe and closes the status channel,
 /// which is what lets a keyed target restart through the ordinary tap-ended
 /// path. The parser's state after a panic is unknown, so nothing more is read
 /// from it.
