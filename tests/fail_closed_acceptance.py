@@ -44,6 +44,12 @@ def require(condition: bool, message: str) -> None:
         raise RuntimeError(message)
 
 
+def ticket(agent_id: str) -> str:
+    """A compact JWS claiming `agent_id`, with a filler signature."""
+    parts = (b'{"alg":"EdDSA","typ":"JWT"}', json.dumps({"agent_id": agent_id}).encode(), b"signature")
+    return ".".join(base64.urlsafe_b64encode(part).decode().rstrip("=") for part in parts)
+
+
 def spawn_agent(uid: int, seconds: int = 60) -> subprocess.Popen[bytes]:
     # Its own session, so a manifest target has a session of its own to tap.
     return subprocess.Popen(
@@ -219,8 +225,7 @@ agents:
         # process is tapped once and its row names no agent, even though its
         # ticket claims one.
         claimed = str(uuid.uuid4())
-        ticket = base64.urlsafe_b64encode(json.dumps({"agent_id": claimed}).encode()).decode().rstrip("=")
-        env = {**os.environ, "STUB_LOG": str(root / "keyed-taps.jsonl"), "STUB_X_RAIL": ticket}
+        env = {**os.environ, "STUB_LOG": str(root / "keyed-taps.jsonl"), "STUB_X_RAIL": ticket(claimed)}
         rows = run_collector(
             binary,
             ["--target-manifest", str(manifest), "--agentsight", str(stub), "--output-format", "runtime-interaction"],
@@ -304,8 +309,7 @@ agents:
 
         # Single agent: no manifest, the legacy `--pid` path, unchanged.
         claimed = str(uuid.uuid4())
-        ticket = base64.urlsafe_b64encode(json.dumps({"agent_id": claimed}).encode()).decode().rstrip("=")
-        env = {**os.environ, "STUB_LOG": str(root / "legacy-taps.jsonl"), "STUB_X_RAIL": ticket}
+        env = {**os.environ, "STUB_LOG": str(root / "legacy-taps.jsonl"), "STUB_X_RAIL": ticket(claimed)}
         rows = run_collector(
             binary,
             ["--pid", str(reviewer.pid), "--agentsight", str(stub), "--output-format", "runtime-interaction"],
