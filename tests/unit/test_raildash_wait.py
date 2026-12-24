@@ -35,13 +35,17 @@ def _load(name: str):
 
 scanner = _load("scan_agent_environment")
 _modules = mock.patch.dict(sys.modules, {"scan_agent_environment": scanner})
+# main() imports its sibling modules by name, as it can when run as a script.
+_path = mock.patch.object(sys, "path", [str(SCANNER_DIR), *sys.path])
 
 
 def setUpModule():
     _modules.start()
+    _path.start()
 
 
 def tearDownModule():
+    _path.stop()
     _modules.stop()
 
 
