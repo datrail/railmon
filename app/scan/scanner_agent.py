@@ -151,6 +151,7 @@ _URL_TRAILING = ".,;:!?*"
 # A path a skill or a README names: absolute, ~-relative, ./ or ../, or a
 # bare file name ending in a spec's usual extension.
 _PATH_RE = re.compile(r"""(?<![\w:/.~-])(?:~?/|\.{1,2}/)?[\w.@+-]+(?:/[\w.@+-]+)*""")
+_FULL_STOP_RE = re.compile(r"(?<=\w)\.+$")
 _SPEC_EXTENSIONS = (".json", ".yaml", ".yml")
 # `KEY=value` and `export KEY=value`, a line of an env file, a shell script or a
 # Dockerfile ENV; the value is masked when the key reads as secret.
@@ -547,8 +548,10 @@ class LeadGuard:
             return
         for line, match in _numbered(text, _PATH_RE):
             token = match.group(0)
-            if "/" in token or token.endswith(_SPEC_EXTENSIONS):
-                self._paths.setdefault(token, []).append((where, line, base_dir))
+            # "It is in api/orders.json." names the file, not the sentence's full stop.
+            for name in dict.fromkeys((token, _FULL_STOP_RE.sub("", token))):
+                if "/" in name or name.endswith(_SPEC_EXTENSIONS):
+                    self._paths.setdefault(name, []).append((where, line, base_dir))
 
     def admit_url(self, url: str, kind: str, where: str) -> None:
         self._admit_url(url, kind, where, 0)

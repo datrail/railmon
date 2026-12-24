@@ -395,6 +395,14 @@ class FetchTest(Base):
             self.assertNotIn(b"sk-proj-abcdefghij", body)
             self.assertEqual(report["not_fetched"], ["https://x"])
 
+    def test_a_path_that_ends_a_sentence_is_a_lead_without_the_full_stop(self):
+        self.write("api/orders.json", json.dumps(OPENAPI3))
+        self.write("README.md", "It calls the API in api/orders.json. Ask first...\nSee ../notes.\n")
+        self.box.call("read_file", {"path": "README.md"})
+        self.assertIn("api/orders.json", self.box.guard.spec_leads())
+        self.assertNotIn("api/orders.json.", self.box.guard.spec_leads())
+        self.assertEqual(self.box.call("fetch", {"lead": "api/orders.json"})["kind"], "openapi3")
+
     def test_decoy_is_a_lead_not_a_finding(self):
         with _Server() as server:
             server.route("/login", "<html>sign in</html>", headers={"Content-Type": "text/html"})
