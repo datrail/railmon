@@ -5,8 +5,9 @@ finds the MCP tool lists and API specs an agent uses by calling these tools
 and nothing else; this module is the whole list, and the limits each tool
 keeps are enforced here, not by the model:
 
-- `list_dir(path)` and `read_file(path)`: only under the agent's roots;
-  credential files are refused, text is masked (`mask`).
+- `list_dir(path)` and `read_file(path, offset)`: only under the agent's
+  roots; credential files are refused, text is masked (`mask`) and a long
+  file comes in pages.
 - `agent_environment()`: RailMon's whole scan as it is today (the scanner's
   `main`, spec probe included), returning its evidence bundle, and the value
   of each agent variable whose name doesn't read as secret and whose value is
@@ -67,6 +68,17 @@ READ_MAX_BYTES = 256 * 1024
 HARNESS_FOLDERS_MAX = 64
 # How many harness servers the fixed first calls list; the model may ask for more.
 HARNESS_SERVERS_MAX = 16
+# The most of one read_file answer that is text, as JSON. A long path takes
+# from it (READ_FIELDS_CHARS is the rest), so an answer stays under
+# MODEL_RESULT_CHARS and the model gets a whole page and where the next starts.
+READ_PAGE_CHARS = 14_000
+READ_FIELDS_CHARS = 200
+# Left out before the READ_MAX_BYTES cut: a secret the cut runs through has no
+# end for `mask` to see. Room for the longest quoted value `mask` matches (4096
+# escape pairs); a token or a URL credential longer than this still shows its start.
+READ_CUT_MARGIN = 16_384
+# A path so long that its answer has less room than this for text is refused.
+READ_PAGE_MIN_CHARS = 1000
 FETCH_MAX_BYTES = 16 * 1024 * 1024
 PREVIEW_BYTES = 4096
 LIST_MAX_ENTRIES = 500
@@ -768,8 +780,10 @@ class Toolbox:
                 raise Refused("unknown_tool", str(name))
             expected = {"list_dir": {"path"}, "read_file": {"path"}, "agent_environment": set(),
                         "mcp_tools": {"server"}, "fetch": {"lead"}, "report": {"leads"}}[name]
-            if set(arguments) != expected:
-                raise Refused("bad_arguments", f"{name} takes {sorted(expected)}")
+            optional = {"offset"} if name == "read_file" else set()
+            if not expected <= set(arguments) <= expected | optional:
+                raise Refused("bad_arguments", f"{name} takes {sorted(expected)}"
+                                               + (f", and may take {sorted(optional)}" if optional else ""))
             return getattr(self, name)(**arguments)
         except Refused as refused:
             entry = {"tool": name, "arguments": {k: str(v)[:LEAD_MAX_CHARS] for k, v in arguments.items()},
@@ -851,14 +865,30 @@ class Toolbox:
         self.guard.admit(listing, "agent", str(resolved), resolved)
         return {"path": str(resolved), "entries": entries, "truncated": len(children) > LIST_MAX_ENTRIES}
 
-    def read_file(self, path: str) -> dict[str, Any]:
+    def read_file(self, path: str, offset: int = 0) -> dict[str, Any]:
+        """One page of a file's masked text from character `offset`; a file
+        with more gives `next_offset`, where the next page starts. The whole
+        file is masked and admitted on every call, so a page boundary can't
+        split a secret or a lead."""
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            raise Refused("bad_arguments", "offset is a character count from 0")
         resolved = self._readable(path)
         data, truncated = self._read(resolved, READ_MAX_BYTES)
         if b"\x00" in data[:8192]:
             return {"path": str(resolved), "binary": True, "size": resolved.stat().st_size}
         text = mask(data.decode("utf-8", "replace"))
+        if truncated:
+            text = text[:-READ_CUT_MARGIN]
         self.guard.admit(text, "agent", str(resolved), resolved.parent)
-        return {"path": str(resolved), "text": text, "truncated": truncated}
+        room = min(READ_PAGE_CHARS, MODEL_RESULT_CHARS - READ_FIELDS_CHARS - len(json.dumps(str(resolved))))
+        if room < READ_PAGE_MIN_CHARS:
+            raise Refused("bad_path", "the path is too long")
+        page = text[offset:offset + room]
+        while len(json.dumps(page)) > room:  # escapes make it longer than its characters
+            page = page[:len(page) * room // len(json.dumps(page))]
+        end = offset + len(page)
+        return {"path": str(resolved), "text": page, "truncated": truncated,
+                **({"next_offset": end} if end < len(text) else {})}
 
     def _run_scan(self) -> dict[str, Any]:
         """RailMon's scan as it runs today, writing its evidence bundle to a
@@ -1342,8 +1372,11 @@ MODEL_TOOLS = [
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
     {"type": "function", "function": {
         "name": "read_file",
-        "description": "Read a text file under the agent's roots (masked, at most 256 KB; credential files are refused).",
-        "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
+        "description": ("Read a text file under the agent's roots (masked, about its first 240 KB; credential files are "
+                        "refused). A long file comes in pages: when the answer has next_offset, call again with it "
+                        "as offset to read on."),
+        "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "offset": {"type": "integer"}},
+                       "required": ["path"]}}},
     {"type": "function", "function": {
         "name": "mcp_tools", "description": "Call tools/list on an MCP server the agent's config declares (a .mcp.json, or harness_mcp_servers), by its name.",
         "parameters": {"type": "object", "properties": {"server": {"type": "string"}}, "required": ["server"]}}},

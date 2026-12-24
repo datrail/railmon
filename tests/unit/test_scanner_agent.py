@@ -248,6 +248,64 @@ class SpecKindTest(unittest.TestCase):
 
 
 class FileToolsTest(Base):
+    def read_all(self, path):
+        """A file's pages joined, each fitting in one answer to the model."""
+        text, offset = "", 0
+        while offset is not None:
+            page = self.box.call("read_file", {"path": path, "offset": offset})
+            self.assertNotIn("[cut at", agent._for_model(page))
+            self.assertTrue(page["text"])
+            text, offset = text + page["text"], page.get("next_offset")
+        return text
+
+    def test_a_long_file_is_read_in_pages(self):
+        # Quotes, newlines and non-ASCII text grow as JSON; each page still fits.
+        body = "".join(f'line {n}: "店" \\ \t\n' for n in range(4000))
+        self.write("docs/long.md", body)
+        self.assertEqual(self.read_all("docs/long.md"), body)
+        self.write("short.md", "one page\n")
+        self.assertNotIn("next_offset", self.box.call("read_file", {"path": "short.md"}))
+
+    def test_a_secret_or_a_lead_across_a_page_boundary_stays_whole(self):
+        lead = "https://orders.example.com/openapi.json"
+        for back in (5, 12):
+            head = "a" * (agent.READ_PAGE_CHARS - 2 - back)  # the page ends inside what follows
+            self.write("secret.txt", head + "\nAKIAABCDEFGHIJKLMNOP\n")
+            text = self.read_all("secret.txt")
+            self.assertNotIn("AKIA", text)
+            self.assertIn("[redacted", text)
+            self.write("lead.txt", head + "\n" + lead + "\n")
+            self.box.call("read_file", {"path": "lead.txt"})
+            self.assertIsNotNone(self.box.guard.url_source(lead))
+
+    def test_a_secret_the_size_cap_cuts_never_shows(self):
+        for value in ("hunter2-Correct-Horse-9", "x1 " * 1300):
+            line = f'"password": "{value}"'
+            for inside in (14, 25, len(line) - 1):
+                self.write("big.json", "a" * (agent.READ_MAX_BYTES - inside) + line + "\n" + "b" * 99)
+                text = self.read_all("big.json")
+                self.assertEqual(set(text), {"a"}, (value[:9], inside))
+
+    def test_a_long_path_leaves_room_for_the_page(self):
+        body = "".join(f"line {n}\n" for n in range(6000))
+        path = "/".join(["\u5e97" * 80] * 5) + "/a.md"
+        self.write(path, body)
+        self.assertEqual(self.read_all(path), body)
+        # Control characters take six characters each as JSON: no room for a page.
+        path = "/".join(["\x01" * 250] * 10) + "/a.md"
+        self.write(path, body)
+        self.assertEqual(self.box.call("read_file", {"path": path})["refused"], "bad_path")
+
+    def test_an_offset_is_a_character_count(self):
+        self.write("a.txt", "abc")
+        for offset in (-1, "2", 1.5, True, None):
+            self.assertEqual(self.box.call("read_file", {"path": "a.txt", "offset": offset})["refused"],
+                             "bad_arguments", offset)
+        self.assertEqual(self.box.call("read_file", {"path": "a.txt", "offset": 1})["text"], "bc")
+        past = self.box.call("read_file", {"path": "a.txt", "offset": 9})
+        self.assertEqual((past["text"], "next_offset" in past), ("", False))
+        self.assertEqual(self.box.call("list_dir", {"path": ".", "offset": 1})["refused"], "bad_arguments")
+
     def test_read_file_masks_and_admits(self):
         self.write("skills/orders/SKILL.md", "Spec: https://orders.example.com/openapi.json\nTOKEN=abcdef123456\n")
         result = self.box.call("read_file", {"path": "skills/orders/SKILL.md"})
@@ -276,7 +334,7 @@ class FileToolsTest(Base):
         self.write("big.txt", "a" * (agent.READ_MAX_BYTES + 10))
         result = self.box.call("read_file", {"path": "big.txt"})
         self.assertTrue(result["truncated"])
-        self.assertEqual(len(result["text"]), agent.READ_MAX_BYTES)
+        self.assertEqual(len(self.read_all("big.txt")), agent.READ_MAX_BYTES - agent.READ_CUT_MARGIN)
         (self.root / "bin").write_bytes(b"\x7fELF\x00\x00")
         self.assertTrue(self.box.call("read_file", {"path": "bin"})["binary"])
         self.assertEqual(self.box.call("read_file", {"path": "nope"})["refused"], "not_found")
