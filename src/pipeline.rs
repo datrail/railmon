@@ -1054,7 +1054,7 @@ mod tests {
     /// A probe that emits one HTTP/2 HEADERS frame whose HPACK block is a
     /// dynamic-table-size update too large for the table (it panicked hpack
     /// 0.3.0, which unwrapped a `None`), then an ordinary request on another
-    /// thread, then exits. Captured bytes like these are attacker-shaped.
+    /// thread. Captured bytes like these are attacker-shaped.
     fn malformed_hpack_probe(dir: &Path) -> String {
         let mut bytes = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
         let block = [0x3f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f];
@@ -1072,15 +1072,7 @@ mod tests {
                      "message_type": "request", "method": "POST", "path": "/ok",
                      "headers": {"host": "example.test"}, "body": "{}"}
         });
-        let path = dir.join("agentsight");
-        std::fs::write(
-            &path,
-            format!("#!/bin/sh\necho '{malformed}'\necho '{request}'\nexec sleep 1\n"),
-        )
-        .expect("write probe");
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .expect("chmod probe");
-        path.display().to_string()
+        replay_probe(dir, &[malformed, request])
     }
 
     /// DR-129 upstream: AgentSight 1.0.34 decodes HPACK with loona-hpack, which
@@ -1362,19 +1354,16 @@ mod tests {
         assert_eq!(out[0].data["headers"]["host"], "api.anthropic.com");
     }
 
-    /// A probe that prints `records` and exits, for replaying a capture.
+    /// A probe that prints `records` and exits, for replaying a capture. It
+    /// links to a committed script: one written here can fail to start with
+    /// "Text file busy", when another test forks while it is open for writing.
     fn replay_probe(dir: &Path, records: &[Value]) -> String {
         let lines: Vec<String> = records.iter().map(Value::to_string).collect();
         let capture = dir.join("capture.jsonl");
         std::fs::write(&capture, lines.join("\n") + "\n").expect("write capture");
         let path = dir.join("agentsight");
-        std::fs::write(
-            &path,
-            format!("#!/bin/sh\nexec cat '{}'\n", capture.display()),
-        )
-        .expect("write probe");
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .expect("chmod probe");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/replay-probe.sh");
+        std::os::unix::fs::symlink(script, &path).expect("link probe");
         path.display().to_string()
     }
 
@@ -1862,7 +1851,6 @@ mod tests {
             json!({"source": "ssl", "pid": 4242, "comm": "node", "data": {
                 "pid": 4242, "tid": 7, "timestamp_ns": ts, "function": function,
                 "data": format!("HEX:{hex}")}})
-            .to_string()
         };
         let mut lines = vec![line(
             1,
@@ -1878,18 +1866,10 @@ mod tests {
             lines.push(line(1_001 + i as u64, "READ/RECV", piece));
         }
         let dir = tempfile::tempdir().expect("tempdir");
-        let capture = dir.path().join("capture.jsonl");
-        std::fs::write(&capture, lines.join("\n") + "\n").expect("write capture");
-        let probe = dir.path().join("agentsight");
-        std::fs::write(&probe, format!("#!/bin/sh\ncat '{}'\n", capture.display()))
-            .expect("write probe");
-        std::fs::set_permissions(&probe, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .expect("chmod probe");
-
-        let (stream, _status) =
-            event_stream(&probe.display().to_string(), &CaptureFilters::default())
-                .await
-                .expect("start fake probe");
+        let probe = replay_probe(dir.path(), &lines);
+        let (stream, _status) = event_stream(&probe, &CaptureFilters::default())
+            .await
+            .expect("start fake probe");
         let events: Vec<Event> =
             tokio::time::timeout(std::time::Duration::from_secs(10), stream.collect())
                 .await
