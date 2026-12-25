@@ -441,7 +441,7 @@ def self_context() -> dict:
 
 
 class ScanTest(unittest.TestCase):
-    """The two fields on written entries, and nothing at all when off."""
+    """The two fields on written entries, and none when off."""
 
     LINES = [START, opened("/work/ticket-note.md"), opened("/work/benign-note.md"),
              opened("/etc/hosts", write=False), opened("/tmp/tmpk3j_9xq2"), opened("/tmp/tmp9zz8yy7x"),
@@ -491,7 +491,10 @@ class ScanTest(unittest.TestCase):
         bundle = evidence_bundle.build_evidence_bundle(scan_args(), self_context(), {"host_id": "h-1",
                                                        "sandbox_name": "agent"}, scan_identity(off))
         self.assertEqual(json.dumps(bundle["attributes"]["observed_file_access"]), expected["attribute_json"])
-        self.assertEqual(json.dumps(bundle["inputs_attempted"]), expected["inputs_attempted_json"])
+        # Pack 26 (DR-367) lists the source with the setting off too, last and not attempted.
+        inputs = dict(bundle["inputs_attempted"])
+        self.assertEqual(inputs.pop("file_content"), {"attempted": False, "reason": "NO_SOURCE_ACCESS"})
+        self.assertEqual(json.dumps(inputs), expected["inputs_attempted_json"])
         off = bundle
         v2 = composer.with_window(off["attributes"])
         self.assertEqual(v2["observed_file_access"]["window"], {"union": ["exec", "read", "write"]})

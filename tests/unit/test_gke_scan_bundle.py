@@ -526,6 +526,33 @@ class SendTest(BuildCase):
         names = set(REPORT_TEMPLATE["attributes"]) - bundle_mod.REPORT_IGNORED
         self.assertEqual(names, set(bundle_mod.IN_POD_ATTRIBUTES))
 
+    def test_every_bundle_carries_the_names_its_pack_declares(self):
+        """DR-367: merged or cluster-only, from a sidecar that lists file_content or one that doesn't."""
+        pinned = json.loads((ROOT / "tests" / "unit" / "fixtures" / "rule-packs.json").read_text())["packs"]
+        pod = make_pod(f"agent-{OLD}-aaaaa")
+        self.report(pod)
+        merged = self.build(FakeReader([pod])).bundle
+        on = copy.deepcopy(REPORT_TEMPLATE["inputs_attempted"])
+        on["file_content"] = {"attempted": True, "reached": True}
+        with mock.patch.dict(REPORT_TEMPLATE, {"inputs_attempted": on}):
+            self.report(pod)
+        self.assertEqual(self.build(FakeReader([pod])).bundle["inputs_attempted"]["file_content"], on["file_content"])
+        older = {k: v for k, v in on.items() if k != "file_content"}
+        with mock.patch.dict(REPORT_TEMPLATE, {"inputs_attempted": older}):
+            self.report(pod)
+        before = self.build(FakeReader([pod])).bundle
+        alone = make_pod(f"agent-{OLD}-aaaaa", sidecar=False, labels={"rail.datrail.io/agent-type": "service"})
+        cluster_only = self.build(FakeReader([alone]), register_without_sidecar=True).bundle
+        for label, bundle in (("merged", merged), ("older sidecar", before), ("cluster-only", cluster_only)):
+            with self.subTest(label):
+                self.assertEqual(bundle["rule_pack_compatible_from"], evidence.RULE_PACK_COMPATIBLE_FROM)
+                self.assertIn("attempted", bundle["inputs_attempted"]["file_content"])
+                for pack in range(evidence.RULE_PACK_COMPATIBLE_FROM, evidence.RULE_PACK_VERSION + 1):
+                    names = pinned[str(pack)]
+                    self.assertLessEqual(set(names["sources"]), set(bundle["inputs_attempted"]))
+                    self.assertLessEqual({*names["attributes"], *names["gke_attributes"]}, set(bundle["attributes"]))
+        self.assertIs(before["inputs_attempted"]["file_content"]["attempted"], False)
+
 
 class RecordedTest(BuildCase):
     def test_every_recorded_workloads_bundle_passes_verify_bundle(self):

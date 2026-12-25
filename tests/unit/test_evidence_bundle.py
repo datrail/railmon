@@ -200,8 +200,8 @@ class BundleContractTest(unittest.TestCase):
         # that entry carries the reason the schema demands with it.
         runtime = bundle["inputs_attempted"]["runtime"]
         self.assertEqual(set(runtime), {"attempted", "reached", "reason"})
-        # The envelope names exactly the four sources, never the `config` key.
-        self.assertEqual(set(bundle["inputs_attempted"]), set(evidence_bundle.INPUT_SOURCES))
+        # The envelope names the four sources and file_content, never the `config` key.
+        self.assertEqual(set(bundle["inputs_attempted"]), {*evidence_bundle.INPUT_SOURCES, "file_content"})
         self.assertEqual(evidence_bundle.contract_problems(bundle), [])
 
     def test_every_emitted_bundle_passes_the_vendored_schema(self):

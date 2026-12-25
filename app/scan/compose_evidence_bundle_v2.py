@@ -145,6 +145,7 @@ def compose_from_scopes(
     agent_entries: list[dict[str, Any]],
     attestations: list[dict[str, Any]] | None = None,
     redaction_version: int | None = None,
+    rule_pack_compatible_from: int | None = None,
 ) -> dict[str, Any]:
     """Assemble one v2 collection from pieces a caller already scoped
     correctly — the real `--target-manifest` collection path (DR-109 M2).
@@ -159,8 +160,9 @@ def compose_from_scopes(
     is nothing left to merge or agree on, only to validate, sort, and wrap.
 
     `redaction_version` (DR-366) is the URL redaction rule the scopes were
-    redacted by; the scanner passes its own. None leaves it out of the
-    envelope, where the schema has it optional.
+    redacted by, and `rule_pack_compatible_from` (DR-367) the oldest pack a
+    baseline may come from and still be compared; the scanner passes its own.
+    None leaves either out of the envelope, where the schema has it optional.
     """
     if not agent_entries:
         raise ValueError("at least one agent entry is required")
@@ -172,17 +174,19 @@ def compose_from_scopes(
         "sandbox_name": sandbox_name,
         "collected_at": datetime.now(timezone.utc).isoformat(),
         "rule_pack_version": rule_pack_version,
-        **_redaction_version_field(redaction_version),
+        **_optional_fields(rule_pack_compatible_from, redaction_version),
         "sandbox": {"inputs_attempted": sandbox_inputs, "attributes": with_window(sandbox_attributes)},
         "agents": sorted(_with_window_entries(agent_entries), key=lambda entry: entry["agent_key"]),
         "attestations": list(attestations or []),
     }
 
 
-def _redaction_version_field(redaction_version: int | None) -> dict[str, int]:
-    """The envelope's `redaction_version` (DR-366), right after
-    `rule_pack_version`, or nothing when the version is not known."""
-    return {} if redaction_version is None else {"redaction_version": redaction_version}
+def _optional_fields(rule_pack_compatible_from: int | None, redaction_version: int | None) -> dict[str, int]:
+    """The envelope's `rule_pack_compatible_from` (DR-367) and
+    `redaction_version` (DR-366), right after `rule_pack_version`, each left
+    out when it is not known."""
+    fields = {"rule_pack_compatible_from": rule_pack_compatible_from, "redaction_version": redaction_version}
+    return {name: value for name, value in fields.items() if value is not None}
 
 
 def compose(
@@ -206,12 +210,14 @@ def compose(
     rule_pack: int | None = None
     attestations: dict[str, dict[str, Any]] = {}
     validate_agent_keys(list(agents))
-    # DR-366: a source from before the field carries none; every source
+    # DR-366, DR-367: a source from before a field carries none; every source
     # names the same one, or none does.
-    redactions = {bundle.get("redaction_version") for bundle in agents.values()}
-    if len(redactions) > 1:
-        raise ValueError("all source bundles must use one redaction_version")
-    redaction = redactions.pop()
+    shared_envelope: dict[str, int | None] = {}
+    for field in ("redaction_version", "rule_pack_compatible_from"):
+        named = {bundle.get(field) for bundle in agents.values()}
+        if len(named) > 1:
+            raise ValueError(f"all source bundles must use one {field}")
+        shared_envelope[field] = named.pop()
     for key in sorted(agents):
         bundle = agents[key]
         if bundle.get("bundle_version") != 1:
@@ -258,7 +264,7 @@ def compose(
         "sandbox_name": sandbox_name,
         "collected_at": datetime.now(timezone.utc).isoformat(),
         "rule_pack_version": rule_pack,
-        **_redaction_version_field(redaction),
+        **_optional_fields(shared_envelope["rule_pack_compatible_from"], shared_envelope["redaction_version"]),
         "sandbox": {"inputs_attempted": shared_inputs or {}, "attributes": with_window(shared)},
         "agents": entries,
         "attestations": [attestations[key] for key in sorted(attestations)],

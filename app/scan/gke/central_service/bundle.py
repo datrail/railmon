@@ -608,6 +608,8 @@ class BundleBuilder:
                                         (image_report.config_error.reason if getattr(image_report, "config_error", None)
                                          else "NO_SOURCE_ACCESS"))
         inputs["manifest"] = e._source(True, True, "NO_SOURCE_ACCESS")
+        # A sidecar from before pack 26 leaves it out with its setting off, and there is none cluster-only.
+        inputs.setdefault(e.FILE_CONTENT_SOURCE, e.file_content_input(False))
         namespace, _, name = workload.partition("/")
         return {
             "bundle_version": e.BUNDLE_VERSION,
@@ -616,6 +618,7 @@ class BundleBuilder:
             "sandbox_name": workload,
             "collected_at": iso(now),
             "rule_pack_version": e.RULE_PACK_VERSION,
+            "rule_pack_compatible_from": e.RULE_PACK_COMPATIBLE_FROM,
             "redaction_version": self.scanner.REDACTION_VERSION,
             "inputs_attempted": {key: inputs[key] for key in sorted(inputs)},
             "attestations": attestations,
