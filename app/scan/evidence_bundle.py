@@ -50,6 +50,8 @@ SCHEMA_PATH = Path(__file__).resolve().parent.parent.parent / "schemas" / "evide
 SCHEMA: dict[str, Any] = json.loads(SCHEMA_PATH.read_text())
 
 INPUT_SOURCES = tuple(SCHEMA["properties"]["inputs_attempted"]["required"])
+# The one source the schema leaves optional, for bundles from before pack 26.
+FILE_CONTENT_SOURCE = "file_content"
 # Mirrored from the published schema's maxLength, which is what the consumer
 # validates against; the scanner truncates to the same numbers.
 HOST_ID_MAX = SCHEMA["properties"]["host_id"]["maxLength"]
@@ -233,7 +235,16 @@ BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # in SESSION or COOKIE (optionally with ID), type `session` or `cookie`, such as
 # SUPPORT_SESSION; the desktop's and the terminal's own (XDG_*, DESKTOP_SESSION,
 # KDE_FULL_SESSION, TERM_SESSION_ID, WT_SESSION, ...) stay out.
+# Also pack 26 (DR-367): inputs_attempted always lists file_content, not
+# attempted while RAIL_FILE_CONTENT is off, where packs 20 to 25 left it out.
 RULE_PACK_VERSION = 26
+
+# DR-367: the oldest pack a baseline may come from and still be compared with
+# this one. From it on, a name keeps its meaning, and every bundle carries
+# every attribute and source its pack knows. A bump that only adds names
+# leaves this alone; one that changes what an existing name holds (its value,
+# status, method or note text) sets it to the new pack.
+RULE_PACK_COMPATIBLE_FROM = 26
 
 # The value shape of observed_file_access (DR-154), published in the v1
 # schema as `$defs.file_access_value`, which the v1 walk applies to an
@@ -691,9 +702,9 @@ def unattempted_inputs(reason: str) -> dict[str, Any]:
     """An `inputs_attempted` object for a scope nothing was read for at all
     — a manifest agent that discovery could not resolve to a live process
     (`not_found`/`ambiguous`), or a shared-evidence collection that failed
-    outright before any source was reached. Every required source (`runtime`,
-    `image`, `manifest`, `repo`) gets the same closed-set reason."""
-    return {name: _source(False, False, reason) for name in INPUT_SOURCES}
+    outright before any source was reached. Every source gets the same
+    closed-set reason."""
+    return {name: _source(False, False, reason) for name in (*INPUT_SOURCES, FILE_CONTENT_SOURCE)}
 
 
 def scope_unresolved_attributes(template_attributes: dict[str, Any], sandbox_keys: frozenset[str]) -> dict[str, Any]:
@@ -723,13 +734,24 @@ def scope_unresolved_attributes(template_attributes: dict[str, Any], sandbox_key
     }
 
 
-def failed_inputs(reason: str) -> dict[str, Any]:
+def file_content_input(on: bool, reached: bool = False) -> dict[str, Any]:
+    """The `file_content` source (DR-337): attempted only with
+    RAIL_FILE_CONTENT on, which is how a reader tells that the setting was
+    on. Listed either way since pack 26 (DR-367)."""
+    return _source(on, reached, "NO_SOURCE_ACCESS")
+
+
+def failed_inputs(reason: str, *, file_content_on: bool) -> dict[str, Any]:
     """An `inputs_attempted` object for a scope this pack genuinely tried to
     collect and could not finish — design §5's "shared evidence collection
     fails" / "one agent collector fails" rows. Distinct from
     `unattempted_inputs` (a target discovery never resolved, so nothing was
-    tried at all): every source here is `attempted` but not `reached`."""
-    return {name: _source(True, False, reason) for name in INPUT_SOURCES}
+    tried at all): every source here is `attempted` but not `reached`,
+    except `file_content` with its setting off, which no scan tries."""
+    return {
+        **{name: _source(True, False, reason) for name in INPUT_SOURCES},
+        FILE_CONTENT_SOURCE: _source(True, False, reason) if file_content_on else file_content_input(False),
+    }
 
 
 def failed_attributes(template_attributes: dict[str, Any], exclude_keys: frozenset[str]) -> dict[str, Any]:
@@ -1084,10 +1106,10 @@ def build_evidence_bundle(
     }
     # RAIL_FILE_CONTENT on (DR-337): the content results `railmon files`
     # keeps, so the switch's state is in the bundle rather than a silent
-    # change of what a written entry says. Off, the source is not listed.
+    # change of what a written entry says. Off, it is listed as not attempted.
     file_content: dict[str, Any] | None = identity.get("file_content")
-    if file_content is not None:
-        inputs["file_content"] = _source(True, bool(file_content.get("reached")), "NO_SOURCE_ACCESS")
+    inputs[FILE_CONTENT_SOURCE] = file_content_input(
+        file_content is not None, bool((file_content or {}).get("reached")))
 
     attributes: dict[str, Any] = {}
 
@@ -1864,6 +1886,7 @@ def build_evidence_bundle(
         "sandbox_name": sandbox_name,
         "collected_at": datetime.now(timezone.utc).isoformat(),
         "rule_pack_version": RULE_PACK_VERSION,
+        "rule_pack_compatible_from": RULE_PACK_COMPATIBLE_FROM,
         # DR-366: the URL redaction rule its values passed (asp_redaction).
         "redaction_version": scanner.REDACTION_VERSION,
         "inputs_attempted": inputs,

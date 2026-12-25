@@ -509,6 +509,40 @@ class InProcessTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "one redaction_version"):
             composer.compose("host-01", "shared", {"planner": source, "executor": older})
 
+    def test_both_bundles_say_the_oldest_pack_they_compare_with(self):
+        """DR-367: the v1 bundle and the v2 collection Rail Center gets name
+        it, and list file_content in every scope with its setting off."""
+        with mock.patch.object(scanner, "post_registration",
+                               return_value={"status": 201, "body": v1_answer()}) as post:
+            self.assertEqual(scanner.run_one_scan(self.args()), 0, self.stderr.getvalue())
+        v1 = json.loads(post.call_args.args[1])
+        answer = {"status": 201, "body": v2_answer(["planner", "executor"])}
+        code, post = self.collect(self.args("--target-manifest", "/manifest.yaml"),
+                                  {"return_value": self.TARGETS}, {"return_value": answer})
+        self.assertEqual(code, 0, self.stderr.getvalue())
+        v2 = json.loads(post.call_args.args[1])
+        for name, bundle in (("v1", v1), ("v2", v2)):
+            with self.subTest(name):
+                self.assertEqual(bundle["rule_pack_compatible_from"], evidence_bundle.RULE_PACK_COMPATIBLE_FROM)
+        for scope in (v1, v2["sandbox"], *v2["agents"]):
+            self.assertIs(scope["inputs_attempted"]["file_content"]["attempted"], False)
+
+    def test_composing_keeps_the_oldest_pack_its_sources_name(self):
+        source = evidence_bundle.build_verified_bundle(*self.fake_v1_inputs())
+        source = {**source, "host_id": "host-01", "sandbox_name": "shared"}
+        older = {key: value for key, value in source.items() if key != "rule_pack_compatible_from"}
+        composed = composer.compose("host-01", "shared", {"planner": source, "executor": source})
+        self.assertEqual(composed["rule_pack_compatible_from"], source["rule_pack_compatible_from"])
+        self.assertNotIn("rule_pack_compatible_from", composer.compose("host-01", "shared", {"planner": older}))
+        with self.assertRaisesRegex(ValueError, "one rule_pack_compatible_from"):
+            composer.compose("host-01", "shared", {"planner": source, "executor": older})
+
+    def test_a_failed_scope_says_file_content_was_tried_only_with_its_setting_on(self):
+        self.assertIs(evidence_bundle.failed_inputs("PARSE_FAILED", file_content_on=False)
+                      ["file_content"]["attempted"], False)
+        self.assertEqual(evidence_bundle.failed_inputs("PARSE_FAILED", file_content_on=True)["file_content"],
+                         {"attempted": True, "reached": False, "reason": "PARSE_FAILED"})
+
     def test_an_agent_the_answer_does_not_name_fails_on_its_own(self):
         answer = {"status": 201, "body": v2_answer(["planner"])}
         args = self.args("--target-manifest", "/manifest.yaml")

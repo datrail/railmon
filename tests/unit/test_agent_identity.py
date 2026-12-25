@@ -3406,7 +3406,10 @@ class RunOneCollectionTest(unittest.TestCase):
         # it passed, which is none until the collection passes one.
         self.assertEqual(sorted(sandbox["attributes"]), ["sanitization"])
         self.assertEqual(sandbox["attributes"]["sanitization"]["value"], {"mode": "none"})
-        for source in sandbox["inputs_attempted"].values():
+        # RAIL_FILE_CONTENT is off, and a failed scan doesn't say it was on (DR-367).
+        inputs = dict(sandbox["inputs_attempted"])
+        self.assertIs(inputs.pop("file_content")["attempted"], False)
+        for source in inputs.values():
             self.assertTrue(source["attempted"])
             self.assertFalse(source["reached"])
         self.assertEqual(len(delivered["agent_entries"]), 1)
@@ -3477,7 +3480,10 @@ class RunOneCollectionTest(unittest.TestCase):
         self.assertEqual(failed["attributes"]["model_name"]["status"], "FAILED")
         self.assertEqual(failed["attributes"]["model_name"]["tier"], "declared")
         self.assertNotIn("image_digest", failed["attributes"])
-        for source in failed["inputs_attempted"].values():
+        # RAIL_FILE_CONTENT is off, and a failed scan doesn't say it was on (DR-367).
+        inputs = dict(failed["inputs_attempted"])
+        self.assertIs(inputs.pop("file_content")["attempted"], False)
+        for source in inputs.values():
             self.assertTrue(source["attempted"])
             self.assertFalse(source["reached"])
 

@@ -1040,8 +1040,9 @@ the listeners, it only changes when a file is opened in a new way:
   union of its files' sources and the least any of them can tell; a layer
   entry, or a path with no result yet, is `unreadable`, never "no fields".
   `inputs_attempted.file_content` says whether the results were reached,
-  and v2's `window.ignore` lists both fields. Off, the default, the entries,
-  the method and `inputs_attempted` are byte for byte as before. See the
+  and v2's `window.ignore` lists both fields. Off, the default, the entries
+  and the method are byte for byte as before, and the source is listed as not
+  attempted. See the
   [sensors page](../../docs/sensors.md#what-a-written-file-holds-rail_file_content);
 
 The attribute is:
@@ -1787,7 +1788,7 @@ Rule pack 20 (DR-337) lets a written entry of `observed_file_access` carry
 `served_fields` and `content_read`, and `inputs_attempted` a `file_content`
 source, with `RAIL_FILE_CONTENT=on`. Off, the default, every entry is as pack
 19 wrote it; a pack-19 baseline is still `CONTRACT_MISMATCH` until a pack-20
-ASP is locked, as for every bump.
+ASP is locked.
 Rule pack 21 (DR-324): a docker-mode scan reads `mcp_servers_declared` and
 `inference_endpoint` with the agent's harness profile through the container's
 root, as pod mode reads them (Claude Code's `~/.claude.json` user and local
@@ -1848,6 +1849,28 @@ Merge external skills from the skills scanner:
 python3 app/scan/scan_agent_environment.py \
   --skills-file app/skills/examples/openclaw/output/openclaw-skills.json
 ```
+
+### Upgrading without a new lock
+
+The envelope's `rule_pack_compatible_from`, beside `rule_pack_version`, is the
+oldest rule pack a baseline may come from and still be compared with this
+bundle (DR-367). It is 26 today, so a baseline locked on pack 25 or older needs
+one more lock, and an upgrade past pack 26 that only adds attributes or sources
+needs none: RailDash compares what both bundles carry. From that pack on:
+
+- a name keeps its meaning. A change to what an existing name holds (its value,
+  status, `method` or `note` text) sets `RULE_PACK_COMPATIBLE_FROM` to the new
+  pack, and older baselines are `CONTRACT_MISMATCH` as before;
+- every bundle carries every attribute and source its pack knows, `BLIND` or
+  not attempted where it collects nothing. `file_content` is listed with
+  `RAIL_FILE_CONTENT` off too. A new in-pod attribute also needs a `BLIND`
+  entry in gke-scan's merge, for a sidecar on an older pack, as
+  `sanitization` has. The exception is a v2 collection whose shared scan
+  failed: its sandbox scope lists no attribute but `sanitization`, so don't
+  lock one as a baseline.
+
+`tests/unit/fixtures/rule-packs.json` pins each pack's names, so a bump adds an
+entry there.
 
 ## Validate Against rail-center
 
