@@ -1788,7 +1788,7 @@ Rule pack 20 (DR-337) lets a written entry of `observed_file_access` carry
 `served_fields` and `content_read`, and `inputs_attempted` a `file_content`
 source, with `RAIL_FILE_CONTENT=on`. Off, the default, every entry is as pack
 19 wrote it; a pack-19 baseline is still `CONTRACT_MISMATCH` until a pack-20
-ASP is locked, as for every bump.
+ASP is locked.
 Rule pack 21 (DR-324): a docker-mode scan reads `mcp_servers_declared` and
 `inference_endpoint` with the agent's harness profile through the container's
 root, as pod mode reads them (Claude Code's `~/.claude.json` user and local
@@ -1863,7 +1863,10 @@ needs none: RailDash compares what both bundles carry. From that pack on:
   pack, and older baselines are `CONTRACT_MISMATCH` as before;
 - every bundle carries every attribute and source its pack knows, `BLIND` or
   not attempted where it collects nothing. `file_content` is listed with
-  `RAIL_FILE_CONTENT` off too.
+  `RAIL_FILE_CONTENT` off too. A new in-pod attribute also needs a `BLIND`
+  entry in gke-scan's merge, for a sidecar on an older pack, as
+  `sanitization` has. The exception is a v2 collection whose shared scan
+  failed: it lists none, so don't lock one as a baseline.
 
 `tests/unit/fixtures/rule-packs.json` pins each pack's names, so a bump adds an
 entry there.
