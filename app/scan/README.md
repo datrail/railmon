@@ -1866,7 +1866,8 @@ needs none: RailDash compares what both bundles carry. From that pack on:
   `RAIL_FILE_CONTENT` off too. A new in-pod attribute also needs a `BLIND`
   entry in gke-scan's merge, for a sidecar on an older pack, as
   `sanitization` has. The exception is a v2 collection whose shared scan
-  failed: it lists none, so don't lock one as a baseline.
+  failed: its sandbox scope lists no attribute but `sanitization`, so don't
+  lock one as a baseline.
 
 `tests/unit/fixtures/rule-packs.json` pins each pack's names, so a bump adds an
 entry there.
