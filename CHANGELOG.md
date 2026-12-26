@@ -6,8 +6,9 @@ Notable changes to RailMon, newest first. The format follows
 
 A line marked **Rule pack N** bumps `rule_pack_version`
 (`RULE_PACK_VERSION` in `app/scan/evidence_bundle.py`). After a bump, a
-baseline locked on the previous pack reads `CONTRACT_MISMATCH` until it is
-re-locked.
+baseline locked on a pack older than the bundle's `rule_pack_compatible_from`
+reads `CONTRACT_MISMATCH` until it is re-locked; up to pack 26 that is every
+earlier pack.
 
 Each PR adds its line under `## Unreleased`.
 
@@ -22,7 +23,7 @@ Each PR adds its line under `## Unreleased`.
 - The scanner agent's `read_file` gives a long file in pages (DR-385): an answer with `next_offset` has more, read by calling again with that `offset`. Before, the model saw only the start of a long file, so an address further in was never found. Each page is cut from the masked file, and a file over 256 KB is read to about 240 KB, so a secret the size cap runs through never shows.
 - CI runs `railmon scanner-agent` from the built image in the agent's place (DR-385, step 5): the agent's home mounted, its variables and its network, with the fixed loop and the model loop against a scripted model (`tests/scanner_agent_image_acceptance.py`). Nothing the image does changes.
 
-- The v1 and v2 evidence bundle schemas accept an optional `rule_pack_compatible_from` beside `rule_pack_version` (DR-367, step 1 of railxia/docs `design/2026-12-09-additive-rule-packs`), as RailDash's vendored copies already do, so Rail Center can vendor them before RailMon writes it. RailMon writes nothing new yet; bundles and the rule pack are unchanged.
+- The v1 and v2 evidence bundle schemas accept an optional `rule_pack_compatible_from` beside `rule_pack_version` (DR-367, step 1 of railxia/docs `design/2026-12-09-additive-rule-packs`), as RailDash's vendored copies already do, so Rail Center can vendor them before RailMon writes it. RailMon writes it from the DR-367 line under Changed.
 
 ### Changed
 
@@ -30,18 +31,16 @@ Each PR adds its line under `## Unreleased`.
 - **Rule pack 26:** a docker-mode scan lists the agent's own `SKILL.md` skills in `skills_inventory` (DR-389), read with its harness profile through the container's root as pod mode reads them: OpenClaw's `skills` and `workspace/skills`, Claude Code's `~/.claude/skills` and the project's `.claude/skills`. They are merged into the MCP skills the scan lists. Before, a docker scan read `SKILL.md` skills only from `--skills-file`, which nothing in the stack passes. In docker and pod mode a profile lists at most 100 skills (`PARTIAL` with `SIZE_CAP_EXCEEDED` past that) and cuts a name at 255 characters and a description at 1000, so an agent's own files can't push its bundle past the 1 MiB bound. Pack 26 is in no tag yet, so this rides on it.
 - **Rule pack 26:** `asp_redaction.redact_url` normalizes a URL's path before its key tests, as the proxy reads a call's path (DR-334): escaped unreserved characters are decoded, other escapes keep upper-case hex, a stray `%` reads `%25`, and characters a path can't hold are escaped as UTF-8. A key spelled with escapes (`/mcp/%73k-live-abc12345`) is now redacted, and a config URL spelled `/m%63p` or `/café` gives the path the proxy matches. `REDACTION_VERSION` stays 1. A URL with neither renders as before.
 - The README is a short user page; its reference is in `docs/collector.md`, `docs/sensors.md` and `docs/configuration.md` (DR-380). The scanner's, forwarder's and skills scanner's log lines start with `railmon scan`, `[railmon forward]` and `railmon skills`, where they started with `agent-environment-scanner`, `[rail-collector]` and `skills-scanner`; the skills inventory's `"scanner": "skills-scanner"` is unchanged.
+- Also rule pack 26: a bundle names in `rule_pack_compatible_from` the oldest rule pack whose baselines it can be compared with (DR-367, step 2 of railxia/docs `design/2026-12-09-additive-rule-packs`), and lists the `file_content` source with `RAIL_FILE_CONTENT` off too, as not attempted. It is 26, so a baseline from pack 25 or older still needs one new lock; after that, an upgrade that only adds attributes or sources keeps it comparable in RailDash. **Upgrade RailDash and Rail Center first**: RailDash up to `v0.2.0-rc.25` and Rail Center up to `v0.1.0-m11` refuse a bundle that carries the field.
 
 ### Fixed
 
 - The scanner agent fetches a spec file whose path ends a sentence ("It is in api/orders.json."). It took the full stop as part of the path, so the file was no lead unless its folder had been listed (DR-385). The scan, the bundle and the rule pack are unchanged.
+- `railmon collect` stops a probe by asking AgentSight to stop, and waits for it (DR-332). It killed AgentSight, which left `sslsniff` attached until its agent next used TLS: one more for each restart of an idle agent, and after a native collector exits. A Codex agent restarted that way was then captured with the wrong hooks or not at all.
 
 ### Removed
 
 - The `make build-ebpf` alias (use `make fetch-agentsight`), and `RAIL_AGENT_HARDENING_ROOT` in `app/skills/run-*.sh`, which run the Compose files under `app/skills/examples/` (DR-380).
-
-### Fixed
-
-- `railmon collect` stops a probe by asking AgentSight to stop, and waits for it (DR-332). It killed AgentSight, which left `sslsniff` attached until its agent next used TLS: one more for each restart of an idle agent, and after a native collector exits. A Codex agent restarted that way was then captured with the wrong hooks or not at all.
 
 ## [v0.1.0-m26] - 2026-12-11
 

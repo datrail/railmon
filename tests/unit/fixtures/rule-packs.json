@@ -1,0 +1,62 @@
+{
+ "description": "DR-367: each rule pack, the oldest pack it compares with (RULE_PACK_COMPATIBLE_FROM) and the names its bundles carry. A bump adds an entry and keeps the older ones. An additive pack carries every name of the packs back to its compatible_from; one that changes what an existing name holds, or drops a name, sets compatible_from to itself. gke_attributes are the ones only gke-scan's bundles carry.",
+ "packs": {
+  "26": {
+   "compatible_from": 26,
+   "sources": [
+    "file_content",
+    "image",
+    "manifest",
+    "repo",
+    "runtime"
+   ],
+   "attributes": [
+    "agent_instance",
+    "agent_type",
+    "approval_policy",
+    "container_identity",
+    "credential_inventory",
+    "credential_provenance",
+    "declared_destinations",
+    "deployment",
+    "egress_containment",
+    "egress_proxy_declared",
+    "framework_identity",
+    "harness_identity",
+    "http_operations",
+    "image_digest",
+    "in_layer_deleted_secrets",
+    "inference_endpoint",
+    "llm_provider",
+    "mcp_servers_declared",
+    "mcp_servers_observed",
+    "model_name",
+    "mounts",
+    "observed_destinations",
+    "observed_file_access",
+    "observed_ingress_peers",
+    "observed_listeners",
+    "owner",
+    "permissions",
+    "sandbox_network_policy",
+    "sandbox_type",
+    "sanitization",
+    "skills_inventory",
+    "system_info",
+    "system_prompt_present",
+    "system_prompt_text",
+    "tool_allow_deny",
+    "tool_capability_envelope",
+    "tool_names",
+    "tool_schemas",
+    "undeclared_destinations",
+    "user",
+    "user_info"
+   ],
+   "gke_attributes": [
+    "declared_ports",
+    "services_exposing_agent"
+   ]
+  }
+ }
+}
