@@ -431,7 +431,7 @@ def spec_servers(raw: bytes, kind: str, fetched_url: str | None) -> list[str]:
                 if isinstance(server, dict) and isinstance(server.get("url"), str):
                     urls.append(server["url"])
         elif kind == "openapi2" and isinstance(document.get("host"), str):
-            schemes = [s for s in document.get("schemes") or ["https"] if s in ("http", "https")]
+            schemes = dict.fromkeys(s for s in document.get("schemes") or ["https"] if s in ("http", "https"))
             base = document.get("basePath") if isinstance(document.get("basePath"), str) else ""
             urls.extend(f"{scheme}://{document['host']}{base}" for scheme in schemes)
         elif kind == "asyncapi" and isinstance(document.get("servers"), dict):
@@ -457,7 +457,7 @@ def spec_servers(raw: bytes, kind: str, fetched_url: str | None) -> list[str]:
                 inline = re.search(r"(?m)^schemes:\s*\[(.*)\]", text)
                 if inline:
                     schemes = [_yaml_scalar(s) for s in inline.group(1).split(",")]
-                schemes = [s for s in schemes if s in ("http", "https")] or ["https"]
+                schemes = dict.fromkeys(s for s in schemes if s in ("http", "https")) or ["https"]
                 path = _yaml_scalar(base.group(1)) if base else ""
                 urls.extend(f"{scheme}://{_yaml_scalar(host.group(1))}{path}" for scheme in schemes)
     resolved = []
