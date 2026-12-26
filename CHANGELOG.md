@@ -34,6 +34,7 @@ Each PR adds its line under `## Unreleased`.
 ### Fixed
 
 - The scanner agent fetches a spec file whose path ends a sentence ("It is in api/orders.json."). It took the full stop as part of the path, so the file was no lead unless its folder had been listed (DR-385). The scan, the bundle and the rule pack are unchanged.
+- A fetched YAML spec with a very long blank line under `servers:` no longer holds the scanner agent (DR-385). The time grew with the square of the line's length: 80,000 spaces took 4 s, and a spec may be 16 MiB.
 
 ### Removed
 

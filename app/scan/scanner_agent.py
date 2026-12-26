@@ -446,7 +446,7 @@ def spec_servers(raw: bytes, kind: str, fetched_url: str | None) -> list[str]:
         text = raw.decode("utf-8", "replace")
         if kind in ("openapi3", "asyncapi"):
             for line in _yaml_top_block(text, "servers"):
-                match = re.match(r"\s*-?\s*url:\s*(.+)$", line)
+                match = re.match(r"\s*(?:-\s*)?url:\s*(.+)$", line)
                 if match:
                     urls.append(_yaml_scalar(match.group(1)))
         elif kind == "openapi2":

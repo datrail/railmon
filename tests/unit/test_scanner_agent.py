@@ -246,6 +246,14 @@ class SpecKindTest(unittest.TestCase):
         self.assertEqual(agent.spec_servers(json.dumps(ASYNCAPI).encode(), "asyncapi", None),
                          ["https://events.example.com"])
 
+    def test_a_long_blank_line_among_the_servers_is_read_in_linear_time(self):
+        import time
+        started = time.monotonic()
+        for line in (" " * 1024 * 1024, " - " + " " * 1024 * 1024):
+            spec = f"openapi: 3.0.3\nservers:\n{line}x\n  - url: https://a.example/v1\npaths: {{}}\n"
+            self.assertEqual(agent.spec_servers(spec.encode(), "openapi3", None), ["https://a.example/v1"])
+        self.assertLess(time.monotonic() - started, 5)
+
 
 class FileToolsTest(Base):
     def read_all(self, path):
