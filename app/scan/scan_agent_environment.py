@@ -5074,6 +5074,7 @@ def _deliver_v2_collection(
             agent_entries=agent_entries,
             attestations=sandbox_v1.get("attestations"),
             redaction_version=REDACTION_VERSION,
+            rule_pack_compatible_from=evidence_bundle.RULE_PACK_COMPATIBLE_FROM,
         )
         # Each scope was sanitized where its scan built it. The collection
         # passes the policy once more, whole, so a scope put together here
@@ -5238,7 +5239,8 @@ def _collect(
                     "host_id": host_id,
                     "sandbox_name": sandbox_name,
                     "rule_pack_version": evidence_bundle.RULE_PACK_VERSION,
-                    "inputs_attempted": evidence_bundle.failed_inputs("PARSE_FAILED"),
+                    "inputs_attempted": evidence_bundle.failed_inputs(
+                        "PARSE_FAILED", file_content_on=resolve_file_content(args) is not None),
                     # No scan built this scope, so nothing has said which
                     # sanitization policy it passed. It is built saying
                     # none, as a scan's bundle is, and the collection's
@@ -5380,7 +5382,8 @@ def _collect(
                     {
                         "agent_key": agent_key,
                         "discovery_status": "available",
-                        "inputs_attempted": evidence_bundle.failed_inputs("PARSE_FAILED"),
+                        "inputs_attempted": evidence_bundle.failed_inputs(
+                            "PARSE_FAILED", file_content_on=resolve_file_content(args) is not None),
                         "attributes": evidence_bundle.failed_attributes(
                             sandbox_v1["attributes"], composer.SANDBOX_ATTRIBUTES
                         ),

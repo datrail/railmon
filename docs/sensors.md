@@ -188,9 +188,8 @@ yet), `no_tap` (`collect` kept nothing) or `served_truncated` (the file was
 modified less than 24 hours after the newest dropped value was last served,
 so a field may be missing). No value, digest, size or hash is
 in the bundle, and the directory's files are 0600. The bundle's
-`inputs_attempted` lists a `file_content` source while it is on. Off, entries
-are exactly as before. A deployment that registers with Rail Center keeps it
-off until Rail Center's bundle schema takes the two fields.
+`inputs_attempted` lists a `file_content` source: attempted while it is on, and
+not attempted while it is off, when written entries carry neither field.
 
 ## The probe behind `listen` and `files`
 

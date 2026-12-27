@@ -277,8 +277,8 @@ class FailedScopeBuildersTest(unittest.TestCase):
     describe a target that was never even tried."""
 
     def test_failed_inputs_are_attempted_but_not_reached(self):
-        inputs = evidence_bundle.failed_inputs("PARSE_FAILED")
-        self.assertEqual(set(inputs), {"runtime", "image", "manifest", "repo"})
+        inputs = evidence_bundle.failed_inputs("PARSE_FAILED", file_content_on=True)
+        self.assertEqual(set(inputs), {"runtime", "image", "manifest", "repo", "file_content"})
         for source in inputs.values():
             self.assertTrue(source["attempted"])
             self.assertFalse(source["reached"])
