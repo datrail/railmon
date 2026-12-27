@@ -246,6 +246,26 @@ class SpecKindTest(unittest.TestCase):
         self.assertEqual(agent.spec_servers(json.dumps(ASYNCAPI).encode(), "asyncapi", None),
                          ["https://events.example.com"])
 
+    def test_a_long_blank_line_among_the_servers_is_read_in_linear_time(self):
+        import time
+        started = time.monotonic()
+        for line in (" " * 256 * 1024, " - " + " " * 256 * 1024):
+            spec = f"openapi: 3.0.3\nservers:\n{line}x\n  - url: https://a.example/v1\npaths: {{}}\n"
+            self.assertEqual(agent.spec_servers(spec.encode(), "openapi3", None), ["https://a.example/v1"])
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_repeated_scheme_gives_one_server(self):
+        import tracemalloc
+        path = "/" + "p" * 50_000
+        as_json = json.dumps({"swagger": "2.0", "host": "a.example", "basePath": path, "schemes": ["http"] * 5_000})
+        as_yaml = f"swagger: '2.0'\nhost: a.example\nbasePath: {path}\nschemes: [{'http,' * 5_000}]\npaths: {{}}\n"
+        for spec in (as_json, as_yaml):
+            tracemalloc.start()
+            self.assertEqual(agent.spec_servers(spec.encode(), "openapi2", None), [f"http://a.example{path}"])
+            peak = tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+            self.assertLess(peak, 20_000_000)  # 250 MB when a URL was built for each
+
 
 class FileToolsTest(Base):
     def read_all(self, path):
