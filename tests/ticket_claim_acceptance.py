@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Built-binary DR-109 M3 acceptance: an unsigned `x-rail` ticket only ever
+"""Built-binary DR-109 M3 acceptance: an unverified `x-rail` ticket only ever
 corroborates or contradicts the process target (design doc §4.5).
 
 Three real agent processes under distinct UIDs, each with its own tap:
@@ -33,7 +33,9 @@ def require(condition: bool, message: str) -> None:
 
 
 def ticket(agent_id: str) -> str:
-    return base64.urlsafe_b64encode(json.dumps({"agent_id": agent_id}).encode()).decode().rstrip("=")
+    """A compact JWS claiming `agent_id`, with a filler signature."""
+    parts = (b'{"alg":"EdDSA","typ":"JWT"}', json.dumps({"agent_id": agent_id}).encode(), b"signature")
+    return ".".join(base64.urlsafe_b64encode(part).decode().rstrip("=") for part in parts)
 
 
 def main() -> None:

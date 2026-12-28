@@ -73,10 +73,10 @@ pub fn to_attributed_runtime_interaction(
                 "start_time_ticks": start_time
             })
         });
-        // Design doc §4.5: the unsigned v0-alpha ticket is an unverified
-        // claim. It may corroborate the process target or contradict it, but
-        // it never names an agent on its own, so the top-level `agent_id` no
-        // longer comes straight from it for keyed output.
+        // Design doc §4.5: the ticket is an unverified claim. It may
+        // corroborate the process target or contradict it, but it never names
+        // an agent on its own, so the top-level `agent_id` no longer comes
+        // straight from it for keyed output.
         let claimed_id = output["agent_id"].as_str().map(str::to_string);
         let claimed_key = claimed_id.as_deref().and_then(|id| registered.key_for(id));
         let (state, method, reason, agent_id) = match (&process, claimed_key) {
@@ -257,17 +257,19 @@ fn raw_audit(
     }
 }
 
-/// The x-rail ticket is base64url JSON. Anything that does not decode to an
-/// object carrying a real UUID yields no agent_id rather than a guess — an
-/// interaction attributed to the wrong agent is worse than one attributed to
-/// none.
+/// The x-rail ticket is a compact JWS; this reads its claims, the middle part,
+/// without verifying the signature. Anything else, or claims without a real
+/// UUID, yields no agent_id rather than a guess — an interaction attributed to
+/// the wrong agent is worse than one attributed to none.
 fn agent_id_from_x_rail(x_rail: Option<&str>) -> Option<String> {
-    let token = x_rail?.trim();
-    if token.is_empty() {
+    let mut parts = x_rail?.trim().split('.');
+    let (Some(_), Some(claims), Some(_), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
         return None;
-    }
-    let mut padded = token.to_string();
-    padded.push_str(&"=".repeat((4 - token.len() % 4) % 4));
+    };
+    let mut padded = claims.to_string();
+    padded.push_str(&"=".repeat((4 - claims.len() % 4) % 4));
 
     let decoded = base64::engine::general_purpose::URL_SAFE
         .decode(padded.as_bytes())
@@ -515,14 +517,13 @@ mod tests {
     }
 
     /// A pinned interaction captured from the `planner` target, optionally
-    /// carrying an unsigned ticket that claims `claimed_id`.
+    /// carrying a ticket that claims `claimed_id`.
     fn pinned_with_ticket(claimed_id: Option<&str>) -> Value {
         let mut v = sample();
         v["process_start_time_ticks"] = json!(1234);
         v["target_pid"] = json!(4242);
         if let Some(id) = claimed_id {
-            let token = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .encode(format!(r#"{{"agent_id": "{id}"}}"#));
+            let token = ticket(&format!(r#"{{"agent_id": "{id}"}}"#));
             v["request"]["headers"] = json!({"x-rail": token});
         }
         v
@@ -666,11 +667,20 @@ mod tests {
         assert!(out.get("attribution").is_none());
     }
 
+    /// A compact JWS carrying `claims`, with a filler signature.
+    fn ticket(claims: &str) -> String {
+        let b64 = |s: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s);
+        format!(
+            "{}.{}.{}",
+            b64(br#"{"alg":"EdDSA","typ":"JWT"}"#),
+            b64(claims.as_bytes()),
+            b64(b"signature")
+        )
+    }
+
     #[test]
     fn agent_id_is_read_from_the_x_rail_ticket() {
-        // base64url of {"agent_id": "550e8400-e29b-41d4-a716-446655440000"}
-        let token = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(br#"{"agent_id": "550e8400-e29b-41d4-a716-446655440000"}"#);
+        let token = ticket(r#"{"agent_id": "550e8400-e29b-41d4-a716-446655440000"}"#);
         let mut v = sample();
         v["request"]["headers"] = json!({"x-rail": token});
         let out = to_runtime_interaction(&v, None, None, "railmon");
@@ -679,8 +689,7 @@ mod tests {
 
     #[test]
     fn a_ticket_that_is_not_a_uuid_yields_no_agent_id() {
-        let token =
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"agent_id": "nope"}"#);
+        let token = ticket(r#"{"agent_id": "nope"}"#);
         let mut v = sample();
         v["request"]["headers"] = json!({"x-rail": token});
         let out = to_runtime_interaction(&v, None, None, "railmon");
@@ -689,8 +698,30 @@ mod tests {
     }
 
     #[test]
+    fn an_unsigned_ticket_yields_no_agent_id() {
+        // The pre-signing shape: the claims alone, base64url.
+        let token = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(br#"{"agent_id": "550e8400-e29b-41d4-a716-446655440000"}"#);
+        let mut v = sample();
+        v["request"]["headers"] = json!({"x-rail": token});
+        let out = to_runtime_interaction(&v, None, None, "railmon");
+        assert_eq!(out["agent_id"], Value::Null);
+    }
+
+    #[test]
     fn garbage_in_the_header_does_not_panic() {
-        for bad in ["!!!!", "", "   ", "e30", "bm90LWpzb24"] {
+        for bad in [
+            "!!!!",
+            "",
+            "   ",
+            "e30",
+            "bm90LWpzb24",
+            "..",
+            "e30.e30",
+            "e30.e30.e30.e30",
+            "e30.bm90LWpzb24.c2ln",
+            "e30.!!!!.c2ln",
+        ] {
             let mut v = sample();
             v["request"]["headers"] = json!({"x-rail": bad});
             let out = to_runtime_interaction(&v, None, None, "railmon");

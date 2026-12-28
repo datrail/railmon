@@ -139,7 +139,7 @@ impl ProcessIncarnation {
 }
 
 /// The Rail Center `agent_id` each keyed target registered under, read from
-/// the scanner's own keyed registration state. It is what lets an unsigned
+/// the scanner's own keyed registration state. It is what lets an unverified
 /// `x-rail` ticket's claimed `agent_id` be resolved to an `agent_key` (design
 /// doc §4.5 rule 2) — and only ever to corroborate or contradict the process
 /// target, never to name an agent on its own.

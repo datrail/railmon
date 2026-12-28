@@ -15,7 +15,7 @@
         "headers": {
           "host": "api.anthropic.com",
           "content-type": "application/json",
-          "x-rail": "eyJhZ2VudF9pZCI6IjY4NTRlYjA0LTZhMmYtNGI5OS04M2E3LWRiOGQ2NWNhZTRlYSJ9"
+          "x-rail": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pZCI6IjY4NTRlYjA0LTZhMmYtNGI5OS04M2E3LWRiOGQ2NWNhZTRlYSJ9.c2lnbmF0dXJl"
         },
         "body": {
           "model": "claude-sonnet",
