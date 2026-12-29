@@ -922,7 +922,8 @@ def mode_attributes(
     harness fields its profile fills; a docker scan's DOCKER_HARNESS_FIELDS.
     `existing` is the bundle's attributes so far: a harness profile's value
     fills a field only where the scanner observed nothing itself, and is
-    merged into what it declared. Empty for self scans."""
+    merged into what it declared. A self scan's is skills_inventory alone,
+    with the SKILL.md skills in its own environment."""
     shapers = {"mcp_inventory_entries": mcp_inventory_entries, "normalize_skill": normalize_skill,
                "merge_skill_lists": merge_skill_lists, "url_host": url_host, "redact_url": redact_url}
     if context.get("mode") == "docker":
@@ -937,6 +938,16 @@ def mode_attributes(
             {"answered": answered, "blind": blind, **builders},
             existing=existing or {}, shapers=shapers, only=DOCKER_HARNESS_FIELDS,
             keep_answered=("inference_endpoint",))
+    if context.get("mode") == "self":
+        # DR-389: before this a self scan listed SKILL.md skills only from
+        # --skills-file, so one run before the agent starts had fewer skills
+        # than the docker or pod scan of the same agent afterwards.
+        try:
+            cwd = os.getcwd()
+        except OSError:
+            cwd = None
+        return _pod_mode().self_skills_attribute(
+            context.get("env") or {}, cwd, {"answered": answered, "blind": blind, **builders}, existing or {}, shapers)
     if not is_pod_mode(context):
         return {}
     return _pod_mode().bundle_attributes(context, payload, answered, blind, existing=existing or {},

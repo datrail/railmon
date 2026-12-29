@@ -206,6 +206,45 @@ def _harness_sources() -> Any:
     return module
 
 
+def normalized_skills(found: list[dict[str, Any]], normalize: Callable[..., Any], label: str) -> list[dict[str, Any]]:
+    """A profile's SKILL.md skills as the bundle's own skill entries."""
+    skills = []
+    for skill in found:
+        try:
+            skills.append(normalize({
+                "name": skill.get("name"),
+                "description": skill.get("description") or f"no description in {skill.get('path')}/SKILL.md",
+                "source_type": "skills_config", "destination_endpoints": []}, label))
+        except Exception:  # a skill the bundle can't carry (no name) is left out of it
+            continue
+    return skills
+
+
+def self_skills_attribute(env: dict[str, str], cwd: str | None, builders: dict[str, Builder],
+                          existing: dict[str, Any], shapers: dict[str, Callable[..., Any]]) -> dict[str, Any]:
+    """A self scan's skills_inventory with the agent's SKILL.md skills merged
+    in (DR-389), or {} when its folders hold none. Whatever made the bundle's
+    own list partial still holds."""
+    found, cut = _harness_sources().read_local_skills(env, cwd)
+    skills = normalized_skills(found, shapers["normalize_skill"], "harness profiles")
+    if not skills:
+        return {}
+    current = existing.get("skills_inventory") or {}
+    prior = current.get("value") if current.get("status") in ("ANSWERED", "PARTIAL") else None
+    value = shapers["merge_skill_lists"](prior or [], skills)
+    account = {"authored_by": "subject",
+               "method": "SKILL.md frontmatter + MCP config; skills constructed in code are not visible"}
+    said = f"the first {len(skills)} SKILL.md skills listed" if cut else None
+    if current.get("status") == "PARTIAL":
+        return {"skills_inventory": builders["partial"](
+            value, "declared", current.get("reason"), note="; ".join(filter(None, [current.get("note"), said])),
+            **account)}
+    if cut:
+        return {"skills_inventory": builders["partial"](value, "declared", "SIZE_CAP_EXCEEDED", note=said, **account)}
+    return {"skills_inventory": builders["answered"](
+        value, "declared", note="PARTIAL in effect: a code-built skill does not appear in these files", **account)}
+
+
 def harness_attributes(context: dict[str, Any], builders: dict[str, Builder],
                        known_profiles: list[dict[str, Any]] | None = None,
                        existing: dict[str, Any] | None = None,
@@ -266,15 +305,7 @@ def harness_attributes(context: dict[str, Any], builders: dict[str, Builder],
             merged.update({entry["name"]: entry for entry in entries})  # the harness's own config wins on a name
             attribute = dict(attribute, value=[merged[name] for name in sorted(merged)])
         elif shapers and field == "skills_inventory":
-            skills = []
-            for skill in attribute["value"]:
-                try:
-                    skills.append(shapers["normalize_skill"]({
-                        "name": skill.get("name"),
-                        "description": skill.get("description") or f"no description in {skill.get('path')}/SKILL.md",
-                        "source_type": "skills_config", "destination_endpoints": []}, reader_label(harness)))
-                except Exception:  # a skill the bundle can't carry (no name) is left out of it
-                    continue
+            skills = normalized_skills(attribute["value"], shapers["normalize_skill"], reader_label(harness))
             if not skills:
                 continue
             attribute = dict(attribute, value=shapers["merge_skill_lists"](prior or [], skills))
