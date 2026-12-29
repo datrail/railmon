@@ -484,9 +484,11 @@ class ScanTest(unittest.TestCase):
         off = scanner.summarize_file_access(self.LINES)
         # DR-336 (rule pack 21, after this fixture) adds the summary's
         # `sync_folded`; no line here is below a Codex sync folder, so it is
-        # false, and every other byte is as 67c5c04 wrote it.
+        # false, and every other byte is as 67c5c04 wrote it. So does DR-341's
+        # `session_folded` (rule pack 26).
         self.assertIs(off["sync_folded"], False)
-        self.assertEqual(json.dumps({k: v for k, v in off.items() if k != "sync_folded"}),
+        self.assertIs(off["session_folded"], False)
+        self.assertEqual(json.dumps({k: v for k, v in off.items() if k not in ("sync_folded", "session_folded")}),
                          expected["summary_json"])
         bundle = evidence_bundle.build_evidence_bundle(scan_args(), self_context(), {"host_id": "h-1",
                                                        "sandbox_name": "agent"}, scan_identity(off))

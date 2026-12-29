@@ -2426,6 +2426,128 @@ class CodexSyncFileAccessTest(unittest.TestCase):
         self.assertEqual((result["collapsed"], result["sync_folded"]), (2, True))
 
 
+class SessionStateFileAccessTest(unittest.TestCase):
+    """Claude Code's and Codex CLI's per-session state files fold into one glob per kind (DR-341)."""
+
+    event = staticmethod(FileAccessTest.event)
+    entry = FileAccessTest.entry
+    UUID = "01a2c166-ab72-7ef1-bbce-5eeba81322e7"
+    # The names real Claude Code 2.1.332 and Codex CLI 0.172 and 0.180 wrote, and the globs RailDash
+    # (raildash/guardrail.py, DR-323 and DR-341) allows them by: a guardrail made before this fold holds those.
+    SHAPES = (
+        (".claude/sessions/4711.json", ".claude/sessions/*.json"),
+        (f".claude/sessions/4711.{'0a' * 32}.key.tmp.0badcafe", ".claude/sessions/*.*.key.tmp.*"),
+        (f".claude/projects/-home-node-work/{UUID}.jsonl", ".claude/projects/-home-node-work/*-*-*-*-*.jsonl"),
+        (".claude/plugins/store/known.json.tmp.0badcafe", ".claude/plugins/store/known.json.tmp.*"),
+        (".cache/claude-cli-nodejs/-home-node-work/mcp-logs-crm/2026-12-01T03-04-05-678Z.jsonl",
+         ".cache/claude-cli-nodejs/-home-node-work/mcp-logs-crm/*-*-*T*-*-*-*Z.jsonl"),
+        (".claude.json.tmp.4711.0123456789ab", ".claude.json.tmp.*.*"),
+        (".claude/backups/.claude.json.backup.1798541060980", ".claude/backups/.claude.json.backup.*"),
+        (f".codex/sessions/2026/12/29/rollout-2026-12-29T10-44-20-{UUID}.jsonl",
+         ".codex/sessions/*/*/*/rollout-*-*-*T*-*-*-*-*-*-*-*.jsonl"),
+        (f".codex/shell_snapshots/{UUID}.tmp-1798541060980038573", ".codex/shell_snapshots/*-*-*-*-*.tmp-*"),
+        (f".codex/shell_snapshots/{UUID}.1798541060980038573.sh", ".codex/shell_snapshots/*-*-*-*-*.*.sh"),
+        (f".codex/thread-writer-locks/{UUID}.lock", ".codex/thread-writer-locks/*-*-*-*-*.lock"),
+        (".codex/tmp/arg0-linux/codex-arg00iNKp4/.lock", ".codex/tmp/arg0-linux/codex-arg0*/.lock"),
+    )
+
+    def summary(self, *lines):
+        return scanner.summarize_file_access([FileAccessTest.START, *lines])
+
+    def write(self, path, **fields):
+        return self.event(path=path, read=False, write=True, **fields)
+
+    @staticmethod
+    def session(n):
+        ident = f"01a2c166-ab72-7ef1-bbce-{n:012x}"
+        day = f"{2026 + n // 336}/{n // 28 % 12 + 1:02}/{n % 28 + 1:02}"
+        return [f"/home/node/.codex/sessions/{day}/rollout-{day.replace('/', '-')}T10-44-20-{ident}.jsonl",
+                f"/home/node/.codex/shell_snapshots/{ident}.tmp-{1798541060980038573 + n}",
+                f"/home/node/.codex/thread-writer-locks/{ident}.lock",
+                f"/home/node/.codex/tmp/arg0-linux/codex-arg0{n:06}/.lock",
+                f"/home/node/.claude/projects/-home-node-work/{ident}.jsonl"]
+
+    def test_each_real_name_folds_into_its_glob_under_a_home_only(self):
+        for home in ("/root", "/home/node"):
+            for name, glob in self.SHAPES:
+                with self.subTest(home=home, name=name):
+                    self.assertEqual(scanner.session_state_template(f"{home}/{name}"), f"{home}/{glob}")
+        for name, _ in self.SHAPES:
+            for path in (f"/work/{name}", f"/home/a/b/{name}", f"/home/{name}", f"/home/node/{name}.gz",
+                         f"/home/node/{name}/x", f"/home/node/x{name}", f"/home/../{name}"):
+                with self.subTest(path=path):
+                    self.assertIsNone(scanner.session_state_template(path))
+
+    def test_near_misses_keep_their_paths(self):
+        upper = self.UUID.upper()
+        for path in (
+            f"/home/node/.codex/thread-writer-locks/{upper}.lock",
+            "/home/node/.codex/thread-writer-locks/.coordination.lock",
+            "/home/node/.codex/thread-writer-locks/customers-2026-12-29-export.lock",
+            f"/home/node/.codex/sessions/2026/12/{self.UUID}.jsonl",
+            f"/home/node/.codex/sessions/2026/12/29/{self.UUID}.jsonl",
+            "/home/node/.codex/tmp/arg0-linux/codex-arg0stolen-data/.lock",
+            "/home/node/.codex/tmp/arg0-linux/codex-arg00iNKp4/customers.csv",
+            f"/home/node/.claude/projects/-home-node-work/{self.UUID}/tool-results/x.jsonl",
+            "/home/node/.claude/sessions/customers.json",
+            "/home/node/.claude/backups/.claude.json.backup.customers",
+        ):
+            with self.subTest(path=path):
+                self.assertIsNone(scanner.session_state_template(path))
+
+    def test_the_list_of_an_unchanged_agent_stops_growing(self):
+        few = self.summary(*(self.write(p) for n in range(3) for p in self.session(n)))
+        many = self.summary(*(self.write(p) for n in range(600) for p in self.session(n)),
+                            self.write("/home/node/work/customers.csv"))
+        self.assertEqual(len(few["files"]), 5)
+        self.assertEqual([e for e in many["files"] if e["path"] != "/home/node/work/customers.csv"], few["files"])
+        # And a file it does write shows, where the sessions' own names used to crowd it out.
+        self.assertEqual(len(many["files"]), 6)
+        self.assertEqual((many["unlisted"], many["unlisted_write_exec"], many["dir_folded"]), (0, 0, False))
+        self.assertTrue(many["session_folded"])
+        self.assertEqual((many["collapsed"], many["sync_folded"]), (0, False))
+
+    def test_flags_are_unioned_and_layer_stays_apart(self):
+        a, b = self.session(1)[2], self.session(2)[2]
+        glob = "/home/node/.codex/thread-writer-locks/*-*-*-*-*.lock"
+        result = self.summary(self.write(a), self.event(path=b, exec=True), self.write(a, layer=True))
+        self.assertEqual(result["files"], [self.entry(glob, read=True, write=True, exec=True),
+                                           self.entry(glob, read=False, write=True, layer=True)])
+
+    def test_a_crowded_folder_still_folds_into_a_session_entry_spelled_the_same(self):
+        # ~/.claude/sessions/*.json is what the crowded-directory fold would name its own entry.
+        flood = [self.write(f"/home/node/.claude/sessions/c{n}.json") for n in range(600)]
+        for state in (self.write("/home/node/.claude/sessions/4711.json"),
+                      self.event(path="/home/node/.claude/sessions/4711.json")):
+            result = self.summary(*flood, state, self.write("/home/node/work/customers.csv"))
+            self.assertEqual([e["path"] for e in result["files"]],
+                             ["/home/node/.claude/sessions/*.json", "/home/node/work/customers.csv"])
+            self.assertEqual(result["unlisted_write_exec"], 0)
+
+    def test_the_crowded_fold_stops_as_soon_as_the_list_fits(self):
+        # The entry it merges into is counted once: 511 written names and the merged one are 512.
+        crowded = [self.write(f"/home/node/.claude/sessions/c{n}.json") for n in range(20)]
+        apart = [self.write(f"/home/node/work/d{n}/f") for n in range(501)]
+        pair = [self.write(f"/home/node/out/r{n}.csv") for n in range(10)]
+        result = self.summary(*crowded, self.write("/home/node/.claude/sessions/4711.json"), *apart, *pair)
+        self.assertEqual(len(result["files"]), 512)
+        self.assertIn("/home/node/out/r0.csv", [e["path"] for e in result["files"]])
+
+    def test_served_fields_cut_by_the_folded_entry_say_so(self):
+        def result(first, count):
+            return {"content_read": "read", "served_fields": [
+                {"host": "crm.example", "method": "GET", "field": f"f{n:03}"} for n in range(first, first + count)]}
+        paths = [self.session(n)[4] for n in range(3)]
+        for count, outcome in ((20, "read"), (30, "served_truncated")):
+            content = {path: result(n * count, count) for n, path in enumerate(paths)}
+            entry, = scanner.summarize_file_access(
+                [FileAccessTest.START, *(self.write(p) for p in paths)], content=content)["files"]
+            self.assertEqual((entry["content_read"], len(entry["served_fields"])), (outcome, min(64, 3 * count)))
+
+    def test_no_such_file_means_no_flag(self):
+        self.assertFalse(self.summary(self.write("/tmp/tmpk3j_9xq2"))["session_folded"])
+
+
 class BytecodeCacheFileAccessTest(unittest.TestCase):
     """Python's bytecode-cache temp writes fold into <dir>/__pycache__/*.pyc (DR-201)."""
 

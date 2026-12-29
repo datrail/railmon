@@ -1181,6 +1181,28 @@ agent hides there is aligned. A first exec there is still drift. This fold is
 new in rule pack 21 (DR-336): RailDash shows a baseline locked under pack 20
 as `CONTRACT_MISMATCH` until a pack-21 ASP is locked.
 
+Claude Code's and Codex CLI's per-session state files fold by kind (DR-341).
+Every session writes a few of them under names nothing else mints (a uuid, a
+process ID, a timestamp), so the list of an agent that doesn't change grew with
+its sessions: after about a hundred, written files no longer fit it, and past
+that some were left out. Each kind is now one entry (per project, MCP server or store
+file, where its path names one), with `*` for the parts that change: Codex's `~/.codex/sessions/<date>/rollout-<time>-<uuid>.jsonl`,
+`shell_snapshots/<uuid>.tmp-<n>` and `<uuid>.<n>.sh`,
+`thread-writer-locks/<uuid>.lock` and `tmp/arg0-linux/codex-arg0<random>/.lock`;
+Claude Code's `~/.claude/sessions/<pid>.json` and
+`<pid>.<hex>.key.tmp.<hex>`, `projects/<project>/<uuid>.jsonl`,
+`plugins/store/<name>.json.tmp.<hex>`, `backups/.claude.json.backup.<ms>`,
+`~/.claude.json.tmp.<pid>.<hex>` and
+`~/.cache/claude-cli-nodejs/<project>/mcp-logs-<server>/<time>.jsonl`. Only an
+exact match folds, and only under `/root` or `/home/<user>`. The globs are the
+ones RailDash's guardrail proposes for these files (RailDash v0.2.0-rc.22 on),
+so a guardrail holding those globs keeps matching. One that holds a
+`<dir>/*.<ext>` from a list that had overflowed gets a row once. The note says
+when it happened. The price: a file
+the agent writes in one of these folders under such a name is one entry with the
+sessions' own, so once the entry is in the baseline that file is aligned. A
+first exec there is still drift.
+
 A `docker exec` into the agent (yours, not the scan's: since rule pack 16 a
 docker-mode scan runs nothing there) puts the files it opens in the list
 too, since it runs in the agent's PID namespace.
