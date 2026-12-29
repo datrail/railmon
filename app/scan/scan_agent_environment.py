@@ -3501,11 +3501,14 @@ FILE_CONTENT_SCHEMA = "railmon-file-content/1"
 # A folded entry, or a path read several ways, says the least it can tell:
 # the first of these any of its files says. A written path with no result
 # yet (read two seconds after the write) or none at all is `unreadable`.
-FILE_CONTENT_OUTCOMES = ("no_tap", "unreadable", "gone", "too_large", "not_regular",
-                         "not_text", "served_truncated", "read")
+# The two a guardrail can't judge at all come first, so a file that is `gone`
+# doesn't hide that another one's fields were cut.
+FILE_CONTENT_OUTCOMES = ("no_tap", "served_truncated", "unreadable", "gone", "too_large",
+                         "not_regular", "not_text", "read")
 FILE_SERVED_FIELDS_MAX = 64
 FILE_SERVED_NAME_MAX = 256
-# Concrete paths remembered per folded entry, for their results.
+# Concrete paths remembered per folded entry, for their results, and one more
+# that says there were more (`file_content_fields`).
 FILE_CONTENT_PATHS_PER_ENTRY = 4096
 # filesnoop's longest line: a 4096-byte path with every byte escaped as
 # \u00XX, its path_hex, and the fixed fields, about 33,000 characters.
@@ -3687,7 +3690,7 @@ def codex_sync_template(path: str) -> str | None:
 
 
 # Claude Code's and Codex CLI's per-session state files (DR-341). Every session
-# writes four or five of them under names nothing else mints, and the list is
+# writes four or five of them under fresh names, and the list is
 # of the whole window, so for an agent that doesn't change it grew with its
 # sessions: at about a hundred the written entries passed FILE_ACCESS_CAP,
 # `_fold_crowded_written_dirs` listed them under names no baseline had, and
@@ -3938,7 +3941,7 @@ def summarize_file_access(
                 tracked_write_exec += 1
         if content is not None and access[1]:
             paths = concrete.setdefault(key, set())
-            if len(paths) < FILE_CONTENT_PATHS_PER_ENTRY:
+            if len(paths) <= FILE_CONTENT_PATHS_PER_ENTRY:
                 paths.add(opened_as)
         if template is not None:
             templated.add(key)
@@ -4018,10 +4021,11 @@ def _fold_crowded_written_dirs(
     for key in written:
         directory, _, name = key[0].rpartition("/")
         match = _FOLD_EXTENSION.fullmatch(name)
-        if directory and match:  # never /, never without an extension
+        # Never /, never without an extension, and never a session state glob: one entry already.
+        if directory and match and key not in session_folded:
             groups.setdefault((directory, match["extension"], key[1]), []).append(key)
-    # A fold changes no other group: <dir>/*.<ext> is in none, as its stem
-    # is `*`. No fold lands on a path already listed, but for the session
+    # A fold changes no other group: the groups are made before any
+    # <dir>/*.<ext> is. No fold lands on a path already listed, but for the session
     # state glob spelled the same (~/.claude/sessions/*.json, DR-341), which
     # takes the group in: left alone, it would keep the group from folding.
     crowded = sorted((item for item in groups.items() if len(item[1]) >= FILE_DIR_FOLD_MIN),
@@ -4041,7 +4045,7 @@ def _fold_crowded_written_dirs(
             if concrete is not None and key in concrete:
                 paths = concrete.setdefault(folded_key, set())
                 for opened in concrete.pop(key):
-                    if len(paths) >= FILE_CONTENT_PATHS_PER_ENTRY:
+                    if len(paths) > FILE_CONTENT_PATHS_PER_ENTRY:
                         break
                     paths.add(opened)
             size -= _file_entry_size(key[0], written[key], layer)
@@ -4077,7 +4081,7 @@ def file_content_fields(layer: bool, paths: Iterable[str],
         outcomes.add(result["content_read"])
         for source in result["served_fields"]:
             served[json.dumps(source, sort_keys=True, separators=(",", ":"))] = source
-    if len(served) > FILE_SERVED_FIELDS_MAX or len(paths) >= FILE_CONTENT_PATHS_PER_ENTRY:
+    if len(served) > FILE_SERVED_FIELDS_MAX or len(paths) > FILE_CONTENT_PATHS_PER_ENTRY:
         outcomes.add("served_truncated")
     return {
         "served_fields": [served[key] for key in sorted(served)][:FILE_SERVED_FIELDS_MAX],

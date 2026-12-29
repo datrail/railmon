@@ -1023,7 +1023,9 @@ the listeners, it only changes when a file is opened in a new way:
   list. The kind survives the fold, so a guardrail judges `<dir>/*.js` as it
   would each `.js` file in it, and a lone write of another kind stays by
   name. A fold never lands on a path already listed (a temp-name template
-  such as `/tmp/*`, or `__pycache__/*.pyc`). The note says when a fold
+  such as `/tmp/*`, or `__pycache__/*.pyc`), but for a session state entry
+  spelled the same (`~/.claude/sessions/*.json`, below), which takes the
+  group in. The note says when a fold
   happened; what still does not fit is dropped as above;
 - the PARTIAL note names the kind of gap, never a count. A written or run
   file that was left out or unnamed has its own words in the note, so a
@@ -1182,8 +1184,8 @@ new in rule pack 21 (DR-336): RailDash shows a baseline locked under pack 20
 as `CONTRACT_MISMATCH` until a pack-21 ASP is locked.
 
 Claude Code's and Codex CLI's per-session state files fold by kind (DR-341).
-Every session, and for Claude Code every shell command, writes a few of them under names nothing else mints (a uuid, a
-process ID, a timestamp), so the list of an agent that doesn't change grew with
+Every session, and for Claude Code every shell command, writes a few of them under fresh names (a uuid, a
+process ID, a timestamp, a few random letters), so the list of an agent that doesn't change grew with
 its sessions: after about a hundred, written files no longer fit it, and past
 that some were left out. Each kind is now one entry (per project, MCP server or store
 file, where its path names one), with `*` for the parts that change: Codex's `~/.codex/sessions/<date>/rollout-<time>-<uuid>.jsonl`,
@@ -1205,8 +1207,12 @@ so a guardrail holding those globs keeps matching. One that holds a
 `<dir>/*.<ext>` from a list that had overflowed gets a row once. The note says
 when it happened. The price: a file
 the agent writes in one of these folders under such a name is one entry with the
-sessions' own, so once the entry is in the baseline that file is aligned. A
-first exec there is still drift.
+sessions' own, so once the entry is in the baseline that file is aligned. Two of
+the shapes are short enough to be words: `snapshot-bash-customerdata.sh` and a
+task's `bankcards.output` fold too. A first exec there is still drift, and with
+`RAIL_FILE_CONTENT` on the entry carries the served fields of every file behind
+it. It reads up to 4,096 of them; past that it says `served_truncated`, which RailDash
+shows as Unverified.
 
 A `docker exec` into the agent (yours, not the scan's: since rule pack 16 a
 docker-mode scan runs nothing there) puts the files it opens in the list

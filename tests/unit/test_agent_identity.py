@@ -2584,6 +2584,46 @@ class SessionStateFileAccessTest(unittest.TestCase):
                 [FileAccessTest.START, *(self.write(p) for p in paths)], content=content)["files"]
             self.assertEqual((entry["content_read"], len(entry["served_fields"])), (outcome, min(64, 3 * count)))
 
+    def test_a_flooded_folder_keeps_every_files_served_fields_in_any_order(self):
+        email = {"host": "crm.example", "method": "GET", "field": "email"}
+        names = [f"/home/node/.claude/sessions/c{n}.json" for n in range(600)]
+        read = {path: {"content_read": "read", "served_fields": []} for path in names}
+        state = "/home/node/.claude/sessions/4711.json"
+        content = {**read, names[0]: {"content_read": "read", "served_fields": [email]},
+                   state: {"content_read": "read", "served_fields": []}}
+        for at in (0, 300, 600):
+            with self.subTest(state_file_at=at):
+                order = names[:at] + [state] + names[at:]
+                entry, = scanner.summarize_file_access(
+                    [FileAccessTest.START, *(self.write(p) for p in order)], content=content)["files"]
+                self.assertEqual((entry["path"], entry["served_fields"], entry["content_read"]),
+                                 ("/home/node/.claude/sessions/*.json", [email], "read"))
+
+    def test_folding_a_flood_into_a_session_entry_counts_it_once(self):
+        # 479 + 32 names, and the merged entry, are 512: one over with the last file, so the 32 fold too.
+        lines = [self.write(f"/home/node/.claude/sessions/{n}.json") for n in ["4711", *(f"c{n}" for n in range(40))]]
+        lines += [self.write(f"/w/d{n}/f") for n in range(479)] + [self.write(f"/o/r{n}.csv") for n in range(32)]
+        result = self.summary(*lines, self.write("/zz/customers.csv"))
+        self.assertIn("/zz/customers.csv", [e["path"] for e in result["files"]])
+        self.assertEqual(result["unlisted_write_exec"], 0)
+
+    def test_a_folded_entry_says_so_when_it_stands_for_more_files_than_it_remembers(self):
+        limit = scanner.FILE_CONTENT_PATHS_PER_ENTRY
+        for count, outcome in ((limit, "read"), (limit + 1, "served_truncated")):
+            paths = [f"/tmp/claude-{n:04x}-cwd" for n in range(count)]
+            content = {path: {"content_read": "read", "served_fields": []} for path in paths}
+            entry, = scanner.summarize_file_access(
+                [FileAccessTest.START, *(self.write(p) for p in paths)], content=content)["files"]
+            self.assertEqual((entry["path"], entry["content_read"]), ("/tmp/claude-*-cwd", outcome))
+
+    def test_a_file_that_is_gone_does_not_hide_one_whose_fields_were_cut(self):
+        paths = [self.session(n)[4] for n in range(2)]
+        content = {path: {"content_read": outcome, "served_fields": []}
+                   for path, outcome in zip(paths, ("served_truncated", "gone"))}
+        entry, = scanner.summarize_file_access(
+            [FileAccessTest.START, *(self.write(p) for p in paths)], content=content)["files"]
+        self.assertEqual(entry["content_read"], "served_truncated")
+
     def test_no_such_file_means_no_flag(self):
         self.assertFalse(self.summary(self.write("/tmp/tmpk3j_9xq2"))["session_folded"])
 
