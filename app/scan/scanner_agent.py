@@ -909,6 +909,9 @@ class Toolbox:
             env = result[0].get("env") if isinstance(result, tuple) and result and isinstance(result[0], dict) else None
             self._agent_env = {k: v for k, v in env.items() if isinstance(k, str) and isinstance(v, str)} \
                 if isinstance(env, dict) else {}
+            if isinstance(result, tuple) and result and isinstance(result[0], dict):
+                # A self scan reads the agent's SKILL.md files itself (DR-389): only those `read_file` could.
+                result[0]["skill_sources"] = _RootedSources(self, [])
             return result
 
         scanner.scan = scan

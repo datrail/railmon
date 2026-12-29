@@ -947,7 +947,7 @@ def mode_attributes(
         except OSError:
             cwd = None
         return _pod_mode().self_skills_attribute(
-            context.get("env") or {}, cwd, {"answered": answered, "blind": blind, **builders}, existing or {}, shapers)
+            context, cwd, {"answered": answered, "blind": blind, **builders}, existing or {}, shapers)
     if not is_pod_mode(context):
         return {}
     return _pod_mode().bundle_attributes(context, payload, answered, blind, existing=existing or {},

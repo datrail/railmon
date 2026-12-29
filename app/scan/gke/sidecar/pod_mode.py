@@ -220,12 +220,13 @@ def normalized_skills(found: list[dict[str, Any]], normalize: Callable[..., Any]
     return skills
 
 
-def self_skills_attribute(env: dict[str, str], cwd: str | None, builders: dict[str, Builder],
+def self_skills_attribute(context: dict[str, Any], cwd: str | None, builders: dict[str, Builder],
                           existing: dict[str, Any], shapers: dict[str, Callable[..., Any]]) -> dict[str, Any]:
     """A self scan's skills_inventory with the agent's SKILL.md skills merged
     in (DR-389), or {} when its folders hold none. Whatever made the bundle's
-    own list partial still holds."""
-    found, cut = _harness_sources().read_local_skills(env, cwd)
+    own list partial still holds. A caller that may read only some files (the
+    scanner agent) puts its own reader in the context's `skill_sources`."""
+    found, cut = _harness_sources().read_local_skills(context.get("env") or {}, cwd, context.get("skill_sources"))
     skills = normalized_skills(found, shapers["normalize_skill"], "harness profiles")
     if not skills:
         return {}

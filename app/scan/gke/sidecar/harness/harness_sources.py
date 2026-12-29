@@ -219,14 +219,15 @@ def harness_subject(processes: list[dict[str, Any]],
     return by_env
 
 
-def read_local_skills(env: dict[str, str], cwd: str | None,
+def read_local_skills(env: dict[str, str], cwd: str | None, sources: Any = None,
                       known_profiles: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], bool]:
     """The SKILL.md skills in the folders every profile names, from this
     machine's own files, and whether some were left out (DR-389). A self scan
     runs in the agent's environment with no agent process to match a profile
     by (before the agent starts, say), so it reads each profile's folders,
     found by the environment and working directory it has itself. The limits
-    are the profile reader's, with SKILL_MAX over all profiles together."""
+    are the profile reader's, with SKILL_MAX over all profiles together.
+    `sources` is what reads the files, LocalSources when not given."""
     harness_reader = reader()
     agent = harness_reader.Agent(env=env, cwd=cwd)
     skills: list[dict[str, Any]] = []
@@ -236,7 +237,7 @@ def read_local_skills(env: dict[str, str], cwd: str | None,
         if not folders:
             continue
         ctx = harness_reader.Context(profile, harness_reader.with_derived(profile, agent),
-                                     harness_reader.LocalSources(), harness_reader.loads_json, False)
+                                     sources or harness_reader.LocalSources(), harness_reader.loads_json, False)
         result = harness_reader._skills_field(ctx, folders)
         skills.extend(result.get("value") or [])
         cut |= result["status"] == "PARTIAL"
