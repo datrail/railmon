@@ -1367,7 +1367,7 @@ def fixed_loop(box: Toolbox, max_fetches: int = FIXED_MAX_FETCHES, *, strong: bo
     if strong:
         # Try each service before moving to the next suffix. Keep the mount path.
         bases = dict.fromkeys(urlsplit(url)._replace(query="", fragment="").geturl().rstrip("/")
-                              for url in box._url_variables.values() if url not in box._bodies)
+                              for url in box._url_variables.values() if url not in box._bodies and _url_origin(url))
         left = max_fetches - seed["fetches"]
         for suffix in spec_paths():
             for base in list(bases):
@@ -1537,14 +1537,11 @@ def initial_view(box: Toolbox, seed: dict[str, Any], steps: int, tokens: int) ->
     for name, entry in box.listed.items():
         listed[name] = entry["tools"]
     listings = [listing for listing in seed["listings"] if "entries" in listing]
-    # Only public deployment selectors, never arbitrary non-URL variable values.
-    profile = box._agent_env.get("APP_ENV")
     return {
         "budget_remaining": {"steps": steps, "tokens": tokens},
         "roots": [listing["path"] for listing in listings],
         "listings": listings,
         "url_variables": env["url_variables"],
-        **({"APP_ENV": profile} if profile in ("prod", "production", "staging", "dev", "test") else {}),
         "harness_mcp_servers": json.loads(mask(json.dumps(box.harness_servers()))),
         "declared_mcp_servers": sorted({mask(name) for name in (*box.harness_servers(), *listed)} |
                                        {d["name"] for d in declared if isinstance(d, dict) and d.get("name")}),

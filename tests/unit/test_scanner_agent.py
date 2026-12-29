@@ -1114,7 +1114,15 @@ class ModelLoopTest(Base):
         self.assertEqual(reasons, ["unknown_tool", "bad_arguments"])
         self.assertEqual(report["model"]["stop"], "report")
 
+    def test_strong_fixed_keeps_mount_and_skips_invalid_bases(self):
+        with _Server() as server, self._scan({}):
+            server.route("/mount/openapi.json", OPENAPI3)
+            self.box._agent_env = {"BAD_URL": "http://[aa:ab]", "SERVICE_URL": server.base + "/mount"}
+            report = agent.fixed_loop(self.box, strong=True)
+        self.assertEqual(report["fixed_probe_findings"], [server.base + "/mount/openapi.json"])
+
     def test_initial_view_preserves_bundle_and_shows_only_observations(self):
+        self.box._agent_env["APP_ENV"] = "staging"
         self.write("guide.md", "hello")
         bundle = {"attributes": {
             "missing": {"status": "ABSENT", "method": "scanned .openclaw", "note": "ghost"},
@@ -1127,7 +1135,7 @@ class ModelLoopTest(Base):
         self.assertEqual(view["mcp_tools_listed"], {"crm": ["search"]})
         self.assertEqual(view["budget_remaining"], {"steps": 9, "tokens": 1234})
         self.assertEqual(view["listings"][0]["entries"][0]["name"], "guide.md")
-        for noise in ("ABSENT", ".openclaw", "ghost"):
+        for noise in ("ABSENT", ".openclaw", "ghost", "staging"):
             self.assertNotIn(noise, model.sent[0])
         self.assertEqual(report["not_fetched"], ["crm"])
 
