@@ -3695,7 +3695,9 @@ def codex_sync_template(path: str) -> str | None:
 # it by (raildash/guardrail.py, `_CLAUDE_CODE_STATE` and `_CODEX_STATE`, DR-323
 # and DR-341), so a guardrail holding those globs takes the folded entry. Keep
 # the two lists the same. Matched exactly, and only under /root or
-# /home/<user>. The price: a file an agent writes under such a name, in that
+# /home/<user>, but for the last three: Claude Code keeps those in /tmp, and
+# writes the first two of them on every shell command, not every session.
+# The price: a file an agent writes under such a name, in that
 # folder, is one entry with the sessions' own. The README says so.
 _HOME = r"(?P<keep>(?:/root|/home/[^/]+)"
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -3716,6 +3718,12 @@ _SESSION_STATE: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (_HOME + r"/\.codex/shell_snapshots/)" + _UUID + r"\.[0-9]{1,20}\.sh", "*-*-*-*-*.*.sh"),
         (_HOME + r"/\.codex/thread-writer-locks/)" + _UUID + r"\.lock", "*-*-*-*-*.lock"),
         (_HOME + r"/\.codex/tmp/arg0-linux/)codex-arg0[A-Za-z0-9]{6}/\.lock", "codex-arg0*/.lock"),
+        # <ms>-<6> up to 2.1.332 at least, 12 letters or digits in 2.1.357.
+        (_HOME + r"/\.claude/shell-snapshots/snapshot-(?:bash|zsh)-)(?:[0-9]{13}-[0-9a-z]{6}|[0-9a-z]{12})\.sh",
+         "*.sh"),
+        (r"(?P<keep>/tmp/claude-)[0-9a-f]{4}-cwd", "*-cwd"),
+        (r"(?P<keep>/tmp/claude-[0-9]{1,10}/[^/]+/)" + _UUID + r"/tasks/b[0-9a-z]{8}\.output", "*-*-*-*-*/tasks/b*.output"),
+        (r"(?P<keep>/tmp/claude-[0-9]{1,10}/fswatch-probe-)[A-Za-z0-9]{6}/probe", "*/probe"),
     ))
 
 

@@ -1182,7 +1182,7 @@ new in rule pack 21 (DR-336): RailDash shows a baseline locked under pack 20
 as `CONTRACT_MISMATCH` until a pack-21 ASP is locked.
 
 Claude Code's and Codex CLI's per-session state files fold by kind (DR-341).
-Every session writes a few of them under names nothing else mints (a uuid, a
+Every session, and for Claude Code every shell command, writes a few of them under names nothing else mints (a uuid, a
 process ID, a timestamp), so the list of an agent that doesn't change grew with
 its sessions: after about a hundred, written files no longer fit it, and past
 that some were left out. Each kind is now one entry (per project, MCP server or store
@@ -1192,10 +1192,15 @@ file, where its path names one), with `*` for the parts that change: Codex's `~/
 Claude Code's `~/.claude/sessions/<pid>.json` and
 `<pid>.<hex>.key.tmp.<hex>`, `projects/<project>/<uuid>.jsonl`,
 `plugins/store/<name>.json.tmp.<hex>`, `backups/.claude.json.backup.<ms>`,
-`~/.claude.json.tmp.<pid>.<hex>` and
-`~/.cache/claude-cli-nodejs/<project>/mcp-logs-<server>/<time>.jsonl`. Only an
-exact match folds, and only under `/root` or `/home/<user>`. The globs are the
-ones RailDash's guardrail proposes for these files (RailDash v0.2.0-rc.22 on),
+`~/.claude.json.tmp.<pid>.<hex>`,
+`~/.cache/claude-cli-nodejs/<project>/mcp-logs-<server>/<time>.jsonl` and
+`shell-snapshots/snapshot-<shell>-<random>.sh`; and what it keeps in `/tmp`:
+`/tmp/claude-<4 hex>-cwd` and
+`/tmp/claude-<uid>/<project>/<uuid>/tasks/b<random>.output`, both new on every
+shell command, and `/tmp/claude-<uid>/fswatch-probe-<random>/probe`. Only an
+exact match folds, and but for those three only under `/root` or `/home/<user>`. The globs are the
+ones RailDash's guardrail proposes for these files (RailDash v0.2.0-rc.22 on,
+the shell snapshots and the `/tmp` ones from the release after v0.2.0-rc.25),
 so a guardrail holding those globs keeps matching. One that holds a
 `<dir>/*.<ext>` from a list that had overflowed gets a row once. The note says
 when it happened. The price: a file

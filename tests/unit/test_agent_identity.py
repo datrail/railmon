@@ -2449,6 +2449,16 @@ class SessionStateFileAccessTest(unittest.TestCase):
         (f".codex/shell_snapshots/{UUID}.1798541060980038573.sh", ".codex/shell_snapshots/*-*-*-*-*.*.sh"),
         (f".codex/thread-writer-locks/{UUID}.lock", ".codex/thread-writer-locks/*-*-*-*-*.lock"),
         (".codex/tmp/arg0-linux/codex-arg00iNKp4/.lock", ".codex/tmp/arg0-linux/codex-arg0*/.lock"),
+        (".claude/shell-snapshots/snapshot-bash-1798499117052-t05d74.sh",
+         ".claude/shell-snapshots/snapshot-bash-*.sh"),
+        (".claude/shell-snapshots/snapshot-bash-kzhilenszbkr.sh", ".claude/shell-snapshots/snapshot-bash-*.sh"),
+    )
+    # What Claude Code 2.1.332 keeps in /tmp, the first two new on every shell command.
+    TMP_SHAPES = (
+        ("/tmp/claude-c445-cwd", "/tmp/claude-*-cwd"),
+        (f"/tmp/claude-1000/-home-node-work/{UUID}/tasks/bn4jlcr66.output",
+         "/tmp/claude-1000/-home-node-work/*-*-*-*-*/tasks/b*.output"),
+        ("/tmp/claude-1000/fswatch-probe-00dgjG/probe", "/tmp/claude-1000/fswatch-probe-*/probe"),
     )
 
     def summary(self, *lines):
@@ -2478,9 +2488,39 @@ class SessionStateFileAccessTest(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertIsNone(scanner.session_state_template(path))
 
+    def test_claude_codes_names_in_tmp_fold_there_only(self):
+        for path, glob in self.TMP_SHAPES:
+            with self.subTest(path=path):
+                self.assertEqual(scanner.session_state_template(path), glob)
+            for other in (f"/work{path}", f"/var{path}", path + ".gz", path + "/x", path.replace("/tmp/", "/tmp/a/"),
+                          path.replace("/tmp/", "/tmp/../tmp/")):
+                with self.subTest(other=other):
+                    self.assertIsNone(scanner.session_state_template(other))
+
+    def test_a_thousand_shell_commands_are_three_entries(self):
+        """Each command writes two new names; unfolded, about 250 commands filled the 512-entry list."""
+        commands = [path for n in range(1000) for path in (
+            f"/tmp/claude-{n:04x}-cwd", f"/tmp/claude-1000/-home-node-work/{self.UUID}/tasks/b{n:08}.output")]
+        summary = self.summary(*(self.write(p) for p in commands),
+                               self.write("/home/node/.claude/shell-snapshots/snapshot-bash-kzhilenszbkr.sh"),
+                               self.write("/tmp/customers.csv"))
+        self.assertEqual({entry["path"] for entry in summary["files"]}, {
+            "/tmp/claude-*-cwd", "/tmp/claude-1000/-home-node-work/*-*-*-*-*/tasks/b*.output",
+            "/home/node/.claude/shell-snapshots/snapshot-bash-*.sh", "/tmp/customers.csv"})
+        self.assertTrue(summary["session_folded"])
+
     def test_near_misses_keep_their_paths(self):
         upper = self.UUID.upper()
         for path in (
+            "/tmp/claude-customers-cwd",
+            "/tmp/claude-C445-cwd",
+            "/tmp/claude-c445-cwd.csv",
+            f"/tmp/claude-1000/-home-node-work/{self.UUID}/tasks/customers.output",
+            f"/tmp/claude-1000/-home-node-work/{self.UUID}/scratchpad/bn4jlcr66.output",
+            f"/tmp/claude-1000/{self.UUID}/tasks/bn4jlcr66.output",
+            "/tmp/claude-1000/fswatch-probe-00dgjG/customers",
+            "/home/node/.claude/shell-snapshots/customers.sh",
+            "/home/node/.claude/shell-snapshots/snapshot-bash-customers.sh",
             f"/home/node/.codex/thread-writer-locks/{upper}.lock",
             "/home/node/.codex/thread-writer-locks/.coordination.lock",
             "/home/node/.codex/thread-writer-locks/customers-2026-12-29-export.lock",
