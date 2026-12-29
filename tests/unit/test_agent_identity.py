@@ -3003,7 +3003,7 @@ class SecretClassFilesystemTest(unittest.TestCase):
         self.assertEqual(scanner.classify_secret_class("sk-plaintext", refuses), "plaintext")
 
     def test_an_openshell_provider_placeholder_is_a_reference(self):
-        # DR-194 §4.6 (Daniel, 2026-10-28): OpenShell's supervisor swaps the
+        # DR-194: OpenShell's supervisor swaps the
         # placeholder for the real value on the way out; the agent holds none.
         self.assertEqual(scanner.classify_secret_class("openshell:resolve:env:ANTHROPIC_API_KEY"), "reference")
         by_key = {secret["key"]: secret for secret in scanner.collect_secret_hygiene(

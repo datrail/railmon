@@ -3,7 +3,7 @@
 The design is railxia/docs `design/2026-10-11-egress-containment`. One closed level, read
 from what the Docker API says about the container and its networks, never from what the
 container declares. The observations it rests on travel with it, so a consumer can
-re-derive it (RailMon provides data; Daniel, 2026-10-08).
+re-derive it (RailMon provides data).
 
 `classify` is a pure function of inspect output. `collect_inputs` is the only part that
 calls Docker, and it runs in the scan that already inspected the target.

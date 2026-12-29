@@ -1264,7 +1264,7 @@ class Toolbox:
             if kinds:
                 # A spec should never carry a credential: the finding is
                 # flagged as a risky spec, with the kinds masked, never the
-                # values (Lebin, 12-18).
+                # values.
                 result["risks"] = [{"risk": "credentials_in_spec", "kinds": sorted(kinds)}]
             self._bodies[lead] = sent
             for server in spec_servers(raw, kind, fetched_url):

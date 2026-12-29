@@ -23,7 +23,7 @@ exchange for freshness and the supervisor's denials. Each interval it:
 With `RAIL_OPENSHELL_POLICY_FILE` set, each policy it reads is also written
 there (`write_policy_file`), for `railmon scan` to carry the sandbox's
 allow-list to Rail Center as agent data read from OpenShell itself, not
-from RailDash's record (DR-266; Daniel, 2026-10-28). The scanner never
+from RailDash's record (DR-266). The scanner never
 holds an OpenShell credential.
 
 It runs only the CLI subcommands in `ALLOWED_COMMANDS`, enforced in

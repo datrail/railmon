@@ -414,7 +414,7 @@ class V2Test(unittest.TestCase):
 
 class AllowListTest(unittest.TestCase):
     """DR-266: the sandbox's allow-list, read from OpenShell by `railmon
-    openshell` (Daniel, 2026-10-28), never from RailDash's record."""
+    openshell`, never from RailDash's record."""
 
     NOW = 1_800_000_000.0
 
