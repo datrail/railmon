@@ -1424,7 +1424,7 @@ def mcp_tool_list(value: Any) -> list[str] | None:
     return sorted({redact_text(item) for item in value})
 
 
-# The per-server env convention confirmed by Kyle Liwanag for the GCP estate
+# The per-server env convention of the GCP estate
 # behind DR-123 (`compose.agent-zone.yml`): one MCP server per agent, named and
 # located by a pair of env vars rather than a `.mcp.json` on disk.
 ENV_MCP_NAME_KEY = "AGENT_MCP_NAME"
@@ -2070,7 +2070,7 @@ def declared_servers(declared: dict[str, Any] | None) -> tuple[dict[str, dict[st
     return servers, label, bool(declared.get("exclusive"))
 
 
-# A skill's source_type, a closed set (DR-264, Eason 2026-10-29): an MCP
+# A skill's source_type, a closed set (DR-264): an MCP
 # config's entry (mcp_config) or a skills file's (skills_config). Anything
 # else, a skills file's own spelling included, is skills_config. Rail
 # Center stores it in a Postgres enum (skill_source_type: skills_config,
@@ -5582,7 +5582,7 @@ def post_evidence_bundle(
     valid `X-RailDash-Token`, regardless of loopback — this is not rail-center's
     `RAIL_AUTH_MODE`/bearer scheme (`auth_headers`), which RailDash does not
     understand at all. Delivery silently 403ing here was the actual, discovered
-    failure mode DR-110's runtime acceptance ran into (see needs-yusheng history):
+    failure mode DR-110's runtime acceptance ran into:
     the two features landed in the order that made this codepath dead on arrival.
     """
     headers = {

@@ -55,8 +55,7 @@ FILE_CONTENT_SOURCE = "file_content"
 HOST_ID_MAX = SCHEMA["properties"]["host_id"]["maxLength"]
 SANDBOX_NAME_MAX = SCHEMA["properties"]["sandbox_name"]["maxLength"]
 
-# The shared version is 1: Eason reset the mock's 2 back to 1, because the
-# first version was never published ("let's call this version version 1").
+# The shared version is 1: no version was published before it.
 BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # Ours, not the consumer's: the consumer's mock numbers its own packs; pack 1
 # is this collector's attribute set, and x-rail-spec's additions-version rule
