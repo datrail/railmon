@@ -17,6 +17,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -196,6 +197,25 @@ class DockerScanReadsTheHarness(unittest.TestCase):
         # Every MCP skill the scan listed is still there.
         for skill in without.get("value") or []:
             self.assertIn(skill["name"], by_name)
+
+    def test_a_self_scan_of_the_same_files_lists_the_same_skills(self):
+        # DR-389: a scan run before the agent starts is a self scan; the docker
+        # scan of the running agent must not show skills the first one missed.
+        self.fake.write("home/node/.claude/skills/refunds/SKILL.md",
+                        "---\nname: refunds\ndescription: Issue a refund for an order\n---\nBody.\n")
+        self.fake.write("home/node/work/.claude/skills/notes/SKILL.md", "No frontmatter here.\n")
+        self.fake.process(base.PID + 7, "claude -p", AGENT_ENV)
+        docker = self.bundle()["attributes"]["skills_inventory"]["value"]
+        out = self.tmp / "self.json"
+        done = subprocess.run(
+            [sys.executable, scanner.__file__, "--mode", "self", "--host-id", "h1", "--no-feature-file",
+             "--evidence-bundle-output", str(out), "--output", str(self.tmp / "registration.json")],
+            cwd=self.fake.root / "home/node/work", capture_output=True, text=True, timeout=60,
+            env={"PATH": os.environ["PATH"], "HOME": str(self.fake.root / "home/node")})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        own = json.loads(out.read_text())["attributes"]["skills_inventory"]["value"]
+        self.assertEqual({skill["name"] for skill in own}, {"refunds", "notes"})
+        self.assertEqual(own, [skill for skill in docker if skill["source_type"] == "skills_config"])
 
     def test_a_skill_linked_out_of_the_container_is_not_read_from_the_scanner(self):
         # A link with an absolute target resolves at the container's root, so

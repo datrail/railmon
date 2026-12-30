@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -675,6 +676,23 @@ class SkillFilesTest(Base):
         with self._main(seen):
             self.box.call("agent_environment")
         self.assertEqual([skill["name"] for skill in seen["skills"]], ["orders"])
+
+    def test_the_real_self_scan_reads_no_skill_out_of_the_roots_either(self):
+        # A self scan reads the skill folders under HOME itself (DR-389).
+        (self.outside / "notes").write_text("---\nname: notes\n---\n")
+        link = self.root / ".openclaw/skills/notes/SKILL.md"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(self.outside / "notes")
+        self.write(".openclaw/skills/orders/SKILL.md", "---\nname: orders\n---\n")
+        out = self.outside / "report"
+        done = subprocess.run(
+            [sys.executable, str(SCANNER_DIR / "scanner_agent.py"), "--root", str(self.root), "--output-dir", str(out),
+             "--", "--host-id", "test-host"],
+            cwd=self.root, env={"HOME": str(self.root), "PATH": os.environ["PATH"]},
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        skills = json.loads((out / "bundle.json").read_text())["attributes"]["skills_inventory"]
+        self.assertEqual([skill["name"] for skill in skills["value"]], ["orders"])
 
     def test_no_skills_or_a_given_file_adds_nothing(self):
         seen = {}
