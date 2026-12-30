@@ -1070,6 +1070,8 @@ class ModelLoopTest(Base):
         self.assertEqual([f["url"] for f in report["findings"]], [f"{server.base}/orders/openapi.json"])
         self.assertEqual(report["model"]["stop"], "report")
         self.assertEqual(report["model"]["steps"], 5)
+        self.assertEqual(report["model_selected_findings"], [f"{server.base}/orders/openapi.json"])
+        self.assertEqual(report["fallback_candidates"], [])
         self.assertNotIn("/v1/evil.json", [path for path, _ in _Handler.seen])
         self.assertIn("lead_not_seen", [r["reason"] for r in report["refusals"]])
         # What the model was sent is masked like every tool's result.
@@ -1085,6 +1087,9 @@ class ModelLoopTest(Base):
                 report = agent.model_loop(self.box, _ScriptedModel([[("report", {"leads": []})]]))
         self.assertEqual([f["url"] for f in report["findings"]], [f"{server.base}/openapi.json"])
 
+        self.assertEqual(report["fixed_probe_findings"], [f"{server.base}/openapi.json"])
+        self.assertEqual(report["model_selected_findings"], [])
+
     def test_a_model_failure_falls_back_to_every_spec_fetched(self):
         with _Server() as server:
             server.route("/v1/openapi.json", OPENAPI3)
@@ -1093,6 +1098,8 @@ class ModelLoopTest(Base):
             with self._scan(bundle):
                 report = agent.model_loop(self.box, _ScriptedModel([agent.ModelError("endpoint down")]))
         self.assertEqual(report["model"]["stop"], "model_error")
+        self.assertEqual(report["fallback_candidates"], [f["lead"] for f in report["findings"]])
+        self.assertEqual(report["model_selected_findings"], [])
         self.assertEqual(len(report["findings"]), 2)
 
     def test_a_tool_there_isnt_or_bad_arguments_are_refused_and_the_loop_goes_on(self):
@@ -1106,6 +1113,79 @@ class ModelLoopTest(Base):
         reasons = [r["reason"] for r in report["refusals"]]
         self.assertEqual(reasons, ["unknown_tool", "bad_arguments"])
         self.assertEqual(report["model"]["stop"], "report")
+
+    def test_strong_fixed_keeps_mount_and_skips_invalid_bases(self):
+        with _Server() as server, self._scan({}):
+            server.route("/mount/openapi.json", OPENAPI3)
+            self.box._agent_env = {"BAD_URL": "http://[aa:ab]", "SERVICE_URL": server.base + "/mount"}
+            report = agent.fixed_loop(self.box, strong=True)
+        self.assertEqual(report["fixed_probe_findings"], [server.base + "/mount/openapi.json"])
+
+    def test_initial_view_preserves_bundle_and_shows_only_observations(self):
+        self.box._agent_env["APP_ENV"] = "staging"
+        self.write("guide.md", "hello")
+        bundle = {"attributes": {
+            "missing": {"status": "ABSENT", "method": "scanned .openclaw", "note": "ghost"},
+            "tool_schemas": {"value": [{"server": "crm", "tools": [{"name": "search"}]}]}}}
+        model = _ScriptedModel([[("report", {"leads": ["crm"]})]])
+        with self._scan(bundle):
+            report = agent.model_loop(self.box, model, max_steps=9, max_tokens=1234)
+        self.assertEqual(self.box._environment, bundle)
+        view = json.loads(json.loads(model.sent[0])[1]["content"].split("\n", 1)[1])
+        self.assertEqual(view["mcp_tools_listed"], {"crm": ["search"]})
+        self.assertEqual(view["budget_remaining"], {"steps": 9, "tokens": 1234})
+        self.assertEqual(view["listings"][0]["entries"][0]["name"], "guide.md")
+        for noise in ("ABSENT", ".openclaw", "ghost", "staging"):
+            self.assertNotIn(noise, model.sent[0])
+        self.assertEqual(report["not_fetched"], ["crm"])
+
+    def test_missing_directory_steers_once_then_stops(self):
+        calls = [[("read_file", {"path": str(self.root / ".openclaw" / ("config." + ext))})]
+                 for ext in ("json", "jsonc", "yaml", "yml", "json5ai", "json")]
+        log = []
+        model = _ScriptedModel(calls)
+        with self._scan({}):
+            report = agent.model_loop(self.box, model, transcript=log)
+        self.assertIn("No new evidence", model.sent[3])
+        self.assertEqual(sum("recovery" in turn for turn in log), 1)
+        self.assertEqual(report["stop_reason"], "no_progress")
+        self.assertEqual(report["model"]["steps"], 6)
+
+    def test_repeated_read_can_recover_and_explore_services(self):
+        path = self.write("directory.md", "catalog")
+        calls = [[("read_file", {"path": str(path)})]] * 5
+        calls += [[("read_file", {"path": str(self.write(f"svc{i}.md", "active"))})] for i in range(8)]
+        model = _ScriptedModel(calls + [[("report", {"leads": []})]])
+        with self._scan({}):
+            report = agent.model_loop(self.box, model)
+        self.assertEqual(report["stop_reason"], "report")
+        self.assertIn("No new evidence", model.sent[5])
+
+    def test_pages_are_new_evidence(self):
+        path = self.write("long.txt", "a" * 145000)
+        offset = 0
+        turns = []
+        while True:
+            args = {"path": str(path), "offset": offset}
+            turns.append([("read_file", args)])
+            offset = self.box.read_file(**args).get("next_offset")
+            if not offset:
+                break
+        self.assertGreater(len(turns), 7)
+        model = _ScriptedModel(turns + [[("report", {"leads": []})]])
+        with self._scan({}):
+            report = agent.model_loop(self.box, model)
+        self.assertEqual(report["stop_reason"], "report")
+        self.assertNotIn("No new evidence", model.sent[-1])
+
+    def test_budgets_have_distinct_reasons(self):
+        for option, reason in (("max_steps", "step_budget"), ("max_tokens", "token_budget"),
+                               ("max_seconds", "time_budget")):
+            with self._scan({}):
+                box = agent.Toolbox([self.root], env={}, mcp_configs=[])
+                report = agent.model_loop(box, _ScriptedModel([]), **{option: 0})
+            self.assertEqual(report["stop_reason"], reason)
+            self.assertEqual(report["model"]["stop"], "budget")
 
     def test_the_step_budget_ends_a_model_that_never_reports(self):
         with self._scan({"attributes": {}}):

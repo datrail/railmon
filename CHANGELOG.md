@@ -16,6 +16,8 @@ Each PR adds its line under `## Unreleased`.
 
 ### Added
 
+- DR-385 records the scanner's stop reason and the origin of each finding. The initial view shows observed files and captured tools. Repeated misses now trigger a recovery prompt and a bounded exit. The optional stronger fixed scan tries standard spec paths under explicit service URLs.
+
 - `schemas/vectors/authorization-header-mask.json` holds the scanner agent's Authorization header cases (text, masked text, and whether the value reads as a real credential), so another reader such as railguard can test its header masking against the same file (DR-385).
 - A scanner agent finding whose spec carried a credential gets a `credentials_in_spec` risk naming the kinds masked (`vendor_key`, `token`, `secret_field`, `url_credential`), never the values (DR-385). A spec should never hold one, so the scanner reports it as a risky spec rather than only masking it. A placeholder (`YOUR_API_KEY`, `${SECRET}`, `string`) is still masked but not counted. It is in the scanner agent's report only. The bundle, the scan and the rule pack are unchanged.
 - The scanner agent's fixed tools, in `app/scan/scanner_agent.py` (DR-385, step 1 of railxia/docs `design/2026-12-15-scanner-agent`). They are `list_dir`, `read_file`, `agent_environment`, `mcp_tools`, `fetch` and `report`, with the lead guard and the masking. `railmon scanner-agent` runs them in a fixed order with no model yet, starting with what RailMon's own scan and spec probe find, and writes the report, the masked specs and the bundle to a folder. It sends nothing; the scan, the bundle and the rule pack are unchanged.
