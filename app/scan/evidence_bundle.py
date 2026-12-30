@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """The v1 evidence bundle: the artifact, its published schema, and the check that keeps them.
 
-The bundle is the standalone input to the profile brain (the DR-107 shape,
-published in Confluence "Evidence Bundle Reason Codes" / "Agent Attribute
-Availability"): one attribute per collected signal, each carrying status,
+The bundle is the standalone input to the profile brain (the DR-107 shape): one attribute per collected signal, each carrying status,
 tier, authored_by and a reason for whatever it did not answer. The envelope
 names the container it was collected from with the host_id / sandbox_name
 pair - the same pair the scan registers it under (RC-318). It carries no

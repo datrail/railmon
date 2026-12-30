@@ -185,7 +185,7 @@ SECRET_REFERENCE_PREFIXES = (
     "${",
     # OpenShell's provider placeholder (openshell:resolve:env:KEY): the
     # sandbox's supervisor swaps in the real value on the way out, so the
-    # agent never holds it (DR-194 §4.6; Daniel, 2026-10-28).
+    # agent never holds it (DR-194).
     "openshell:",
 )
 
@@ -4785,8 +4785,7 @@ def post_registration(
 ) -> dict[str, Any]:
     """POST this scan's evidence bundle, as raw bytes, to rail-center's register route.
 
-    DR-188 (Daniel, 2026-10-09: "RailMon could use RC's /register for the
-    evidence bundle, with the same auth token"): Rail Center gets one thing
+    DR-188: with the same auth token as before, Rail Center gets one thing
     from RailMon, the evidence bundle, and registers the agent(s) it
     describes from it (RC-387). `data` must be exactly the bytes written to
     `--evidence-bundle-output` and sent to RailDash: Rail Center answers a

@@ -1,7 +1,7 @@
 """DR-188: `--register` sends rail-center the evidence bundle, not the payload.
 
 Rail Center takes RailMon's evidence bundle on `POST /v1/agents/register`
-(RC-387, Daniel 2026-10-09), with the same RAIL_AUTH_MODE credential. These
+(RC-387), with the same RAIL_AUTH_MODE credential. These
 tests pin RailMon's side of that: the bytes sent are exactly the bytes written
 locally and sent to RailDash, every target is attempted on its own, a v2
 collection registers once with per-agent state, and no ticket is kept.

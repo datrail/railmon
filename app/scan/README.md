@@ -57,8 +57,7 @@ state, and the feature file — is created `0600`.
 ## Registration Flow
 
 The registration flow is supported directly. Rail Center takes one thing from
-RailMon, the evidence bundle (DR-188; Daniel, 2026-10-09: "RailMon could use
-RC's /register for the evidence bundle, with the same auth token"):
+RailMon, the evidence bundle, on its register route with the same auth token (DR-188):
 
 ```text
 collect environment data + skills data
