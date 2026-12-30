@@ -184,9 +184,11 @@ The content is dropped after the match. The entry then carries
 `served_fields`, the sources found by any read (it only grows while the path is followed), and
 `content_read`, the latest read's outcome: `read`, `gone`, `too_large`,
 `not_regular`, `not_text`, `unreadable` (a layer entry, or a path not read
-yet), `no_tap` (`collect` kept nothing) or `served_truncated` (the file was
-modified less than 24 hours after the newest dropped value was last served,
-so a field may be missing). No value, digest, size or hash is
+yet), `no_tap` (`collect` kept nothing) or `served_truncated` (a field may be
+missing: the file was modified less than 24 hours after the newest dropped
+value was last served, or the entry's files, several for one like
+`~/.claude/sessions/*.json`, number more than 4,096 or hold more than 64
+distinct fields). No value, digest, size or hash is
 in the bundle, and the directory's files are 0600. The bundle's
 `inputs_attempted` lists a `file_content` source: attempted while it is on, and
 not attempted while it is off, when written entries carry neither field.

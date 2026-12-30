@@ -236,6 +236,10 @@ BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # in SESSION or COOKIE (optionally with ID), type `session` or `cookie`, such as
 # SUPPORT_SESSION; the desktop's and the terminal's own (XDG_*, DESKTOP_SESSION,
 # KDE_FULL_SESSION, TERM_SESSION_ID, WT_SESSION, ...) stay out.
+# Also pack 26 (DR-341): observed_file_access lists Claude Code's and Codex
+# CLI's per-session state files once per kind, as the glob RailDash allows
+# each by (scan_agent_environment.session_state_template), so the list of an
+# agent that doesn't change stops growing with its sessions.
 # Also pack 26 (DR-367): inputs_attempted always lists file_content, not
 # attempted while RAIL_FILE_CONTENT is off, where packs 20 to 25 left it out.
 RULE_PACK_VERSION = 26
@@ -1444,10 +1448,15 @@ def build_evidence_bundle(
             "with the union of their access"
             if file_access.get("dir_folded") else ""
         ) + (
-            # DR-336: last, so the earlier words read as they did.
+            # DR-336: after them, so the earlier words read as they did.
             "; files below Codex CLI's plugin sync folders are listed once per folder "
             "kind, as <folder>-*/**, with the union of their access"
             if file_access.get("sync_folded") else ""
+        ) + (
+            # DR-341: last, for the same reason.
+            "; the state files Claude Code and Codex CLI name afresh for every session are "
+            "listed once per kind and folder, with * for the parts that change and the union of their access"
+            if file_access.get("session_folded") else ""
         )
         if file_gaps:
             attributes["observed_file_access"] = _partial(

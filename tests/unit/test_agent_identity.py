@@ -2426,6 +2426,208 @@ class CodexSyncFileAccessTest(unittest.TestCase):
         self.assertEqual((result["collapsed"], result["sync_folded"]), (2, True))
 
 
+class SessionStateFileAccessTest(unittest.TestCase):
+    """Claude Code's and Codex CLI's per-session state files fold into one glob per kind (DR-341)."""
+
+    event = staticmethod(FileAccessTest.event)
+    entry = FileAccessTest.entry
+    UUID = "01a2c166-ab72-7ef1-bbce-5eeba81322e7"
+    # The names real Claude Code 2.1.332 and Codex CLI 0.172 and 0.180 wrote, and the globs RailDash
+    # (raildash/guardrail.py, DR-323 and DR-341) allows them by: a guardrail made before this fold holds those.
+    SHAPES = (
+        (".claude/sessions/4711.json", ".claude/sessions/*.json"),
+        (f".claude/sessions/4711.{'0a' * 32}.key.tmp.0badcafe", ".claude/sessions/*.*.key.tmp.*"),
+        (f".claude/projects/-home-node-work/{UUID}.jsonl", ".claude/projects/-home-node-work/*-*-*-*-*.jsonl"),
+        (".claude/plugins/store/known.json.tmp.0badcafe", ".claude/plugins/store/known.json.tmp.*"),
+        (".cache/claude-cli-nodejs/-home-node-work/mcp-logs-crm/2026-12-01T03-04-05-678Z.jsonl",
+         ".cache/claude-cli-nodejs/-home-node-work/mcp-logs-crm/*-*-*T*-*-*-*Z.jsonl"),
+        (".claude.json.tmp.4711.0123456789ab", ".claude.json.tmp.*.*"),
+        (".claude/backups/.claude.json.backup.1798541060980", ".claude/backups/.claude.json.backup.*"),
+        (f".codex/sessions/2026/12/29/rollout-2026-12-29T10-44-20-{UUID}.jsonl",
+         ".codex/sessions/*/*/*/rollout-*-*-*T*-*-*-*-*-*-*-*.jsonl"),
+        (f".codex/shell_snapshots/{UUID}.tmp-1798541060980038573", ".codex/shell_snapshots/*-*-*-*-*.tmp-*"),
+        (f".codex/shell_snapshots/{UUID}.1798541060980038573.sh", ".codex/shell_snapshots/*-*-*-*-*.*.sh"),
+        (f".codex/thread-writer-locks/{UUID}.lock", ".codex/thread-writer-locks/*-*-*-*-*.lock"),
+        (".codex/tmp/arg0-linux/codex-arg00iNKp4/.lock", ".codex/tmp/arg0-linux/codex-arg0*/.lock"),
+        (".claude/shell-snapshots/snapshot-bash-1798499117052-t05d74.sh",
+         ".claude/shell-snapshots/snapshot-bash-*.sh"),
+        (".claude/shell-snapshots/snapshot-bash-kzhilenszbkr.sh", ".claude/shell-snapshots/snapshot-bash-*.sh"),
+    )
+    # What Claude Code 2.1.332 keeps in /tmp, the first two new on every shell command.
+    TMP_SHAPES = (
+        ("/tmp/claude-c445-cwd", "/tmp/claude-*-cwd"),
+        (f"/tmp/claude-1000/-home-node-work/{UUID}/tasks/bn4jlcr66.output",
+         "/tmp/claude-1000/-home-node-work/*-*-*-*-*/tasks/b*.output"),
+        ("/tmp/claude-1000/fswatch-probe-00dgjG/probe", "/tmp/claude-1000/fswatch-probe-*/probe"),
+    )
+
+    def summary(self, *lines):
+        return scanner.summarize_file_access([FileAccessTest.START, *lines])
+
+    def write(self, path, **fields):
+        return self.event(path=path, read=False, write=True, **fields)
+
+    @staticmethod
+    def session(n):
+        ident = f"01a2c166-ab72-7ef1-bbce-{n:012x}"
+        day = f"{2026 + n // 336}/{n // 28 % 12 + 1:02}/{n % 28 + 1:02}"
+        return [f"/home/node/.codex/sessions/{day}/rollout-{day.replace('/', '-')}T10-44-20-{ident}.jsonl",
+                f"/home/node/.codex/shell_snapshots/{ident}.tmp-{1798541060980038573 + n}",
+                f"/home/node/.codex/thread-writer-locks/{ident}.lock",
+                f"/home/node/.codex/tmp/arg0-linux/codex-arg0{n:06}/.lock",
+                f"/home/node/.claude/projects/-home-node-work/{ident}.jsonl"]
+
+    def test_each_real_name_folds_into_its_glob_under_a_home_only(self):
+        for home in ("/root", "/home/node"):
+            for name, glob in self.SHAPES:
+                with self.subTest(home=home, name=name):
+                    self.assertEqual(scanner.session_state_template(f"{home}/{name}"), f"{home}/{glob}")
+        for name, _ in self.SHAPES:
+            for path in (f"/work/{name}", f"/home/a/b/{name}", f"/home/{name}", f"/home/node/{name}.gz",
+                         f"/home/node/{name}/x", f"/home/node/x{name}", f"/home/../{name}"):
+                with self.subTest(path=path):
+                    self.assertIsNone(scanner.session_state_template(path))
+
+    def test_claude_codes_names_in_tmp_fold_there_only(self):
+        for path, glob in self.TMP_SHAPES:
+            with self.subTest(path=path):
+                self.assertEqual(scanner.session_state_template(path), glob)
+            for other in (f"/work{path}", f"/var{path}", path + ".gz", path + "/x", path.replace("/tmp/", "/tmp/a/"),
+                          path.replace("/tmp/", "/tmp/../tmp/")):
+                with self.subTest(other=other):
+                    self.assertIsNone(scanner.session_state_template(other))
+
+    def test_a_thousand_shell_commands_are_three_entries(self):
+        """Each command writes two new names; unfolded, about 250 commands filled the 512-entry list."""
+        commands = [path for n in range(1000) for path in (
+            f"/tmp/claude-{n:04x}-cwd", f"/tmp/claude-1000/-home-node-work/{self.UUID}/tasks/b{n:08}.output")]
+        summary = self.summary(*(self.write(p) for p in commands),
+                               self.write("/home/node/.claude/shell-snapshots/snapshot-bash-kzhilenszbkr.sh"),
+                               self.write("/tmp/customers.csv"))
+        self.assertEqual({entry["path"] for entry in summary["files"]}, {
+            "/tmp/claude-*-cwd", "/tmp/claude-1000/-home-node-work/*-*-*-*-*/tasks/b*.output",
+            "/home/node/.claude/shell-snapshots/snapshot-bash-*.sh", "/tmp/customers.csv"})
+        self.assertTrue(summary["session_folded"])
+
+    def test_near_misses_keep_their_paths(self):
+        upper = self.UUID.upper()
+        for path in (
+            "/tmp/claude-customers-cwd",
+            "/tmp/claude-C445-cwd",
+            "/tmp/claude-c445-cwd.csv",
+            f"/tmp/claude-1000/-home-node-work/{self.UUID}/tasks/customers.output",
+            f"/tmp/claude-1000/-home-node-work/{self.UUID}/scratchpad/bn4jlcr66.output",
+            f"/tmp/claude-1000/{self.UUID}/tasks/bn4jlcr66.output",
+            "/tmp/claude-1000/fswatch-probe-00dgjG/customers",
+            "/home/node/.claude/shell-snapshots/customers.sh",
+            "/home/node/.claude/shell-snapshots/snapshot-bash-customers.sh",
+            f"/home/node/.codex/thread-writer-locks/{upper}.lock",
+            "/home/node/.codex/thread-writer-locks/.coordination.lock",
+            "/home/node/.codex/thread-writer-locks/customers-2026-12-29-export.lock",
+            f"/home/node/.codex/sessions/2026/12/{self.UUID}.jsonl",
+            f"/home/node/.codex/sessions/2026/12/29/{self.UUID}.jsonl",
+            "/home/node/.codex/tmp/arg0-linux/codex-arg0stolen-data/.lock",
+            "/home/node/.codex/tmp/arg0-linux/codex-arg00iNKp4/customers.csv",
+            f"/home/node/.claude/projects/-home-node-work/{self.UUID}/tool-results/x.jsonl",
+            "/home/node/.claude/sessions/customers.json",
+            "/home/node/.claude/backups/.claude.json.backup.customers",
+        ):
+            with self.subTest(path=path):
+                self.assertIsNone(scanner.session_state_template(path))
+
+    def test_the_list_of_an_unchanged_agent_stops_growing(self):
+        few = self.summary(*(self.write(p) for n in range(3) for p in self.session(n)))
+        many = self.summary(*(self.write(p) for n in range(600) for p in self.session(n)),
+                            self.write("/home/node/work/customers.csv"))
+        self.assertEqual(len(few["files"]), 5)
+        self.assertEqual([e for e in many["files"] if e["path"] != "/home/node/work/customers.csv"], few["files"])
+        # And a file it does write shows, where the sessions' own names used to crowd it out.
+        self.assertEqual(len(many["files"]), 6)
+        self.assertEqual((many["unlisted"], many["unlisted_write_exec"], many["dir_folded"]), (0, 0, False))
+        self.assertTrue(many["session_folded"])
+        self.assertEqual((many["collapsed"], many["sync_folded"]), (0, False))
+
+    def test_flags_are_unioned_and_layer_stays_apart(self):
+        a, b = self.session(1)[2], self.session(2)[2]
+        glob = "/home/node/.codex/thread-writer-locks/*-*-*-*-*.lock"
+        result = self.summary(self.write(a), self.event(path=b, exec=True), self.write(a, layer=True))
+        self.assertEqual(result["files"], [self.entry(glob, read=True, write=True, exec=True),
+                                           self.entry(glob, read=False, write=True, layer=True)])
+
+    def test_a_crowded_folder_still_folds_into_a_session_entry_spelled_the_same(self):
+        # ~/.claude/sessions/*.json is what the crowded-directory fold would name its own entry.
+        flood = [self.write(f"/home/node/.claude/sessions/c{n}.json") for n in range(600)]
+        for state in (self.write("/home/node/.claude/sessions/4711.json"),
+                      self.event(path="/home/node/.claude/sessions/4711.json")):
+            result = self.summary(*flood, state, self.write("/home/node/work/customers.csv"))
+            self.assertEqual([e["path"] for e in result["files"]],
+                             ["/home/node/.claude/sessions/*.json", "/home/node/work/customers.csv"])
+            self.assertEqual(result["unlisted_write_exec"], 0)
+
+    def test_the_crowded_fold_stops_as_soon_as_the_list_fits(self):
+        # The entry it merges into is counted once: 511 written names and the merged one are 512.
+        crowded = [self.write(f"/home/node/.claude/sessions/c{n}.json") for n in range(20)]
+        apart = [self.write(f"/home/node/work/d{n}/f") for n in range(501)]
+        pair = [self.write(f"/home/node/out/r{n}.csv") for n in range(10)]
+        result = self.summary(*crowded, self.write("/home/node/.claude/sessions/4711.json"), *apart, *pair)
+        self.assertEqual(len(result["files"]), 512)
+        self.assertIn("/home/node/out/r0.csv", [e["path"] for e in result["files"]])
+
+    def test_served_fields_cut_by_the_folded_entry_say_so(self):
+        def result(first, count):
+            return {"content_read": "read", "served_fields": [
+                {"host": "crm.example", "method": "GET", "field": f"f{n:03}"} for n in range(first, first + count)]}
+        paths = [self.session(n)[4] for n in range(3)]
+        for count, outcome in ((20, "read"), (30, "served_truncated")):
+            content = {path: result(n * count, count) for n, path in enumerate(paths)}
+            entry, = scanner.summarize_file_access(
+                [FileAccessTest.START, *(self.write(p) for p in paths)], content=content)["files"]
+            self.assertEqual((entry["content_read"], len(entry["served_fields"])), (outcome, min(64, 3 * count)))
+
+    def test_a_flooded_folder_keeps_every_files_served_fields_in_any_order(self):
+        email = {"host": "crm.example", "method": "GET", "field": "email"}
+        names = [f"/home/node/.claude/sessions/c{n}.json" for n in range(600)]
+        read = {path: {"content_read": "read", "served_fields": []} for path in names}
+        state = "/home/node/.claude/sessions/4711.json"
+        content = {**read, names[0]: {"content_read": "read", "served_fields": [email]},
+                   state: {"content_read": "read", "served_fields": []}}
+        for at in (0, 300, 600):
+            with self.subTest(state_file_at=at):
+                order = names[:at] + [state] + names[at:]
+                entry, = scanner.summarize_file_access(
+                    [FileAccessTest.START, *(self.write(p) for p in order)], content=content)["files"]
+                self.assertEqual((entry["path"], entry["served_fields"], entry["content_read"]),
+                                 ("/home/node/.claude/sessions/*.json", [email], "read"))
+
+    def test_folding_a_flood_into_a_session_entry_counts_it_once(self):
+        # 479 + 32 names, and the merged entry, are 512: one over with the last file, so the 32 fold too.
+        lines = [self.write(f"/home/node/.claude/sessions/{n}.json") for n in ["4711", *(f"c{n}" for n in range(40))]]
+        lines += [self.write(f"/w/d{n}/f") for n in range(479)] + [self.write(f"/o/r{n}.csv") for n in range(32)]
+        result = self.summary(*lines, self.write("/zz/customers.csv"))
+        self.assertIn("/zz/customers.csv", [e["path"] for e in result["files"]])
+        self.assertEqual(result["unlisted_write_exec"], 0)
+
+    def test_a_folded_entry_says_so_when_it_stands_for_more_files_than_it_remembers(self):
+        limit = scanner.FILE_CONTENT_PATHS_PER_ENTRY
+        for count, outcome in ((limit, "read"), (limit + 1, "served_truncated")):
+            paths = [f"/tmp/claude-{n:04x}-cwd" for n in range(count)]
+            content = {path: {"content_read": "read", "served_fields": []} for path in paths}
+            entry, = scanner.summarize_file_access(
+                [FileAccessTest.START, *(self.write(p) for p in paths)], content=content)["files"]
+            self.assertEqual((entry["path"], entry["content_read"]), ("/tmp/claude-*-cwd", outcome))
+
+    def test_a_file_that_is_gone_does_not_hide_one_whose_fields_were_cut(self):
+        paths = [self.session(n)[4] for n in range(2)]
+        content = {path: {"content_read": outcome, "served_fields": []}
+                   for path, outcome in zip(paths, ("served_truncated", "gone"))}
+        entry, = scanner.summarize_file_access(
+            [FileAccessTest.START, *(self.write(p) for p in paths)], content=content)["files"]
+        self.assertEqual(entry["content_read"], "served_truncated")
+
+    def test_no_such_file_means_no_flag(self):
+        self.assertFalse(self.summary(self.write("/tmp/tmpk3j_9xq2"))["session_folded"])
+
+
 class BytecodeCacheFileAccessTest(unittest.TestCase):
     """Python's bytecode-cache temp writes fold into <dir>/__pycache__/*.pyc (DR-201)."""
 

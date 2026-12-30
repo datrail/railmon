@@ -3512,11 +3512,14 @@ FILE_CONTENT_SCHEMA = "railmon-file-content/1"
 # A folded entry, or a path read several ways, says the least it can tell:
 # the first of these any of its files says. A written path with no result
 # yet (read two seconds after the write) or none at all is `unreadable`.
-FILE_CONTENT_OUTCOMES = ("no_tap", "unreadable", "gone", "too_large", "not_regular",
-                         "not_text", "served_truncated", "read")
+# The two a guardrail can't judge at all come first, so a file that is `gone`
+# doesn't hide that another one's fields were cut.
+FILE_CONTENT_OUTCOMES = ("no_tap", "served_truncated", "unreadable", "gone", "too_large",
+                         "not_regular", "not_text", "read")
 FILE_SERVED_FIELDS_MAX = 64
 FILE_SERVED_NAME_MAX = 256
-# Concrete paths remembered per folded entry, for their results.
+# Concrete paths remembered per folded entry, for their results, and one more
+# that says there were more (`file_content_fields`).
 FILE_CONTENT_PATHS_PER_ENTRY = 4096
 # filesnoop's longest line: a 4096-byte path with every byte escaped as
 # \u00XX, its path_hex, and the fixed fields, about 33,000 characters.
@@ -3697,6 +3700,59 @@ def codex_sync_template(path: str) -> str | None:
     return match["keep"] + "*/**"
 
 
+# Claude Code's and Codex CLI's per-session state files (DR-341). Every session
+# writes four or five of them under fresh names, and the list is
+# of the whole window, so for an agent that doesn't change it grew with its
+# sessions: at about a hundred the written entries passed FILE_ACCESS_CAP,
+# `_fold_crowded_written_dirs` listed them under names no baseline had, and
+# past that written files were left out. Each shape folds into the glob RailDash allows
+# it by (raildash/guardrail.py, `_CLAUDE_CODE_STATE` and `_CODEX_STATE`, DR-323
+# and DR-341), so a guardrail holding those globs takes the folded entry. Keep
+# the two lists the same. Matched exactly, and only under /root or
+# /home/<user>, but for the last three: Claude Code keeps those in /tmp, and
+# writes the first two of them on every shell command, not every session.
+# The price: a file an agent writes under such a name, in that
+# folder, is one entry with the sessions' own. The README says so.
+_HOME = r"(?P<keep>(?:/root|/home/[^/]+)"
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_SESSION_STATE: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(pattern), template) for pattern, template in (
+        (_HOME + r"/\.claude/sessions/)[0-9]{1,10}\.json", "*.json"),
+        (_HOME + r"/\.claude/sessions/)[0-9]{1,10}\.[0-9a-f]{64}\.key\.tmp\.[0-9a-f]{8}", "*.*.key.tmp.*"),
+        (_HOME + r"/\.claude/projects/[^/]+/)" + _UUID + r"\.jsonl", "*-*-*-*-*.jsonl"),
+        (_HOME + r"/\.claude/plugins/store/[^/]+\.json\.tmp\.)[0-9a-f]{8}", "*"),
+        (_HOME + r"/\.cache/claude-cli-nodejs/[^/]+/mcp-logs-[^/]+/)"
+         r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{3}Z\.jsonl", "*-*-*T*-*-*-*Z.jsonl"),
+        (_HOME + r"/\.claude\.json\.tmp\.)[0-9]{1,10}\.[0-9a-f]{12}", "*.*"),
+        (_HOME + r"/\.claude/backups/\.claude\.json\.backup\.)[0-9]{13}", "*"),
+        (_HOME + r"/\.codex/sessions/)[0-9]{4}/[0-9]{2}/[0-9]{2}/"
+         r"rollout-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-" + _UUID + r"\.jsonl",
+         "*/*/*/rollout-*-*-*T*-*-*-*-*-*-*-*.jsonl"),
+        (_HOME + r"/\.codex/shell_snapshots/)" + _UUID + r"\.tmp-[0-9]{1,20}", "*-*-*-*-*.tmp-*"),
+        (_HOME + r"/\.codex/shell_snapshots/)" + _UUID + r"\.[0-9]{1,20}\.sh", "*-*-*-*-*.*.sh"),
+        (_HOME + r"/\.codex/thread-writer-locks/)" + _UUID + r"\.lock", "*-*-*-*-*.lock"),
+        (_HOME + r"/\.codex/tmp/arg0-linux/)codex-arg0[A-Za-z0-9]{6}/\.lock", "codex-arg0*/.lock"),
+        # <ms>-<6> up to 2.1.332 at least, 12 letters or digits in 2.1.357.
+        (_HOME + r"/\.claude/shell-snapshots/snapshot-(?:bash|zsh)-)(?:[0-9]{13}-[0-9a-z]{6}|[0-9a-z]{12})\.sh",
+         "*.sh"),
+        (r"(?P<keep>/tmp/claude-)[0-9a-f]{4}-cwd", "*-cwd"),
+        (r"(?P<keep>/tmp/claude-[0-9]{1,10}/[^/]+/)" + _UUID + r"/tasks/b[0-9a-z]{8}\.output", "*-*-*-*-*/tasks/b*.output"),
+        (r"(?P<keep>/tmp/claude-[0-9]{1,10}/fswatch-probe-)[A-Za-z0-9]{6}/probe", "*/probe"),
+    ))
+
+
+def session_state_template(path: str) -> str | None:
+    """The glob for one of Claude Code's or Codex CLI's per-session state
+    files (`_SESSION_STATE`), or None for any other path."""
+    if any(part in ("", ".", "..") for part in path.split("/")[1:]):
+        return None
+    for pattern, template in _SESSION_STATE:
+        match = pattern.fullmatch(path)
+        if match is not None:
+            return match["keep"] + template
+    return None
+
+
 def ephemeral_file_template(path: str, temp_dirs: Iterable[str] = FILE_TEMP_DIRS) -> str | None:
     """The templated path a randomly named temp file folds into, or None when
     `path` is not one (see FILE_TEMP_PATTERNS). Only the file's own name is
@@ -3779,6 +3835,10 @@ def summarize_file_access(
       bytecode-cache and temp-name folds and before the crowded-directory
       one (which never takes it: `**` has no extension). It is not counted
       in `collapsed`; `sync_folded` says whether a listed entry is one;
+    - one of Claude Code's or Codex CLI's per-session state files
+      (`session_state_template`, DR-341) folds the same way, into its
+      shape's glob, before the crowded-directory fold counts the entries;
+      `session_folded` says whether a listed entry is one;
     - `lost` and the start/alive records mean what they do for listensnoop;
     - with `content` (RAIL_FILE_CONTENT on, DR-337), each written entry
       also carries `served_fields` and `content_read` from the results of
@@ -3801,6 +3861,8 @@ def summarize_file_access(
     templated: set[tuple[str, bool]] = set()
     # The Codex plugin sync entries among them (DR-336), for the note.
     sync_folded: set[tuple[str, bool]] = set()
+    # The per-session state entries (DR-341), for the note.
+    session_folded: set[tuple[str, bool]] = set()
     # Written or run entries left out or unnamed, counted apart from reads so
     # the bundle's note can say a write was lost, not just "more files".
     unlisted_write_exec = unnamed_write_exec = 0
@@ -3867,6 +3929,10 @@ def summarize_file_access(
             sync = codex_sync_template(path)
             if sync is not None:
                 sync_folded.add((sync, layer))
+            else:
+                sync = session_state_template(path)
+                if sync is not None:
+                    session_folded.add((sync, layer))
         key = (template if template is not None else sync if sync is not None else path, layer)
         seen = files.get(key)
         if seen is None:
@@ -3886,7 +3952,7 @@ def summarize_file_access(
                 tracked_write_exec += 1
         if content is not None and access[1]:
             paths = concrete.setdefault(key, set())
-            if len(paths) < FILE_CONTENT_PATHS_PER_ENTRY:
+            if len(paths) <= FILE_CONTENT_PATHS_PER_ENTRY:
                 paths.add(opened_as)
         if template is not None:
             templated.add(key)
@@ -3895,7 +3961,7 @@ def summarize_file_access(
             if folded not in collapsed:
                 collapsed.add(folded)
                 folded_into[key] = folded_into.get(key, 0) + 1
-    dir_folded = _fold_crowded_written_dirs(files, templated, concrete)
+    dir_folded = _fold_crowded_written_dirs(files, templated, concrete, session_folded)
     # Writes and execs first, then by path: the same set always yields the
     # same value, and a new read can only displace another read. Within the
     # byte budget, an entry too large to fit is skipped, not the rest.
@@ -3934,6 +4000,8 @@ def summarize_file_access(
         "dir_folded": any((entry["path"], entry["layer"]) in dir_folded for entry in kept),
         # Whether a listed entry is a Codex plugin sync folder's <folder>-*/** (DR-336).
         "sync_folded": any((entry["path"], entry["layer"]) in sync_folded for entry in kept),
+        # Whether a listed entry is a per-session state file's glob (DR-341).
+        "session_folded": any((entry["path"], entry["layer"]) in session_folded for entry in kept),
         "malformed": malformed,
         "outside_namespace": outside,
         **health.summary(now),
@@ -3949,6 +4017,7 @@ def _file_entry_size(path: str, access: list[bool], layer: bool) -> int:
 def _fold_crowded_written_dirs(
     files: dict[tuple[str, bool], list[bool]], templated: set[tuple[str, bool]],
     concrete: dict[tuple[str, bool], set[str]] | None = None,
+    session_folded: set[tuple[str, bool]] = frozenset(),
 ) -> set[tuple[str, bool]]:
     """Fold, in place, the groups of written or run entries sharing a
     directory, an extension and a layer into one <dir>/*.<ext> entry each
@@ -3963,10 +4032,13 @@ def _fold_crowded_written_dirs(
     for key in written:
         directory, _, name = key[0].rpartition("/")
         match = _FOLD_EXTENSION.fullmatch(name)
-        if directory and match:  # never /, never without an extension
+        # Never /, never without an extension, and never a session state glob: one entry already.
+        if directory and match and key not in session_folded:
             groups.setdefault((directory, match["extension"], key[1]), []).append(key)
-    # A fold changes no other group: <dir>/*.<ext> is in none, as its stem
-    # is `*`, and no fold lands on a path already listed.
+    # A fold changes no other group: the groups are made before any
+    # <dir>/*.<ext> is. No fold lands on a path already listed, but for the session
+    # state glob spelled the same (~/.claude/sessions/*.json, DR-341), which
+    # takes the group in: left alone, it would keep the group from folding.
     crowded = sorted((item for item in groups.items() if len(item[1]) >= FILE_DIR_FOLD_MIN),
                      key=lambda item: (-len(item[1]), item[0]))
     made: set[tuple[str, bool]] = set()
@@ -3974,7 +4046,8 @@ def _fold_crowded_written_dirs(
         if count <= FILE_ACCESS_CAP and size <= FILE_ACCESS_BYTES:
             break
         folded_key = (f"{directory}/*{extension}", layer)
-        if folded_key in files:
+        listed = files.get(folded_key)
+        if listed is not None and folded_key not in session_folded:
             continue
         union = [False, False, False]
         for key in keys:
@@ -3983,11 +4056,16 @@ def _fold_crowded_written_dirs(
             if concrete is not None and key in concrete:
                 paths = concrete.setdefault(folded_key, set())
                 for opened in concrete.pop(key):
-                    if len(paths) >= FILE_CONTENT_PATHS_PER_ENTRY:
+                    if len(paths) > FILE_CONTENT_PATHS_PER_ENTRY:
                         break
                     paths.add(opened)
             size -= _file_entry_size(key[0], written[key], layer)
         count -= len(keys) - 1
+        if listed is not None:
+            union = [old or new for old, new in zip(union, listed)]
+            if folded_key in written:
+                size -= _file_entry_size(folded_key[0], listed, layer)
+                count -= 1
         files[folded_key] = union
         size += _file_entry_size(folded_key[0], union, layer)
         made.add(folded_key)
@@ -3998,7 +4076,8 @@ def file_content_fields(layer: bool, paths: Iterable[str],
                         content: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """A written entry's `served_fields` and `content_read` (DR-337): the
     sources any of its files was found holding, sorted, and the least its
-    files can tell (FILE_CONTENT_OUTCOMES' order). A layer entry's path is
+    files can tell (FILE_CONTENT_OUTCOMES' order); `served_truncated` when
+    the entry's own bounds left a source or a path out. A layer entry's path is
     the layer's, which no read reaches, so it is `unreadable`."""
     paths = sorted(paths)
     if layer or not paths:
@@ -4013,6 +4092,8 @@ def file_content_fields(layer: bool, paths: Iterable[str],
         outcomes.add(result["content_read"])
         for source in result["served_fields"]:
             served[json.dumps(source, sort_keys=True, separators=(",", ":"))] = source
+    if len(served) > FILE_SERVED_FIELDS_MAX or len(paths) > FILE_CONTENT_PATHS_PER_ENTRY:
+        outcomes.add("served_truncated")
     return {
         "served_fields": [served[key] for key in sorted(served)][:FILE_SERVED_FIELDS_MAX],
         "content_read": next(o for o in FILE_CONTENT_OUTCOMES if o in outcomes),

@@ -1509,6 +1509,23 @@ class ObservedFileAccessBundleTest(unittest.TestCase):
         self.assertLess(both["note"].index("<dir>/*.<ext>"), both["note"].index("<folder>-*/**"))
         self.assertNotIn("Codex", self.attribute(self.files([self.WROTE]))["note"])
 
+    def test_the_note_says_when_a_session_state_file_was_folded(self):
+        # DR-341. After the sync folders' words, for the reason given there.
+        lock = {"path": "/home/node/.codex/thread-writer-locks/*-*-*-*-*.lock", "read": True, "write": True,
+                "exec": False, "layer": False}
+        words = ("; the state files Claude Code and Codex CLI name afresh for every session are listed once per "
+                 "kind and folder, with * for the parts that change and the union of their access")
+        answered = self.attribute(self.files([self.WROTE, lock], session_folded=True))
+        self.assertEqual(answered["status"], "ANSWERED")
+        self.assertTrue(answered["note"].endswith(words), answered["note"])
+        self.assertNotIn("randomly named temp files", answered["note"])
+        both = self.attribute(self.files([self.WROTE, lock], unlisted=9, sync_folded=True, session_folded=True))
+        self.assertTrue(both["note"].startswith(
+            "more distinct files than the cap (reads are left out first): files may be missing from this list; "
+        ), both["note"])
+        self.assertTrue(both["note"].endswith(words))
+        self.assertNotIn(words, self.attribute(self.files([self.WROTE]))["note"])
+
     def test_a_newly_written_path_changes_this_value_and_nothing_else_moves(self):
         before = self.bundle(self.files([self.READ]))["attributes"]
         after = self.bundle(self.files([self.READ, self.WROTE]))["attributes"]
