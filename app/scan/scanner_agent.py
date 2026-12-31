@@ -325,6 +325,30 @@ def _real_credential(value: str) -> bool:
 _ROUTE_NUMBER = r"(?:(?:19|20)[0-9]{2}|[0-9]{1,3})"
 _ROUTE_WORD_RE = re.compile(
     rf"[A-Za-z]*(?:{_ROUTE_NUMBER}(?:[A-Z][a-z]{{2,}})+){{0,2}}{_ROUTE_NUMBER}?|[0-9]+")
+# Letters between two numbers, read as words: `customer`, `APIKeys`, `V`.
+_ROUTE_LETTERS_RE = re.compile(r"[a-z]*(?:[A-Z]{1,6}[a-z]+)*[A-Z]{0,5}")
+_CONSONANTS_RE = re.compile(r"[bcdfghjklmnpqrstvwxz]{5}", re.IGNORECASE)
+# A pre-release version anywhere in a piece (`v1beta1`, `V2Alpha`, `v1p1beta1`),
+# or a plain one at its end (`notifications2024v2`). Neither says key or route.
+_ROUTE_VERSION_RE = re.compile(
+    r"[vV][0-9]{1,3}(?:p[0-9]{1,3})?(?:[aA]lpha|[bB]eta|[pP]review|rc|RC)[0-9]{0,3}|[vV][0-9]{1,3}$")
+_NUMERONYMS = frozenset(("k8s", "i18n", "l10n", "a11y"))
+
+
+def _route_piece(piece: str) -> bool:
+    """Whether a piece of a masked value is a route's words and numbers. A
+    number before a lower-case word (`oauth2clientregistrations`,
+    `v2customerSubscriptions`) is what a key looks like too, so there the
+    piece has at most two numbers, a lower-case run of eight letters, and no
+    five consonants in a row. A version (`_ROUTE_VERSION_RE`) is read apart."""
+    piece = _ROUTE_VERSION_RE.sub("", piece, count=1)
+    if _ROUTE_WORD_RE.fullmatch(piece) or piece.lower() in _NUMERONYMS:
+        return True
+    numbers = re.findall(r"[0-9]+", piece)
+    letters = re.split(r"[0-9]+", piece)
+    return (len(numbers) <= 2 and all(re.fullmatch(_ROUTE_NUMBER, number) for number in numbers)
+            and all(_ROUTE_LETTERS_RE.fullmatch(run) and not _CONSONANTS_RE.search(run) for run in letters)
+            and re.search(r"[a-z]{8}", piece) is not None)
 
 
 def _key_like(value: str) -> bool:
@@ -336,7 +360,7 @@ def _key_like(value: str) -> bool:
         return True
     if not scanner.looks_like_secret_segment(value) or not _real_credential(value):
         return False
-    return not all(_ROUTE_WORD_RE.fullmatch(piece) for piece in re.split(r"[-_.~,:+]", value))
+    return not all(_route_piece(piece) for piece in re.split(r"[-_.~,:+]", value))
 
 
 # A word of a route's name: `Subscriptions`, `API`, `V2`, each with a short
