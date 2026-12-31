@@ -63,7 +63,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qsl, quote, urljoin, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urljoin, urlsplit
 
 TOOL_NAMES = ("list_dir", "read_file", "agent_environment", "mcp_tools", "fetch", "report")
 
@@ -333,6 +333,22 @@ _CONSONANTS_RE = re.compile(r"[bcdfghjklmnpqrstvwxz]{5}", re.IGNORECASE)
 _ROUTE_VERSION_RE = re.compile(
     r"[vV][0-9]{1,3}(?:p[0-9]{1,3})?(?:[aA]lpha|[bB]eta|[pP]review|rc|RC)[0-9]{0,3}|[vV][0-9]{1,3}$")
 _NUMERONYMS = frozenset(("k8s", "i18n", "l10n", "a11y"))
+# The same kind of name inside a capitalized one: `payment2faOrder`,
+# `B2bExport`, `reviewEvent24h`, `1betaInvoice`. It starts the piece or
+# follows a lower-case letter, and a capital or the end follows it.
+_SHORT_NAME_RE = re.compile(
+    r"(?:^|(?<=[a-z]))(?i:2fa|b2b|b2c|p2p|e2e|[1-9]d|[2-6]g|[0-9]{1,3}(?:h|d|xx|ms)|k8s|i18n|l10n|a11y"
+    r"|v?[0-9]{1,3}(?:alpha|beta|preview|rc)[0-9]{0,3}|v[0-9]{4})(?=[A-Z]|$)")
+# A date and time, whose `T` and `Z` stand among digits as a key's letters do.
+_TIMESTAMP_RE = re.compile(
+    r"(?:19|20)[0-9]{2}-?[01][0-9]-?[0-3][0-9][Tt ][0-2][0-9](?::?[0-5][0-9]){0,2}(?:\.[0-9]{1,9})?"
+    r"(?:[Zz]|[+-][0-2][0-9]:?[0-5][0-9])?")
+# A short piece that mixes letters and digits: `2fa`, `b2b`, `3d`, `1beta`,
+# `v1234`. It says neither key nor route; the words beside it do.
+_SHORT_PIECE_RE = re.compile(
+    r"[A-Za-z0-9]{1,4}|[vV]?[0-9]{1,4}(?:alpha|beta|preview|rc)[0-9]{0,3}|[vV][0-9]{4}", re.IGNORECASE)
+_SHORT_PIECES_MAX = 2
+_WORD_PIECE_RE = re.compile(r"[A-Za-z]*[a-z]{5}[A-Za-z]*")
 
 
 def _route_piece(piece: str) -> bool:
@@ -340,8 +356,9 @@ def _route_piece(piece: str) -> bool:
     number before a lower-case word (`oauth2clientregistrations`,
     `v2customerSubscriptions`) is what a key looks like too, so there the
     piece has at most two numbers, a lower-case run of eight letters, and no
-    five consonants in a row. A version (`_ROUTE_VERSION_RE`) is read apart."""
-    piece = _ROUTE_VERSION_RE.sub("", piece, count=1)
+    five consonants in a row. A version (`_ROUTE_VERSION_RE`) and a short name
+    (`_SHORT_NAME_RE`) are read apart."""
+    piece = _SHORT_NAME_RE.sub("", _ROUTE_VERSION_RE.sub("", piece, count=1), count=1)
     if _ROUTE_WORD_RE.fullmatch(piece) or piece.lower() in _NUMERONYMS:
         return True
     numbers = re.findall(r"[0-9]+", piece)
@@ -354,13 +371,23 @@ def _route_piece(piece: str) -> bool:
 def _key_like(value: str) -> bool:
     """Whether a value masked for its length could be a key and not a route:
     `customer_subscriptions` and `subscription-management-v2` are words, a
-    piece that mixes letters and digits isn't."""
+    piece that mixes letters and digits isn't. A date and time is no key, and
+    up to `_SHORT_PIECES_MAX` short pieces (`2fa`, `1beta`) are read as part
+    of a route when a word stands beside them."""
     scanner = _scanner()
     if scanner.is_secret_token(value):
         return True
     if not scanner.looks_like_secret_segment(value) or not _real_credential(value):
         return False
-    return not all(_route_piece(piece) for piece in re.split(r"[-_.~,:+]", value))
+    if _TIMESTAMP_RE.fullmatch(value):
+        return False
+    pieces = re.split(r"[-_.~,:+]", value)
+    odd = [piece for piece in pieces if not _route_piece(piece)]
+    if not odd:
+        # `ab12-cd34-ef56-gh78` is a key in groups: a route has a word in it.
+        return re.search(r"[a-z]{4}|[A-Z]{4}", value) is None
+    return (len(odd) > _SHORT_PIECES_MAX or not all(_SHORT_PIECE_RE.fullmatch(piece) for piece in odd)
+            or not any(_WORD_PIECE_RE.fullmatch(piece) for piece in pieces))
 
 
 # A word of a route's name: `Subscriptions`, `API`, `V2`, each with a short
@@ -432,7 +459,8 @@ def _url_real_credential(url: str) -> bool:
             return True
         if scanner.CREDENTIAL_PARAM_RE.search(key) and _real_credential(value):
             return True
-    return any(_key_like(segment) for segment in parts.path.split("/") if segment)
+    # An escape (`customer%20subscriptions`) is read as what it stands for.
+    return any(_key_like(unquote(segment)) for segment in parts.path.split("/") if segment)
 
 
 # The kinds `mask` reports: a vendor key shape, a JWT or refresh token, the
