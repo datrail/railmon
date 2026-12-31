@@ -17,7 +17,7 @@ Each PR adds its line under `## Unreleased`.
 ### Fixed
 
 - The scanner agent finds a spec behind a long route name, such as `/v1/customer_subscriptions/openapi.json` (DR-398). Masking left no lead for it, so it was never fetched. The lead and the finding show the masked address, `/v1/[redacted]/openapi.json`; the finding's `found_in` names the file and line that has the real one. A masked segment that could be a key is still never asked.
-- A long route name in a spec's URL, such as `customer_subscriptions`, no longer gives the finding a `credentials_in_spec` risk (DR-398). It is still masked. A path segment or query value counts as a credential only when it mixes letters and digits as a key does.
+- A long route name in a spec's URL, such as `customer_subscriptions`, no longer gives the finding a `credentials_in_spec` risk (DR-398). It is still masked. A path segment or query value counts as a credential only when it mixes letters and digits and isn't mostly words.
 
 ## [v0.1.0-m27] - 2026-12-30
 

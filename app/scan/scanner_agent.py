@@ -29,7 +29,8 @@ keeps are enforced here, not by the model:
   docker mode such an address is the scanner host's, not the container's.
   A URL masked only for a long route name (`/v1/[redacted]/openapi.json` for
   `/v1/customer_subscriptions/openapi.json`) is a lead in its masked form: it
-  is fetched at its real address, and the finding shows the masked one and,
+  is fetched at its real address (a redirect and a server URL of its spec
+  likewise), and the finding shows the masked one and,
   in `found_in`, the file and line that has it.
 - `report(leads)`: ends the scan. A finding is fetched bytes a fixed check
   (`spec_kind`) recognised, masked, with the hash of the bytes as fetched and
@@ -63,7 +64,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qsl, quote, unquote, urljoin, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urldefrag, urljoin, urlsplit
 
 TOOL_NAMES = ("list_dir", "read_file", "agent_environment", "mcp_tools", "fetch", "report")
 
@@ -319,20 +320,60 @@ def _real_credential(value: str) -> bool:
     return any(c.isalpha() for c in value) and any(c.isdigit() for c in value)
 
 
-# A piece of a route name: words, with a version, a short number or a year at
-# the end (`v2`, `oauth2`, `Subscriptions2024`) or before a capitalized word
-# (`customerV2Subscriptions`), or a number alone.
-_ROUTE_NUMBER = r"(?:(?:19|20)[0-9]{2}|[0-9]{1,3})"
-_ROUTE_WORD_RE = re.compile(
-    rf"[A-Za-z]*(?:{_ROUTE_NUMBER}(?:[A-Z][a-z]{{2,}})+){{0,2}}{_ROUTE_NUMBER}?|[0-9]+")
-# Letters between two numbers, read as words: `customer`, `APIKeys`, `V`.
-_ROUTE_LETTERS_RE = re.compile(r"[a-z]*(?:[A-Z]{1,6}[a-z]+)*[A-Z]{0,5}")
+# A run of letters that can be a word: `customer`, `Webhook`, `SETTINGS`.
+_LETTER_RUN_RE = re.compile(r"[A-Z][a-z]{3,}|[a-z]{4,}|[A-Z]{4,}")
+_VOWEL_RE = re.compile(r"[aeiouy]", re.IGNORECASE)
 _CONSONANTS_RE = re.compile(r"[bcdfghjklmnpqrstvwxz]{5}", re.IGNORECASE)
+_RARE_LETTER_RE = re.compile(r"[jqxz]", re.IGNORECASE)
+# A date and time has no word in it.
+_TIMESTAMP_RE = re.compile(
+    r"(?:19|20)[0-9]{2}-?[01][0-9]-?[0-3][0-9][Tt ][0-2][0-9](?::?[0-5][0-9]){0,2}(?:\.[0-9]{1,9})?"
+    r"(?:[Zz]|[+-][0-2][0-9]:?[0-5][0-9])?")
+# How much of a route its words are, how many of their letters are vowels, how
+# many are j, q, x or z, and how many numbers stand in one piece. Set on
+# generated route names and random keys: about 1 route in 60 is flagged, and
+# under 1 random base62 key in 200 passes.
+_ROUTE_WORDS_MIN = 0.55
+_ROUTE_VOWELS_MIN = 0.25
+_ROUTE_RARE_MAX = 0.12
+_ROUTE_NUMBERS_MAX = 3
+
+
+def _mostly_words(value: str) -> bool:
+    """Whether a value reads as a route and not as a key: words make up most of
+    its letters and digits, whatever short names and versions stand between
+    them (`customer-b2b2c-settings`, `reviewEvent24h30dSettings`). In a random
+    key the runs of letters are short, and those long enough don't read as
+    words."""
+    size = sum(c.isalnum() for c in value)
+    runs = [run for run in _LETTER_RUN_RE.findall(value)
+            if _VOWEL_RE.search(run) and not _CONSONANTS_RE.search(run)]
+    words = "".join(runs)
+    # A key in groups of four (`ab12-wxyo-...`) has no longer word.
+    return (any(len(run) > 4 for run in runs) and len(words) >= _ROUTE_WORDS_MIN * size
+            and len(_VOWEL_RE.findall(words)) >= _ROUTE_VOWELS_MIN * len(words)
+            and len(_RARE_LETTER_RE.findall(words)) <= _ROUTE_RARE_MAX * len(words)
+            and all(len(re.findall(r"[0-9]+", piece)) <= _ROUTE_NUMBERS_MAX
+                    for piece in re.split(r"[^A-Za-z0-9]+", value)))
+
+
+def _key_like(value: str, written: str = "") -> bool:
+    """Whether a value masked for its length could be a key: it mixes letters
+    and digits, and is neither a date and time nor `_mostly_words`. `written`
+    is the value as the URL spells it, escapes included, when that is what
+    masking measures."""
+    scanner = _scanner()
+    if scanner.is_secret_token(value):
+        return True
+    return (scanner.looks_like_secret_segment(written or value) and _real_credential(value)
+            and not _TIMESTAMP_RE.fullmatch(value) and not _mostly_words(value))
+
+
+_ROUTE_NUMBER = r"(?:(?:19|20)[0-9]{2}|[0-9]{1,3})"
 # A pre-release version anywhere in a piece (`v1beta1`, `V2Alpha`, `v1p1beta1`),
 # or a plain one at its end (`notifications2024v2`). Neither says key or route.
 _ROUTE_VERSION_RE = re.compile(
     r"[vV][0-9]{1,3}(?:p[0-9]{1,3})?(?:[aA]lpha|[bB]eta|[pP]review|rc|RC)[0-9]{0,3}|[vV][0-9]{1,3}$")
-_NUMERONYMS = frozenset(("k8s", "i18n", "l10n", "a11y"))
 # The same kind of name inside a capitalized one: `payment2faOrder`,
 # `B2bExport`, `reviewEvent24h`, `1betaInvoice`. It starts the piece or
 # follows a lower-case letter, and a capital or the end follows it.
@@ -340,57 +381,6 @@ _SHORT_NAME_RE = re.compile(
     r"(?:^|(?<=[a-z]))(?i:2fa|s3|ec2|x509|h26[45]|mp[34]|ipv[46]"
     r"|b2b|b2c|p2p|e2e|[1-9]d|[2-6]g|[0-9]{1,3}(?:h|d|xx|ms)|k8s|i18n|l10n|a11y"
     r"|v?[0-9]{1,3}(?:alpha|beta|preview|rc)[0-9]{0,3}|v[0-9]{4})(?=[A-Z]|$)")
-# A date and time, whose `T` and `Z` stand among digits as a key's letters do.
-_TIMESTAMP_RE = re.compile(
-    r"(?:19|20)[0-9]{2}-?[01][0-9]-?[0-3][0-9][Tt ][0-2][0-9](?::?[0-5][0-9]){0,2}(?:\.[0-9]{1,9})?"
-    r"(?:[Zz]|[+-][0-2][0-9]:?[0-5][0-9])?")
-# A short piece that mixes letters and digits: `2fa`, `b2b`, `3d`, `1beta`,
-# `v1234`. It says neither key nor route; the words beside it do.
-_SHORT_PIECE_RE = re.compile(
-    r"[A-Za-z0-9]{1,4}|[vV]?[0-9]{1,4}(?:alpha|beta|preview|rc)[0-9]{0,3}|[vV][0-9]{4}", re.IGNORECASE)
-_SHORT_PIECES_MAX = 2
-_WORD_PIECE_RE = re.compile(r"[A-Za-z]*[a-z]{5}[A-Za-z]*")
-
-
-def _route_piece(piece: str) -> bool:
-    """Whether a piece of a masked value is a route's words and numbers. A
-    number before a lower-case word (`oauth2clientregistrations`,
-    `v2customerSubscriptions`) is what a key looks like too, so there the
-    piece has at most two numbers, a lower-case run of eight letters, and no
-    five consonants in a row. A version (`_ROUTE_VERSION_RE`) and a short name
-    (`_SHORT_NAME_RE`) are read apart."""
-    piece = _SHORT_NAME_RE.sub("", _ROUTE_VERSION_RE.sub("", piece, count=1), count=1)
-    if _ROUTE_WORD_RE.fullmatch(piece) or piece.lower() in _NUMERONYMS:
-        return True
-    numbers = re.findall(r"[0-9]+", piece)
-    letters = re.split(r"[0-9]+", piece)
-    return (len(numbers) <= 2 and all(re.fullmatch(_ROUTE_NUMBER, number) for number in numbers)
-            and all(_ROUTE_LETTERS_RE.fullmatch(run) and not _CONSONANTS_RE.search(run) for run in letters)
-            and re.search(r"[a-z]{8}", piece) is not None)
-
-
-def _key_like(value: str) -> bool:
-    """Whether a value masked for its length could be a key and not a route:
-    `customer_subscriptions` and `subscription-management-v2` are words, a
-    piece that mixes letters and digits isn't. A date and time is no key, and
-    up to `_SHORT_PIECES_MAX` short pieces (`2fa`, `1beta`) are read as part
-    of a route when a word stands beside them."""
-    scanner = _scanner()
-    if scanner.is_secret_token(value):
-        return True
-    if not scanner.looks_like_secret_segment(value) or not _real_credential(value):
-        return False
-    if _TIMESTAMP_RE.fullmatch(value):
-        return False
-    pieces = re.split(r"[-_.~,:+]", value)
-    odd = [piece for piece in pieces if not _route_piece(piece)]
-    if not odd:
-        # `ab12-cd34-ef56-gh78` is a key in groups: a route has a word in it.
-        return re.search(r"[a-z]{4}|[A-Z]{4}", value) is None
-    return (len(odd) > _SHORT_PIECES_MAX or not all(_SHORT_PIECE_RE.fullmatch(piece) for piece in odd)
-            or not any(_WORD_PIECE_RE.fullmatch(piece) for piece in pieces))
-
-
 # A word of a route's name: `Subscriptions`, `API`, `V2`, each with a short
 # number or a year. A lower-case word stands only first in its piece: two run
 # together can't be told from a key of letters.
@@ -422,12 +412,14 @@ def _route_name(segment: str) -> bool:
 def _masked_route(url: str) -> str | None:
     """The masked form of a URL that is masked only for long route names
     (`_route_name`); None for a URL that is shown as written, or that could
-    carry a credential."""
+    carry a credential. A plain query is allowed, and masked with the rest."""
     scanner = _scanner()
     if not scanner.url_carries_credential(url):
         return None
     parts = urlsplit(url)
-    if parts.username or parts.password or parts.query or parts.fragment:
+    if parts.username or parts.password or parts.fragment:
+        return None
+    if parts.query and scanner.url_carries_credential(parts._replace(path="/").geturl()):
         return None
     masked = scanner.redact_url(url)
     if not masked:
@@ -461,7 +453,7 @@ def _url_real_credential(url: str) -> bool:
         if scanner.CREDENTIAL_PARAM_RE.search(key) and _real_credential(value):
             return True
     # An escape (`customer%20subscriptions`) is read as what it stands for.
-    return any(_key_like(unquote(segment)) for segment in parts.path.split("/") if segment)
+    return any(_key_like(unquote(segment), segment) for segment in parts.path.split("/") if segment)
 
 
 # The kinds `mask` reports: a vendor key shape, a JWT or refresh token, the
@@ -670,8 +662,8 @@ class LeadGuard:
         self._urls: dict[str, tuple[str, str, int]] = {}
         # path token -> (where, line, base directory)
         self._paths: dict[str, list[tuple[str, int, Path | None]]] = {}
-        # masked URL -> the URLs it stands for (`admit_routes`)
-        self._routes: dict[str, set[str]] = {}
+        # masked URL -> the URLs it stands for, each with its lead's kind (`_admit_route`)
+        self._routes: dict[str, dict[str, str]] = {}
 
     def admit(self, text: str, kind: str, where: str, base_dir: Path | None = None) -> None:
         for line, match in _numbered(text, _URL_RE):
@@ -698,26 +690,50 @@ class LeadGuard:
             seen.add(url)
             masked = _masked_route(url)
             if masked is not None and masked in shown:
-                self._admit_url(masked, "agent", where, line)
-                self._routes.setdefault(masked, set()).add(url)
+                self._admit_route(masked, url, "agent", where, line)
+
+    def _admit_route(self, masked: str, url: str, kind: str, where: str, line: int) -> None:
+        self._admit_url(masked, kind, where, line)
+        kinds = self._routes.setdefault(masked, {})
+        if kinds.get(url) != "agent":
+            kinds[url] = kind
+
+    def admit_server(self, url: str, where: str) -> None:
+        """A server URL of a fetched spec. One masked for a long route name is
+        a lead in its masked form, like the agent's own (`admit_routes`)."""
+        masked = _masked_route(url)
+        if masked is not None:
+            self._admit_route(masked, url, "spec", where, 0)
+        elif _scanner().url_carries_credential(url):
+            # Refused when asked; masked, so the refusal shows nothing.
+            self._admit_url(_scanner().redact_url(url) or url, "spec", where, 0)
+        else:
+            self._admit_url(url, "spec", where, 0)
 
     def real_url(self, lead: str) -> str | None:
         """The URL a masked lead stands for, a fixed spec path appended to it
-        included. None when it stands for none, or for more than one."""
-        found = set()
+        included. None when it stands for none, or for more than one. The
+        agent's own naming wins, as in `_admit_url`."""
+        found: dict[str, set[str]] = {}
         for masked, urls in self._routes.items():
-            if lead != masked and not any(
+            if lead == masked:
+                for url, kind in urls.items():
+                    found.setdefault(kind, set()).add(url)
+                continue
+            if not any(
                     lead.endswith(path) and _spec_base_of(lead[: -len(path)].rstrip("/")) in _spec_bases(masked)
                     for path in spec_paths()):
                 continue
             shown = _segments(masked)
-            for url in urls:
+            for url, kind in urls.items():
                 real = _segments(url)
                 path = [real[i] if part == "[redacted]" and i < len(real) and shown[i] == part else part
                         for i, part in enumerate(_segments(lead))]
                 if "[redacted]" not in path:
-                    found.add(urlsplit(lead)._replace(path="/" + "/".join(path)).geturl())
-        return found.pop() if len(found) == 1 else None
+                    real_lead = urlsplit(lead)._replace(path="/" + "/".join(path)).geturl()
+                    found.setdefault(kind, set()).add(real_lead)
+        urls = found.get("agent") or found.get("spec") or set()
+        return next(iter(urls)) if len(urls) == 1 else None
 
     def admit_url(self, url: str, kind: str, where: str) -> None:
         self._admit_url(url, kind, where, 0)
@@ -1361,14 +1377,14 @@ class Toolbox:
             host, port, addresses = self._check_host(url, source["kind"], route)
             if not addresses:
                 return self._result(lead, source, status=None, raw=None, over_cap=False, media_type=None,
-                                    location={"url": shown}, fetched_url=shown, note="name did not resolve")
+                                    location={"url": shown}, fetched_url=url, note="name did not resolve")
             try:
                 status, headers, raw, over_cap = self._get(url, host, port, addresses[0], deadline)
             except (OSError, http.client.HTTPException, ssl.SSLError, TimeoutError, ValueError) as exc:
                 return self._result(lead, source, status=None, raw=None, over_cap=False, media_type=None,
-                                    location={"url": shown}, fetched_url=shown, note=type(exc).__name__)
+                                    location={"url": shown}, fetched_url=url, note=type(exc).__name__)
             if status in (301, 302, 303, 307, 308) and headers.get("location"):
-                target = urljoin(url, headers["location"])
+                target = urldefrag(urljoin(url, headers["location"])).url
                 if _url_origin(target) != origin:
                     raise Refused("redirect_off_origin", _scanner().redact_url(target) or "")
                 # A long route name in the target is masked too, and followed like the lead's.
@@ -1377,7 +1393,7 @@ class Toolbox:
                 continue
             return self._result(lead, source, status=status, raw=raw if 200 <= status < 300 else None,
                                 over_cap=over_cap, media_type=headers.get("content-type"),
-                                location={"url": shown}, fetched_url=shown)
+                                location={"url": shown}, fetched_url=url)
         raise Refused("too_many_redirects")
 
     def _get(self, url: str, host: str, port: int, address: str, deadline: float
@@ -1447,7 +1463,8 @@ class Toolbox:
                 result["risks"] = [{"risk": "credentials_in_spec", "kinds": sorted(kinds)}]
             self._bodies[lead] = sent
             for server in spec_servers(raw, kind, fetched_url):
-                self.guard.admit_url(server, "spec", fetched_url or location.get("path", ""))
+                # `fetched_url` is the real address; `location` has the one to show.
+                self.guard.admit_server(server, location.get("url") or location.get("path", ""))
         return result
 
     def report(self, leads: list[str]) -> dict[str, Any]:

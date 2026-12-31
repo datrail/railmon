@@ -194,6 +194,11 @@ class MaskTest(Base):
             "see https://hooks.example.com/services/kzqwrtpl7mvbnhgfds2x": {"url_credential"},
             "see https://hooks.example.com/services/kIRPxBF7WGyEbcRKykFqz": {"url_credential"},
             "see https://hooks.example.com/services/abc12defgh345ijklmno": {"url_credential"},
+            "see https://api.example.com/v1/AubNd+ZJrYsoEnHxWPyWTKP2": {"url_credential"},
+            "see https://api.example.com/spec.json?s=txHCG+yevdKjPaPnYbLk6DDP": {"url_credential"},
+            "see https://api.example.com/v1/news+ZJrYsoEnHxWPyWTKP2": {"url_credential"},
+            "see https://api.example.com/v1/abcd1234efgh5678%2Fij": {"url_credential"},
+            "see https://api.example.com/v1/ab12-wxyo-cdal-34ef-molu": {"url_credential"},
             # A version in it doesn't make a key a route.
             "see https://hooks.example.com/services/aB3xK9mQ2pL7wR4tv1beta1": {"url_credential"},
             "see https://hooks.example.com/services/ab12cd34ef56ab78cd90-v2": {"url_credential"},
@@ -238,6 +243,14 @@ class MaskTest(Base):
             "see https://api.example.com/v1/B2bExportCustomerProject": set(),
             "see https://api.example.com/v1/1betaInvoiceMemberDevice": set(),
             "see https://api.example.com/v1/projectPolicyAuditK8s": set(),
+            "see https://api.example.com/v1/customer-subscriptions-2024q1": set(),
+            "see https://api.example.com/v1/customer-b2b2c-settings": set(),
+            "see https://api.example.com/v1/reviewEvent24h30dSettings": set(),
+            "see https://api.example.com/v1/projectK8s23Clusters": set(),
+            "see https://api.example.com/v1/customer-v2api-settings": set(),
+            "see https://api.example.com/v1/rfc7807problemdetails": set(),
+            "see https://api.example.com/v1/CUSTOMER_SUBSCRIPTIONS_V2": set(),
+            "see https://api.example.com/v1/customer_subscriptions%2Fv2": set(),
             "see https://api.example.com/v1/customer%2D2fa%2Dsettings": set(),
             "see https://api.example.com/v1/customer%20subscriptions": set(),
             "see https://api.example.com/spec.json?since=2024-01-01T00:00:00Z": set(),
@@ -543,6 +556,61 @@ class FetchTest(Base):
             report = self.box.call("report", {"leads": [lead]})
             self.assertEqual(len(report["findings"]), 1)
             self.assertNotIn("customer_subscription", repr(report) + repr(result) + text)
+
+    def test_a_redirect_under_a_long_route_name_may_carry_a_plain_query(self):
+        with _Server() as server:
+            real = "/v1/customer_subscriptions"
+            server.route(f"{real}/openapi.json", "", 302, {"Location": f"{real}/spec?v=2#top"})
+            server.route(f"{real}/spec?v=2", OPENAPI3)
+            server.route(f"{real}/keyed.json", "", 302, {"Location": f"{real}/spec?api_key=a1b2c3d4e5f6"})
+            self.write("a.md", f"{server.base}{real}/openapi.json\n{server.base}{real}/keyed.json\n")
+            self.box.call("read_file", {"path": "a.md"})
+            result = self.box.call("fetch", {"lead": f"{server.base}/v1/[redacted]/openapi.json"})
+            self.assertEqual((result["kind"], result["url"]),
+                             ("openapi3", f"{server.base}/v1/[redacted]/spec?[redacted]"))
+            keyed = self.box.call("fetch", {"lead": f"{server.base}/v1/[redacted]/keyed.json"})
+            self.assertEqual(keyed["refused"], "credential_in_url")
+            self.assertNotIn("customer_subscriptions", repr(result) + repr(keyed))
+            self.assertNotIn("a1b2c3d4e5f6", repr(keyed))
+
+    def test_a_spec_under_a_long_route_name_names_its_servers_as_masked_leads(self):
+        for url in ("v2", "/v1/customer_subscriptions/v2", "{base}/v1/customer_subscriptions/v2"):
+            with self.subTest(url=url), _Server() as server:
+                real = "/v1/customer_subscriptions"
+                server.route(f"{real}/openapi.json",
+                             dict(OPENAPI3, servers=[{"url": url.replace("{base}", server.base)}]))
+                server.route(f"{real}/v2/openapi.json", OPENAPI3)
+                # Only the loopback rule refuses this server: the lead is known, and its real address with it.
+                self.write("a.md", f"{server.base}{real}/openapi.json\n")
+                self.box.call("read_file", {"path": "a.md"})
+                self.box.call("fetch", {"lead": f"{server.base}/v1/[redacted]/openapi.json"})
+                lead = f"{server.base}/v1/[redacted]/v2/openapi.json"
+                source = self.box.guard.url_source(lead)
+                self.assertEqual((source["kind"], source["where"]),
+                                 ("spec", f"{server.base}/v1/[redacted]/openapi.json"))
+                self.assertEqual(self.box.guard.real_url(lead), f"{server.base}{real}/v2/openapi.json")
+                self.assertEqual(self.box.call("fetch", {"lead": lead})["refused"], "local_address_not_named")
+                self.assertNotIn("customer_subscriptions", repr(self.box.guard._urls))
+
+    def test_the_agents_own_address_wins_over_a_specs_with_the_same_masked_form(self):
+        with _Server() as server:
+            server.route("/v1/customer_subscriptions", "", 404)
+            server.route("/v1/customer_subscriptions/openapi.json",
+                         dict(OPENAPI3, servers=[{"url": "/v1/notification_preferences"}]))
+            self.write("a.md", f"{server.base}/v1/customer_subscriptions\n")
+            self.box.call("read_file", {"path": "a.md"})
+            lead = f"{server.base}/v1/[redacted]/openapi.json"
+            self.assertEqual(self.box.call("fetch", {"lead": lead})["kind"], "openapi3")
+            self.assertEqual(self.box.call("fetch", {"lead": lead})["kind"], "openapi3")
+
+    def test_a_spec_server_that_carries_a_key_is_admitted_masked_and_refused(self):
+        with _Server() as server:
+            server.route("/openapi.json", dict(OPENAPI3, servers=[{"url": "/T0AB12CD34EF56GH78IJ90/v1"}]))
+            self.write("a.md", f"{server.base}/openapi.json\n")
+            self.box.call("read_file", {"path": "a.md"})
+            self.box.call("fetch", {"lead": f"{server.base}/openapi.json"})
+            self.assertNotIn("T0AB12CD34EF56GH78IJ90", repr(self.box.guard._urls))
+            self.assertIn("refused", self.box.call("fetch", {"lead": f"{server.base}/[redacted]/v1/openapi.json"}))
 
     def test_a_redirect_to_what_could_be_a_key_is_not_followed(self):
         with _Server() as server:
