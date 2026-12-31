@@ -315,8 +315,12 @@ def _real_credential(value: str) -> bool:
     return any(c.isalpha() for c in value) and any(c.isdigit() for c in value)
 
 
-# A piece of a route name: a word that may end in a few digits (`v2`, `oauth2`), or a number.
-_ROUTE_WORD_RE = re.compile(r"[A-Za-z]{0,24}[0-9]{0,3}|[0-9]+")
+# A piece of a route name: words, with a version, a short number or a year at
+# the end (`v2`, `oauth2`, `Subscriptions2024`) or before a capitalized word
+# (`customerV2Subscriptions`), or a number alone.
+_ROUTE_NUMBER = r"(?:(?:19|20)[0-9]{2}|[0-9]{1,3})"
+_ROUTE_WORD_RE = re.compile(
+    rf"[A-Za-z]*(?:{_ROUTE_NUMBER}(?:[A-Z][a-z]{{2,}})+){{0,2}}{_ROUTE_NUMBER}?|[0-9]+")
 
 
 def _key_like(value: str) -> bool:
@@ -328,7 +332,7 @@ def _key_like(value: str) -> bool:
         return True
     if not scanner.looks_like_secret_segment(value) or not _real_credential(value):
         return False
-    return not all(_ROUTE_WORD_RE.fullmatch(piece) for piece in re.split(r"[-_.~,:]", value))
+    return not all(_ROUTE_WORD_RE.fullmatch(piece) for piece in re.split(r"[-_.~,:+]", value))
 
 
 def _url_real_credential(url: str) -> bool:
@@ -343,7 +347,8 @@ def _url_real_credential(url: str) -> bool:
         return False
     if parts.password or parts.username:
         return _real_credential(parts.password or parts.username or "")
-    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+    # A `+` is kept: read as a space, it would hide a base64 key.
+    for key, value in parse_qsl(parts.query.replace("+", "%2B"), keep_blank_values=True):
         if _key_like(value):
             return True
         if scanner.CREDENTIAL_PARAM_RE.search(key) and _real_credential(value):
