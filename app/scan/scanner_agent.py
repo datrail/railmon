@@ -315,10 +315,27 @@ def _real_credential(value: str) -> bool:
     return any(c.isalpha() for c in value) and any(c.isdigit() for c in value)
 
 
+# A piece of a route name: a word that may end in a few digits (`v2`, `oauth2`), or a number.
+_ROUTE_WORD_RE = re.compile(r"[A-Za-z]{0,24}[0-9]{0,3}|[0-9]+")
+
+
+def _key_like(value: str) -> bool:
+    """Whether a value masked for its length could be a key and not a route:
+    `customer_subscriptions` and `subscription-management-v2` are words, a
+    piece that mixes letters and digits isn't."""
+    scanner = _scanner()
+    if scanner.is_secret_token(value):
+        return True
+    if not scanner.looks_like_secret_segment(value) or not _real_credential(value):
+        return False
+    return not all(_ROUTE_WORD_RE.fullmatch(piece) for piece in re.split(r"[-_.~,:]", value))
+
+
 def _url_real_credential(url: str) -> bool:
     """Whether a URL `url_carries_credential` flags holds a real credential:
     its userinfo, or a query value named like a credential, read by
-    `_real_credential`; a key-shaped value or path segment always counts."""
+    `_real_credential`; another query value or a path segment, read by
+    `_key_like`, so a long route name isn't reported as a key."""
     scanner = _scanner()
     try:
         parts = urlsplit(url)
@@ -327,11 +344,11 @@ def _url_real_credential(url: str) -> bool:
     if parts.password or parts.username:
         return _real_credential(parts.password or parts.username or "")
     for key, value in parse_qsl(parts.query, keep_blank_values=True):
-        if scanner.is_secret_token(value) or scanner.looks_like_secret_segment(value):
+        if _key_like(value):
             return True
         if scanner.CREDENTIAL_PARAM_RE.search(key) and _real_credential(value):
             return True
-    return any(scanner.looks_like_secret_segment(segment) for segment in parts.path.split("/") if segment)
+    return any(_key_like(segment) for segment in parts.path.split("/") if segment)
 
 
 # The kinds `mask` reports: a vendor key shape, a JWT or refresh token, the

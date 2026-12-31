@@ -183,6 +183,14 @@ class MaskTest(Base):
             "DB_PASSWORD=hunter2hunter2\n": {"secret_field"},
             "see https://user:s3cr3tP4ss9@api.example.com/spec.json": {"url_credential"},
             "see https://api.example.com/openapi.json?api_key=a1b2c3d4e5f6": {"url_credential"},
+            "see https://hooks.example.com/services/T0AB12CD34EF56GH78IJ90": {"url_credential"},
+            "see https://hooks.example.com/services/ab12cd34-ef56ab78-cd90ef12/post": {"url_credential"},
+            "see https://api.example.com/spec.json?s=ab12cd34ef56ab78cd90ef12": {"url_credential"},
+            # A long route or value made of words is masked, and isn't a credential.
+            "see https://api.example.com/v1/customer_subscriptions": set(),
+            "see https://api.example.com/customerNotificationPreferences/openapi.json": set(),
+            "see https://api.example.com/oauth2-client-registrations-v2/openapi.json": set(),
+            "see https://api.example.com/spec.json?expand=invoices,subscriptions": set(),
             # Already masked, nothing to mask, or a placeholder masked but not counted.
             '{"password": "[redacted]"}': set(),
             OPENAPI3_YAML: set(),
