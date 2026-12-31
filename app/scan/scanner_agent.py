@@ -322,37 +322,38 @@ def _real_credential(value: str) -> bool:
 
 # A run of letters that can be a word: `customer`, `Webhook`, `SETTINGS`.
 _LETTER_RUN_RE = re.compile(r"[A-Z][a-z]{3,}|[a-z]{4,}|[A-Z]{4,}")
-_VOWEL_RE = re.compile(r"[aeiouy]", re.IGNORECASE)
-_CONSONANTS_RE = re.compile(r"[bcdfghjklmnpqrstvwxz]{5}", re.IGNORECASE)
-_RARE_LETTER_RE = re.compile(r"[jqxz]", re.IGNORECASE)
 # A date and time has no word in it.
 _TIMESTAMP_RE = re.compile(
     r"(?:19|20)[0-9]{2}-?[01][0-9]-?[0-3][0-9][Tt ][0-2][0-9](?::?[0-5][0-9]){0,2}(?:\.[0-9]{1,9})?"
     r"(?:[Zz]|[+-][0-2][0-9]:?[0-5][0-9])?")
-# How much of a route its words are, how many of their letters are vowels, how
-# many are j, q, x or z, and how many numbers stand in one piece. Set on
-# generated route names and random keys: about 1 route in 60 is flagged, and
-# under 1 random base62 key in 200 passes.
-_ROUTE_WORDS_MIN = 0.55
-_ROUTE_VOWELS_MIN = 0.25
-_ROUTE_RARE_MAX = 0.12
+# The 270 letter pairs most used in English words, by their first letter,
+# counted in Python's language reference.
+_WORD_PAIRS = frozenset(first + second for first, seconds in (
+    group.split(":") for group in (
+        "a:bcdfgiklmnprstuvxy b:aceijlorsuy c:acehiklortu d:adeilosuy e:abcdefghilmnpqrstvwxy "
+        "f:aefilortu g:aeghilnrstu h:aeiort i:abcdefgklmnoprstvxz j:e k:eis l:adefilostuwy "
+        "m:abeimopstu n:acdefgilmnostuv o:abcdegiklmnoprstuvw p:aeiloprstuy q:u "
+        "r:abcdefgilmnoprstuwy s:acehilopstuy t:acehilmorstuwy u:abcdegilmnprst v:aeio "
+        "w:aehiors x:aceipt y:inpstw z:e").split()) for second in seconds)
+# How much of a route its words are, how many of their letter pairs are common
+# ones, and how many numbers stand in one piece. Set on routes made of words
+# the pairs weren't counted in, and on random keys.
+_ROUTE_WORDS_MIN = 0.5
+_ROUTE_PAIRS_MIN = 0.7
 _ROUTE_NUMBERS_MAX = 3
 
 
 def _mostly_words(value: str) -> bool:
-    """Whether a value reads as a route and not as a key: words make up most of
-    its letters and digits, whatever short names and versions stand between
-    them (`customer-b2b2c-settings`, `reviewEvent24h30dSettings`). In a random
-    key the runs of letters are short, and those long enough don't read as
-    words."""
+    """Whether a value reads as a route and not as a key: runs of letters make
+    up half of its letters and digits, whatever short names and versions stand
+    between them (`customer-b2b2c-settings`, `user-role-data-type-v2`), and
+    their letters follow each other as they do in words. In a random key the
+    runs are short, and most of their pairs are rare in words."""
     size = sum(c.isalnum() for c in value)
-    runs = [run for run in _LETTER_RUN_RE.findall(value)
-            if _VOWEL_RE.search(run) and not _CONSONANTS_RE.search(run)]
-    words = "".join(runs)
-    # A key in groups of four (`ab12-wxyo-...`) has no longer word.
-    return (any(len(run) > 4 for run in runs) and len(words) >= _ROUTE_WORDS_MIN * size
-            and len(_VOWEL_RE.findall(words)) >= _ROUTE_VOWELS_MIN * len(words)
-            and len(_RARE_LETTER_RE.findall(words)) <= _ROUTE_RARE_MAX * len(words)
+    runs = [run.lower() for run in _LETTER_RUN_RE.findall(value)]
+    pairs = [run[i:i + 2] for run in runs for i in range(len(run) - 1)]
+    return (bool(pairs) and sum(map(len, runs)) >= _ROUTE_WORDS_MIN * size
+            and sum(pair in _WORD_PAIRS for pair in pairs) >= _ROUTE_PAIRS_MIN * len(pairs)
             and all(len(re.findall(r"[0-9]+", piece)) <= _ROUTE_NUMBERS_MAX
                     for piece in re.split(r"[^A-Za-z0-9]+", value)))
 
