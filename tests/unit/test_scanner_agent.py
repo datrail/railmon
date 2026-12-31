@@ -467,6 +467,52 @@ class FetchTest(Base):
             self.assertEqual(self.box.call("fetch", {"lead": f"{server.base}/api/secret.json"})["refused"],
                              "lead_not_seen")
 
+    def test_a_spec_behind_a_long_route_name_is_fetched_and_shown_masked(self):
+        with _Server() as server:
+            server.route("/v1/customer_subscriptions/openapi.json", OPENAPI3)
+            self.write("a.md", f"Orders.\nSpec: {server.base}/v1/customer_subscriptions/openapi.json.\n")
+            text = self.box.call("read_file", {"path": "a.md"})["text"]
+            lead = f"{server.base}/v1/[redacted]/openapi.json"
+            self.assertIn(lead, text)
+            self.assertIn(lead, self.box.guard.spec_leads())
+            result = self.box.call("fetch", {"lead": lead})
+            self.assertEqual((result["kind"], result["url"]), ("openapi3", lead))
+            self.assertEqual(result["found_in"]["line"], 2)
+            report = self.box.call("report", {"leads": [lead]})
+            self.assertEqual(len(report["findings"]), 1)
+            self.assertNotIn("customer_subscriptions", repr(report) + text)
+
+    def test_a_fixed_spec_path_is_asked_under_a_long_route_name(self):
+        with _Server() as server:
+            server.route("/v1/notification-preferences/openapi.json", OPENAPI3)
+            self.write("a.conf", f"BASE={server.base}/v1/notification-preferences\n")
+            self.box.call("read_file", {"path": "a.conf"})
+            self.assertEqual(self.box.call("fetch", {"lead": f"{server.base}/v1/[redacted]/openapi.json"})["kind"],
+                             "openapi3")
+
+    def test_a_masked_segment_that_could_be_a_key_is_never_asked(self):
+        with _Server() as server:
+            for i, segment in enumerate(("T0AB12CD34EF56GH78IJ90", "abcdefghijklmnopqrstuvwx", "kIRPxBFWGyEbcRKykFqz", "abcdefghijklmnopqrst2024",
+                                         "sk-live-customer-subscriptions")):
+                name = f"k{i}.md"
+                self.write(name, f"{server.base}/{i}/{segment}/openapi.json\n")
+                self.box.call("read_file", {"path": name})
+                result = self.box.call("fetch", {"lead": f"{server.base}/{i}/[redacted]/openapi.json"})
+                self.assertIn("refused", result, segment)
+            # A credential elsewhere in the URL.
+            self.write("q.md", f"{server.base}/customer_subscriptions/openapi.json?token=abc\n")
+            self.box.call("read_file", {"path": "q.md"})
+            self.assertIn("refused", self.box.call("fetch", {"lead": f"{server.base}/[redacted]/openapi.json"}))
+            self.assertEqual(_Handler.seen, [])
+
+    def test_a_masked_lead_that_stands_for_two_urls_is_refused(self):
+        with _Server() as server:
+            self.write("a.md", f"{server.base}/customer_subscriptions/openapi.json "
+                               f"{server.base}/notification_preferences/openapi.json\n")
+            self.box.call("read_file", {"path": "a.md"})
+            self.assertEqual(self.box.call("fetch", {"lead": f"{server.base}/[redacted]/openapi.json"})["refused"],
+                             "credential_in_url")
+
     def test_spec_servers_become_leads_but_not_loopback(self):
         with _Server() as server:
             spec = dict(OPENAPI3, servers=[{"url": "https://orders.example.com/v1"},

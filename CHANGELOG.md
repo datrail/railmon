@@ -40,6 +40,7 @@ Each PR adds its line under `## Unreleased`.
 
 ### Fixed
 
+- The scanner agent finds a spec behind a long route name, such as `/v1/customer_subscriptions/openapi.json` (DR-398). Masking left no lead for it, so it was never fetched. The lead and the finding show the masked address, `/v1/[redacted]/openapi.json`; the finding's `found_in` names the file and line that has the real one. A masked segment that could be a key is still never asked.
 - A long route name in a spec's URL, such as `customer_subscriptions`, no longer gives the finding a `credentials_in_spec` risk (DR-398). It is still masked. A path segment or query value counts as a credential only when it mixes letters and digits as a key does.
 - The scanner agent fetches a spec file whose path ends a sentence ("It is in api/orders.json."). It took the full stop as part of the path, so the file was no lead unless its folder had been listed (DR-385). The scan, the bundle and the rule pack are unchanged.
 - `railmon collect` stops a probe by asking AgentSight to stop, and waits for it (DR-332). It killed AgentSight, which left `sslsniff` attached until its agent next used TLS: one more for each restart of an idle agent, and after a native collector exits. A Codex agent restarted that way was then captured with the wrong hooks or not at all.
