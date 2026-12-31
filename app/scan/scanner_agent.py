@@ -405,9 +405,7 @@ def _route_name(segment: str) -> bool:
         return False
     words = 0
     for piece in re.split(r"[-_.]", segment):
-        piece = _ROUTE_VERSION_RE.sub("", piece, count=1)
-        if piece in _NUMERONYMS:
-            continue
+        piece = _SHORT_NAME_RE.sub("", _ROUTE_VERSION_RE.sub("", piece, count=1), count=1)
         first = _ROUTE_FIRST_RE.match(piece)
         while piece:
             match, first = first or _ROUTE_NAME_RE.match(piece), None
