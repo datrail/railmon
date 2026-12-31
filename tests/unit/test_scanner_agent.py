@@ -507,6 +507,14 @@ class FetchTest(Base):
             self.assertEqual(len(report["findings"]), 1)
             self.assertNotIn("customer_subscriptions", repr(report) + text)
 
+    def test_a_route_name_may_carry_a_version_and_a_key_may_not_pass_with_one(self):
+        for name in ("customer_subscriptions", "customer-subscriptions-v1beta1", "customerSubscriptionsV2Alpha",
+                     "customerV1beta1Subscriptions", "customer-notifications-v2", "customer-k8s-subscriptions"):
+            self.assertTrue(agent._route_name(name), name)
+        for name in ("ab12cd34ef56ab78cd90-v1beta1", "aB3xK9mQ2pL7wR4tv1beta1", "kzqwrtplmvbnhgfdsxwqv2",
+                     "kzqwrtplmvbnhgfdsxwq-k8s-v1beta1"):
+            self.assertFalse(agent._route_name(name), name)
+
     def test_a_fixed_spec_path_is_asked_under_a_long_route_name(self):
         with _Server() as server:
             server.route("/v1/notification-preferences/openapi.json", OPENAPI3)
