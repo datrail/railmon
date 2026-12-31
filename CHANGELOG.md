@@ -16,7 +16,7 @@ Each PR adds its line under `## Unreleased`.
 
 ### Fixed
 
-- A long route name in a spec's URL, such as `customer_subscriptions`, no longer gives the finding a `credentials_in_spec` risk (DR-398). It is still masked. A path segment or query value counts as a credential only when it mixes letters and digits as a key does.
+- A long route name in a spec's URL, such as `customer_subscriptions`, no longer gives the finding a `credentials_in_spec` risk (DR-398). It is still masked. A path segment or query value counts as a credential only when it mixes letters and digits and isn't mostly words.
 
 ## [v0.1.0-m27] - 2026-12-30
 

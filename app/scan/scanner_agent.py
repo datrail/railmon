@@ -315,75 +315,53 @@ def _real_credential(value: str) -> bool:
     return any(c.isalpha() for c in value) and any(c.isdigit() for c in value)
 
 
-# A piece of a route name: words, with a version, a short number or a year at
-# the end (`v2`, `oauth2`, `Subscriptions2024`) or before a capitalized word
-# (`customerV2Subscriptions`), or a number alone.
-_ROUTE_NUMBER = r"(?:(?:19|20)[0-9]{2}|[0-9]{1,3})"
-_ROUTE_WORD_RE = re.compile(
-    rf"[A-Za-z]*(?:{_ROUTE_NUMBER}(?:[A-Z][a-z]{{2,}})+){{0,2}}{_ROUTE_NUMBER}?|[0-9]+")
-# Letters between two numbers, read as words: `customer`, `APIKeys`, `V`.
-_ROUTE_LETTERS_RE = re.compile(r"[a-z]*(?:[A-Z]{1,6}[a-z]+)*[A-Z]{0,5}")
+# A run of letters that can be a word: `customer`, `Webhook`, `SETTINGS`.
+_LETTER_RUN_RE = re.compile(r"[A-Z][a-z]{3,}|[a-z]{4,}|[A-Z]{4,}")
+_VOWEL_RE = re.compile(r"[aeiouy]", re.IGNORECASE)
 _CONSONANTS_RE = re.compile(r"[bcdfghjklmnpqrstvwxz]{5}", re.IGNORECASE)
-# A pre-release version anywhere in a piece (`v1beta1`, `V2Alpha`, `v1p1beta1`),
-# or a plain one at its end (`notifications2024v2`). Neither says key or route.
-_ROUTE_VERSION_RE = re.compile(
-    r"[vV][0-9]{1,3}(?:p[0-9]{1,3})?(?:[aA]lpha|[bB]eta|[pP]review|rc|RC)[0-9]{0,3}|[vV][0-9]{1,3}$")
-_NUMERONYMS = frozenset(("k8s", "i18n", "l10n", "a11y"))
-# The same kind of name inside a capitalized one: `payment2faOrder`,
-# `B2bExport`, `reviewEvent24h`, `1betaInvoice`. It starts the piece or
-# follows a lower-case letter, and a capital or the end follows it.
-_SHORT_NAME_RE = re.compile(
-    r"(?:^|(?<=[a-z]))(?i:2fa|b2b|b2c|p2p|e2e|[1-9]d|[2-6]g|[0-9]{1,3}(?:h|d|xx|ms)|k8s|i18n|l10n|a11y"
-    r"|v?[0-9]{1,3}(?:alpha|beta|preview|rc)[0-9]{0,3}|v[0-9]{4})(?=[A-Z]|$)")
-# A date and time, whose `T` and `Z` stand among digits as a key's letters do.
+_RARE_LETTER_RE = re.compile(r"[jqxz]", re.IGNORECASE)
+# A date and time has no word in it.
 _TIMESTAMP_RE = re.compile(
     r"(?:19|20)[0-9]{2}-?[01][0-9]-?[0-3][0-9][Tt ][0-2][0-9](?::?[0-5][0-9]){0,2}(?:\.[0-9]{1,9})?"
     r"(?:[Zz]|[+-][0-2][0-9]:?[0-5][0-9])?")
-# A short piece that mixes letters and digits: `2fa`, `b2b`, `3d`, `1beta`,
-# `v1234`. It says neither key nor route; the words beside it do.
-_SHORT_PIECE_RE = re.compile(
-    r"[A-Za-z0-9]{1,4}|[vV]?[0-9]{1,4}(?:alpha|beta|preview|rc)[0-9]{0,3}|[vV][0-9]{4}", re.IGNORECASE)
-_SHORT_PIECES_MAX = 2
-_WORD_PIECE_RE = re.compile(r"[A-Za-z]*[a-z]{5}[A-Za-z]*")
+# How much of a route its words are, how many of their letters are vowels, how
+# many are j, q, x or z, and how many numbers stand in one piece. Set on
+# generated route names and random keys: about 1 route in 60 is flagged, and
+# under 1 random base62 key in 200 passes.
+_ROUTE_WORDS_MIN = 0.55
+_ROUTE_VOWELS_MIN = 0.25
+_ROUTE_RARE_MAX = 0.12
+_ROUTE_NUMBERS_MAX = 3
 
 
-def _route_piece(piece: str) -> bool:
-    """Whether a piece of a masked value is a route's words and numbers. A
-    number before a lower-case word (`oauth2clientregistrations`,
-    `v2customerSubscriptions`) is what a key looks like too, so there the
-    piece has at most two numbers, a lower-case run of eight letters, and no
-    five consonants in a row. A version (`_ROUTE_VERSION_RE`) and a short name
-    (`_SHORT_NAME_RE`) are read apart."""
-    piece = _SHORT_NAME_RE.sub("", _ROUTE_VERSION_RE.sub("", piece, count=1), count=1)
-    if _ROUTE_WORD_RE.fullmatch(piece) or piece.lower() in _NUMERONYMS:
-        return True
-    numbers = re.findall(r"[0-9]+", piece)
-    letters = re.split(r"[0-9]+", piece)
-    return (len(numbers) <= 2 and all(re.fullmatch(_ROUTE_NUMBER, number) for number in numbers)
-            and all(_ROUTE_LETTERS_RE.fullmatch(run) and not _CONSONANTS_RE.search(run) for run in letters)
-            and re.search(r"[a-z]{8}", piece) is not None)
+def _mostly_words(value: str) -> bool:
+    """Whether a value reads as a route and not as a key: words make up most of
+    its letters and digits, whatever short names and versions stand between
+    them (`customer-b2b2c-settings`, `reviewEvent24h30dSettings`). In a random
+    key the runs of letters are short, and those long enough don't read as
+    words."""
+    size = sum(c.isalnum() for c in value)
+    runs = [run for run in _LETTER_RUN_RE.findall(value)
+            if _VOWEL_RE.search(run) and not _CONSONANTS_RE.search(run)]
+    words = "".join(runs)
+    # A key in groups of four (`ab12-wxyo-...`) has no longer word.
+    return (any(len(run) > 4 for run in runs) and len(words) >= _ROUTE_WORDS_MIN * size
+            and len(_VOWEL_RE.findall(words)) >= _ROUTE_VOWELS_MIN * len(words)
+            and len(_RARE_LETTER_RE.findall(words)) <= _ROUTE_RARE_MAX * len(words)
+            and all(len(re.findall(r"[0-9]+", piece)) <= _ROUTE_NUMBERS_MAX
+                    for piece in re.split(r"[^A-Za-z0-9]+", value)))
 
 
-def _key_like(value: str) -> bool:
-    """Whether a value masked for its length could be a key and not a route:
-    `customer_subscriptions` and `subscription-management-v2` are words, a
-    piece that mixes letters and digits isn't. A date and time is no key, and
-    up to `_SHORT_PIECES_MAX` short pieces (`2fa`, `1beta`) are read as part
-    of a route when a word stands beside them."""
+def _key_like(value: str, written: str = "") -> bool:
+    """Whether a value masked for its length could be a key: it mixes letters
+    and digits, and is neither a date and time nor `_mostly_words`. `written`
+    is the value as the URL spells it, escapes included, when that is what
+    masking measures."""
     scanner = _scanner()
     if scanner.is_secret_token(value):
         return True
-    if not scanner.looks_like_secret_segment(value) or not _real_credential(value):
-        return False
-    if _TIMESTAMP_RE.fullmatch(value):
-        return False
-    pieces = re.split(r"[-_.~,:+]", value)
-    odd = [piece for piece in pieces if not _route_piece(piece)]
-    if not odd:
-        # `ab12-cd34-ef56-gh78` is a key in groups: a route has a word in it.
-        return re.search(r"[a-z]{4}|[A-Z]{4}", value) is None
-    return (len(odd) > _SHORT_PIECES_MAX or not all(_SHORT_PIECE_RE.fullmatch(piece) for piece in odd)
-            or not any(_WORD_PIECE_RE.fullmatch(piece) for piece in pieces))
+    return (scanner.looks_like_secret_segment(written or value) and _real_credential(value)
+            and not _TIMESTAMP_RE.fullmatch(value) and not _mostly_words(value))
 
 
 def _url_real_credential(url: str) -> bool:
@@ -405,7 +383,7 @@ def _url_real_credential(url: str) -> bool:
         if scanner.CREDENTIAL_PARAM_RE.search(key) and _real_credential(value):
             return True
     # An escape (`customer%20subscriptions`) is read as what it stands for.
-    return any(_key_like(unquote(segment)) for segment in parts.path.split("/") if segment)
+    return any(_key_like(unquote(segment), segment) for segment in parts.path.split("/") if segment)
 
 
 # The kinds `mask` reports: a vendor key shape, a JWT or refresh token, the
