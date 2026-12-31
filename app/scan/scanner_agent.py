@@ -324,6 +324,11 @@ _ROUTE_WORD_RE = re.compile(
 # Letters between two numbers, read as words: `customer`, `APIKeys`, `V`.
 _ROUTE_LETTERS_RE = re.compile(r"[a-z]*(?:[A-Z]{1,6}[a-z]+)*[A-Z]{0,5}")
 _CONSONANTS_RE = re.compile(r"[bcdfghjklmnpqrstvwxz]{5}", re.IGNORECASE)
+# A pre-release version anywhere in a piece (`v1beta1`, `V2Alpha`, `v1p1beta1`),
+# or a plain one at its end (`notifications2024v2`). Neither says key or route.
+_ROUTE_VERSION_RE = re.compile(
+    r"[vV][0-9]{1,3}(?:p[0-9]{1,3})?(?:[aA]lpha|[bB]eta|[pP]review|rc|RC)[0-9]{0,3}|[vV][0-9]{1,3}$")
+_NUMERONYMS = frozenset(("k8s", "i18n", "l10n", "a11y"))
 
 
 def _route_piece(piece: str) -> bool:
@@ -331,8 +336,9 @@ def _route_piece(piece: str) -> bool:
     number before a lower-case word (`oauth2clientregistrations`,
     `v2customerSubscriptions`) is what a key looks like too, so there the
     piece has at most two numbers, a lower-case run of eight letters, and no
-    five consonants in a row."""
-    if _ROUTE_WORD_RE.fullmatch(piece):
+    five consonants in a row. A version (`_ROUTE_VERSION_RE`) is read apart."""
+    piece = _ROUTE_VERSION_RE.sub("", piece, count=1)
+    if _ROUTE_WORD_RE.fullmatch(piece) or piece.lower() in _NUMERONYMS:
         return True
     numbers = re.findall(r"[0-9]+", piece)
     letters = re.split(r"[0-9]+", piece)
