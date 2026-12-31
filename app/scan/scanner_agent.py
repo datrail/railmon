@@ -337,7 +337,8 @@ _NUMERONYMS = frozenset(("k8s", "i18n", "l10n", "a11y"))
 # `B2bExport`, `reviewEvent24h`, `1betaInvoice`. It starts the piece or
 # follows a lower-case letter, and a capital or the end follows it.
 _SHORT_NAME_RE = re.compile(
-    r"(?:^|(?<=[a-z]))(?i:2fa|b2b|b2c|p2p|e2e|[1-9]d|[2-6]g|[0-9]{1,3}(?:h|d|xx|ms)|k8s|i18n|l10n|a11y"
+    r"(?:^|(?<=[a-z]))(?i:2fa|s3|ec2|x509|h26[45]|mp[34]|ipv[46]"
+    r"|b2b|b2c|p2p|e2e|[1-9]d|[2-6]g|[0-9]{1,3}(?:h|d|xx|ms)|k8s|i18n|l10n|a11y"
     r"|v?[0-9]{1,3}(?:alpha|beta|preview|rc)[0-9]{0,3}|v[0-9]{4})(?=[A-Z]|$)")
 # A date and time, whose `T` and `Z` stand among digits as a key's letters do.
 _TIMESTAMP_RE = re.compile(
@@ -406,6 +407,8 @@ def _route_name(segment: str) -> bool:
     words = 0
     for piece in re.split(r"[-_.]", segment):
         piece = _SHORT_NAME_RE.sub("", _ROUTE_VERSION_RE.sub("", piece, count=1), count=1)
+        if re.fullmatch(_ROUTE_NUMBER, piece):
+            continue
         first = _ROUTE_FIRST_RE.match(piece)
         while piece:
             match, first = first or _ROUTE_NAME_RE.match(piece), None
@@ -1352,10 +1355,10 @@ class Toolbox:
         origin = _url_origin(lead)
         # `url` is what is asked; `shown` is what the result says was asked.
         real = self.guard.real_url(lead)
-        url, shown = real or lead, lead
+        url, shown, route = real or lead, lead, real is not None
         deadline = time.monotonic() + self._timeout
         for _ in range(FETCH_MAX_REDIRECTS + 1):
-            host, port, addresses = self._check_host(url, source["kind"], url == real)
+            host, port, addresses = self._check_host(url, source["kind"], route)
             if not addresses:
                 return self._result(lead, source, status=None, raw=None, over_cap=False, media_type=None,
                                     location={"url": shown}, fetched_url=shown, note="name did not resolve")
@@ -1368,7 +1371,9 @@ class Toolbox:
                 target = urljoin(url, headers["location"])
                 if _url_origin(target) != origin:
                     raise Refused("redirect_off_origin", _scanner().redact_url(target) or "")
-                url = shown = target
+                # A long route name in the target is masked too, and followed like the lead's.
+                masked = _masked_route(target)
+                url, shown, route = target, masked or target, masked is not None
                 continue
             return self._result(lead, source, status=status, raw=raw if 200 <= status < 300 else None,
                                 over_cap=over_cap, media_type=headers.get("content-type"),

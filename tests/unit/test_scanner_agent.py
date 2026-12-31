@@ -529,10 +529,38 @@ class FetchTest(Base):
             self.assertEqual(len(report["findings"]), 1)
             self.assertNotIn("customer_subscriptions", repr(report) + text)
 
+    def test_a_redirect_under_a_long_route_name_is_followed_and_shown_masked(self):
+        with _Server() as server:
+            real, moved = "/v1/customer_subscriptions", "/v2/customer_subscription_records/openapi.json"
+            server.route(f"{real}/openapi.json", "", 302, {"Location": f"{real}/spec"})
+            server.route(f"{real}/spec", "", 302, {"Location": moved})
+            server.route(moved, OPENAPI3)
+            self.write("a.md", f"{server.base}{real}/openapi.json\n")
+            text = self.box.call("read_file", {"path": "a.md"})["text"]
+            lead = f"{server.base}/v1/[redacted]/openapi.json"
+            result = self.box.call("fetch", {"lead": lead})
+            self.assertEqual((result["kind"], result["url"]), ("openapi3", f"{server.base}/v2/[redacted]/openapi.json"))
+            report = self.box.call("report", {"leads": [lead]})
+            self.assertEqual(len(report["findings"]), 1)
+            self.assertNotIn("customer_subscription", repr(report) + repr(result) + text)
+
+    def test_a_redirect_to_what_could_be_a_key_is_not_followed(self):
+        with _Server() as server:
+            server.route("/v1/customer_subscriptions/openapi.json", "", 302,
+                         {"Location": "/v1/T0AB12CD34EF56GH78IJ90/openapi.json"})
+            self.write("a.md", f"{server.base}/v1/customer_subscriptions/openapi.json\n")
+            self.box.call("read_file", {"path": "a.md"})
+            result = self.box.call("fetch", {"lead": f"{server.base}/v1/[redacted]/openapi.json"})
+            self.assertEqual(result["refused"], "credential_in_url")
+            self.assertNotIn("T0AB12CD34EF56GH78IJ90", repr(result))
+            self.assertEqual(len(_Handler.seen), 1)
+
     def test_a_route_name_may_carry_a_version_and_a_key_may_not_pass_with_one(self):
         for name in ("customer_subscriptions", "customer-subscriptions-v1beta1", "customerSubscriptionsV2Alpha",
                      "customerV1beta1Subscriptions", "customer-notifications-v2", "customer-k8s-subscriptions",
-                     "customer-2fa-settings", "paymentWebhook2faOrder", "customer-subscriptions-1beta"):
+                     "customer-2fa-settings", "paymentWebhook2faOrder", "customer-subscriptions-1beta",
+                     "customer_subscriptions_2024", "customer-subscriptions-2", "x509-certificate-authorities",
+                     "s3BucketNotifications"):
             self.assertTrue(agent._route_name(name), name)
         for name in ("ab12cd34ef56ab78cd90-v1beta1", "aB3xK9mQ2pL7wR4tv1beta1", "kzqwrtplmvbnhgfdsxwqv2",
                      "kzqwrtplmvbnhgfdsxwq-k8s-v1beta1",
