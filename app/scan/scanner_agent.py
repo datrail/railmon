@@ -321,6 +321,24 @@ def _real_credential(value: str) -> bool:
 _ROUTE_NUMBER = r"(?:(?:19|20)[0-9]{2}|[0-9]{1,3})"
 _ROUTE_WORD_RE = re.compile(
     rf"[A-Za-z]*(?:{_ROUTE_NUMBER}(?:[A-Z][a-z]{{2,}})+){{0,2}}{_ROUTE_NUMBER}?|[0-9]+")
+# Letters between two numbers, read as words: `customer`, `APIKeys`, `V`.
+_ROUTE_LETTERS_RE = re.compile(r"[a-z]*(?:[A-Z]{1,6}[a-z]+)*[A-Z]{0,5}")
+_CONSONANTS_RE = re.compile(r"[bcdfghjklmnpqrstvwxz]{5}", re.IGNORECASE)
+
+
+def _route_piece(piece: str) -> bool:
+    """Whether a piece of a masked value is a route's words and numbers. A
+    number before a lower-case word (`oauth2clientregistrations`,
+    `v2customerSubscriptions`) is what a key looks like too, so there the
+    piece has at most two numbers, a lower-case run of eight letters, and no
+    five consonants in a row."""
+    if _ROUTE_WORD_RE.fullmatch(piece):
+        return True
+    numbers = re.findall(r"[0-9]+", piece)
+    letters = re.split(r"[0-9]+", piece)
+    return (len(numbers) <= 2 and all(re.fullmatch(_ROUTE_NUMBER, number) for number in numbers)
+            and all(_ROUTE_LETTERS_RE.fullmatch(run) and not _CONSONANTS_RE.search(run) for run in letters)
+            and re.search(r"[a-z]{8}", piece) is not None)
 
 
 def _key_like(value: str) -> bool:
@@ -332,7 +350,7 @@ def _key_like(value: str) -> bool:
         return True
     if not scanner.looks_like_secret_segment(value) or not _real_credential(value):
         return False
-    return not all(_ROUTE_WORD_RE.fullmatch(piece) for piece in re.split(r"[-_.~,:+]", value))
+    return not all(_route_piece(piece) for piece in re.split(r"[-_.~,:+]", value))
 
 
 def _url_real_credential(url: str) -> bool:
