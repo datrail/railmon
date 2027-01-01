@@ -898,6 +898,41 @@ class UrlVariablesTest(Base):
         for refused in ("https://tokens.example.com/", "https://hooks.example.com/x", "https://example.com/x"):
             self.assertIsNone(self.box.guard.url_source(refused))
 
+    def test_a_variable_with_a_long_route_name_is_a_masked_lead(self):
+        with _Server() as server:
+            server.route("/v1/customer_subscriptions/openapi.json", OPENAPI3)
+            server.route("/v2/billing-account-statements/openapi.json", OPENAPI3)
+            main, scan = self._scan_with_env({
+                "SPEC_URL": f" {server.base}/v1/customer_subscriptions/openapi.json#top ",
+                "BILLING_BASE": f"{server.base}/v2/billing%2Daccount%2Dstatements",
+                "HOOK_URL": f"{server.base}/hooks/a8Kq2ZpX7vLm4TnR9sWd",
+                "QUERY_URL": f"{server.base}/v1/customer_subscriptions?api_key=a1b2c3d4e5f6",
+                "LOGIN_URL": f"{server.base.replace('://', '://user:pass@')}/v1/customer_subscriptions",
+            })
+            with main, scan:
+                result = self.box.call("agent_environment")
+            self.assertEqual(result["url_variables"], {
+                "SPEC_URL": f"{server.base}/v1/[redacted]/openapi.json", "BILLING_BASE": f"{server.base}/v2/[redacted]"})
+            self.assertEqual(_Handler.seen, [])
+            report = agent.fixed_loop(self.box, strong=True)
+            self.assertEqual({finding["url"]: finding["found_in"]["where"] for finding in report["findings"]}, {
+                f"{server.base}/v1/[redacted]/openapi.json": "agent_environment:SPEC_URL",
+                f"{server.base}/v2/[redacted]/openapi.json": "agent_environment:BILLING_BASE"})
+            shown = repr(result) + repr(report)
+            for hidden in ("customer_subscriptions", "billing-account", "billing%2D", "a8Kq2ZpX7vLm4TnR9sWd", "a1b2c3d4e5f6"):
+                self.assertNotIn(hidden, shown)
+            self.assertFalse([path for path, *_ in _Handler.seen if "a8Kq" in path or "a1b2" in path])
+
+    def test_variables_that_share_a_masked_address_are_not_asked(self):
+        with _Server() as server:
+            main, scan = self._scan_with_env({
+                "A_URL": f"{server.base}/v1/customer_subscriptions/openapi.json",
+                "B_URL": f"{server.base}/v1/customer_statement_items/openapi.json"})
+            with main, scan:
+                self.box.call("agent_environment")
+            self.assertIn("refused", self.box.call("fetch", {"lead": f"{server.base}/v1/[redacted]/openapi.json"}))
+            self.assertEqual(_Handler.seen, [])
+
     def test_the_scan_is_put_back_even_when_it_fails(self):
         main, _ = self._scan_with_env({})
         with main, mock.patch.object(scanner, "scan", side_effect=RuntimeError("boom")) as failing:
