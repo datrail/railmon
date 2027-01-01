@@ -320,8 +320,11 @@ def _real_credential(value: str) -> bool:
     return any(c.isalpha() for c in value) and any(c.isdigit() for c in value)
 
 
-# A run of letters that can be a word: `customer`, `Webhook`, `SETTINGS`.
-_LETTER_RUN_RE = re.compile(r"[A-Z][a-z]{3,}|[a-z]{4,}|[A-Z]{4,}")
+# A run of letters that can be a word: `customer`, `Webhook`, `SETTINGS`; one of
+# two or three letters only when it stands alone, as `get` and `all` in `get-all-user-data`.
+_LETTER_RUN_RE = re.compile(
+    r"[A-Z][a-z]{3,}|[a-z]{4,}|[A-Z]{4,}"
+    r"|(?<![A-Za-z0-9])(?:[A-Z]?[a-z]{2}|[a-z]{3}|[A-Z]{2,3})(?![A-Za-z0-9])")
 # A date and time has no word in it.
 _TIMESTAMP_RE = re.compile(
     r"(?:19|20)[0-9]{2}-?[01][0-9]-?[0-3][0-9][Tt ][0-2][0-9](?::?[0-5][0-9]){0,2}(?:\.[0-9]{1,9})?"
