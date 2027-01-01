@@ -261,7 +261,7 @@ class ReaderTest(unittest.TestCase):
                          ("gone", [SOURCES["name"], SOURCES["ref"]]))
 
     def test_a_note_written_before_its_values_are_flushed_is_matched_again(self):
-        # Kyle's case on #191: the collector writes served.json every 5 s or
+        # The case found on #191: the collector writes served.json every 5 s or
         # more, so a note written right after the fetch is read (2 s later)
         # against a served.json without the values yet.
         write_served(self.state, values={"ref": PROFILE["ref"]})

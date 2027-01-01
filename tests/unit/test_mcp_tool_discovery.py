@@ -248,7 +248,7 @@ class CollectSkillsCollisionTest(unittest.TestCase):
 
 
 class SkillShapeForRailCenterTest(unittest.TestCase):
-    """DR-264 (Eason, 2026-10-29): what Rail Center's Profiler needs to tell a
+    """DR-264: what Rail Center's Profiler needs to tell a
     tool from a server, one server from another, and an upload or a
     destructive call from a read-looking name."""
 
