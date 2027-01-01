@@ -394,12 +394,12 @@ _ROUTE_FIRST_RE = re.compile(rf"(?:[a-z]{{2,15}}|v(?=[0-9])){_ROUTE_NUMBER}?")
 
 def _route_name(segment: str) -> bool:
     """Whether a path segment masked for its length is plainly a route:
-    two or more words, joined by `-`, `_`, `.` or capitals, and nothing else.
+    two or more words, joined by `-`, `_`, `.`, a space or capitals, and nothing else.
     Stricter than `not _key_like`: one long word could be a key of letters."""
     if _scanner().is_secret_token(segment):
         return False
     words = 0
-    for piece in re.split(r"[-_.]", segment):
+    for piece in re.split(r"[-_. ]", segment):
         piece = _SHORT_NAME_RE.sub("", _ROUTE_VERSION_RE.sub("", piece, count=1), count=1)
         if re.fullmatch(_ROUTE_NUMBER, piece):
             continue
@@ -413,6 +413,13 @@ def _route_name(segment: str) -> bool:
     return words >= 2
 
 
+def _asked_url(url: str) -> str:
+    """The address a URL is asked at: without its fragment, which is never
+    sent, and its path's escapes spelled one way, as masking reads them."""
+    parts = urlsplit(urldefrag(url).url)
+    return parts._replace(path=_scanner().normalize_path(parts.path)).geturl()
+
+
 def _masked_route(url: str) -> str | None:
     """The masked form of a URL that is masked only for long route names
     (`_route_name`); None for a URL that is shown as written, or that could
@@ -420,8 +427,9 @@ def _masked_route(url: str) -> str | None:
     scanner = _scanner()
     if not scanner.url_carries_credential(url):
         return None
+    url = _asked_url(url)
     parts = urlsplit(url)
-    if parts.username or parts.password or parts.fragment:
+    if parts.username or parts.password:
         return None
     if parts.query and scanner.url_carries_credential(parts._replace(path="/").geturl()):
         return None
@@ -429,7 +437,7 @@ def _masked_route(url: str) -> str | None:
     if not masked:
         return None
     raw, shown = _segments(url), _segments(masked)
-    if len(raw) != len(shown) or not all(_route_name(a) for a, b in zip(raw, shown) if b == "[redacted]"):
+    if len(raw) != len(shown) or not all(_route_name(unquote(a)) for a, b in zip(raw, shown) if b == "[redacted]"):
         return None
     return masked
 
@@ -694,7 +702,7 @@ class LeadGuard:
             seen.add(url)
             masked = _masked_route(url)
             if masked is not None and masked in shown:
-                self._admit_route(masked, url, "agent", where, line)
+                self._admit_route(masked, _asked_url(url), "agent", where, line)
 
     def _admit_route(self, masked: str, url: str, kind: str, where: str, line: int) -> None:
         self._admit_url(masked, kind, where, line)
@@ -707,7 +715,7 @@ class LeadGuard:
         a lead in its masked form, like the agent's own (`admit_routes`)."""
         masked = _masked_route(url)
         if masked is not None:
-            self._admit_route(masked, url, "spec", where, 0)
+            self._admit_route(masked, _asked_url(url), "spec", where, 0)
         elif _scanner().url_carries_credential(url):
             # Refused when asked; masked, so the refusal shows nothing.
             self._admit_url(_scanner().redact_url(url) or url, "spec", where, 0)
@@ -1372,10 +1380,10 @@ class Toolbox:
         source = self.guard.url_source(lead)
         if source is None:
             raise Refused("lead_not_seen")
-        origin = _url_origin(lead)
         # `url` is what is asked; `shown` is what the result says was asked.
         real = self.guard.real_url(lead)
         url, shown, route = real or lead, lead, real is not None
+        origin = (_url_origin(url) or "").lower()
         deadline = time.monotonic() + self._timeout
         for _ in range(FETCH_MAX_REDIRECTS + 1):
             host, port, addresses = self._check_host(url, source["kind"], route)
@@ -1389,7 +1397,7 @@ class Toolbox:
                                     location={"url": shown}, fetched_url=url, note=type(exc).__name__)
             if status in (301, 302, 303, 307, 308) and headers.get("location"):
                 target = urldefrag(urljoin(url, headers["location"])).url
-                if _url_origin(target) != origin:
+                if (_url_origin(target) or "").lower() != origin:
                     raise Refused("redirect_off_origin", _scanner().redact_url(target) or "")
                 # A long route name in the target is masked too, and followed like the lead's.
                 masked = _masked_route(target)

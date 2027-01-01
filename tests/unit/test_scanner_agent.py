@@ -570,6 +570,40 @@ class FetchTest(Base):
             self.assertEqual(len(report["findings"]), 1)
             self.assertNotIn("customer_subscription", repr(report) + repr(result) + text)
 
+    def test_a_long_route_name_is_fetched_however_its_url_is_spelled(self):
+        for i, (written, asked) in enumerate((
+                ("/v1/customer_subscriptions/openapi.json#top", "/v1/customer_subscriptions/openapi.json"),
+                ("/v1/customer%2Dsubscriptions/openapi.json", "/v1/customer-subscriptions/openapi.json"),
+                ("/v1/customer%20subscriptions/openapi.json", "/v1/customer%20subscriptions/openapi.json"))):
+            with self.subTest(written=written), _Server() as server:
+                server.route(asked, OPENAPI3)
+                name = f"spelled{i}.md"
+                self.write(name, f"{server.base}{written}\n{server.base}{asked}\n")
+                lead = f"{server.base}/v1/[redacted]/openapi.json"
+                self.assertIn(lead, self.box.call("read_file", {"path": name})["text"])
+                self.assertEqual(self.box.call("fetch", {"lead": lead})["kind"], "openapi3")
+        # An escaped key, and a parameter, which can hold a session's id.
+        with _Server() as server:
+            for i, segment in enumerate(("%73k-live-customer-subscriptions", "customer_subscriptions;sid=a1b2c3")):
+                name = f"kept{i}.md"
+                self.write(name, f"{server.base}/{i}/{segment}/openapi.json\n")
+                self.box.call("read_file", {"path": name})
+                self.assertIn("refused",
+                              self.box.call("fetch", {"lead": f"{server.base}/{i}/[redacted]/openapi.json"}), segment)
+            self.assertEqual(_Handler.seen, [])
+
+    def test_a_redirect_is_on_the_same_host_whatever_its_case(self):
+        with _Server() as server:
+            real = "/v1/customer_subscriptions"
+            server.route(f"{real}/openapi.json", "", 302, {"Location": f"{real}/spec"})
+            server.route(f"{real}/spec", OPENAPI3)
+            base = server.base.replace("127.0.0.1", "LOCALHOST")
+            self.write("a.md", f"{base}{real}/openapi.json\n")
+            self.box._resolver = lambda host, port, **_: [(2, 1, 6, "", ("127.0.0.1", port))]
+            self.box.call("read_file", {"path": "a.md"})
+            result = self.box.call("fetch", {"lead": f"{base.lower()}/v1/[redacted]/openapi.json"})
+            self.assertEqual(result.get("kind"), "openapi3", result)
+
     def test_a_redirect_under_a_long_route_name_may_carry_a_plain_query(self):
         with _Server() as server:
             real = "/v1/customer_subscriptions"
