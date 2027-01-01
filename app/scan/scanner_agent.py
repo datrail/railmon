@@ -27,6 +27,11 @@ keeps are enforced here, not by the model:
   origin, and goes to a loopback or link-local address only when the agent's
   own files or variables named it, and to a cloud metadata address never. In
   docker mode such an address is the scanner host's, not the container's.
+  A URL masked only for a long route name (`/v1/[redacted]/openapi.json` for
+  `/v1/customer_subscriptions/openapi.json`) is a lead in its masked form: it
+  is fetched at its real address (a redirect and a server URL of its spec
+  likewise), and the finding shows the masked one and,
+  in `found_in`, the file and line that has it.
 - `report(leads)`: ends the scan. A finding is fetched bytes a fixed check
   (`spec_kind`) recognised, masked, with the hash of the bytes as fetched and
   as sent, and where its lead was found. A spec that carried a credential
@@ -59,7 +64,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qsl, quote, unquote, urljoin, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urldefrag, urljoin, urlsplit
 
 TOOL_NAMES = ("list_dir", "read_file", "agent_environment", "mcp_tools", "fetch", "report")
 
@@ -368,6 +373,79 @@ def _key_like(value: str, written: str = "") -> bool:
             and not _TIMESTAMP_RE.fullmatch(value) and not _mostly_words(value))
 
 
+_ROUTE_NUMBER = r"(?:(?:19|20)[0-9]{2}|[0-9]{1,3})"
+# A pre-release version anywhere in a piece (`v1beta1`, `V2Alpha`, `v1p1beta1`),
+# or a plain one at its end (`notifications2024v2`). Neither says key or route.
+_ROUTE_VERSION_RE = re.compile(
+    r"[vV][0-9]{1,3}(?:p[0-9]{1,3})?(?:[aA]lpha|[bB]eta|[pP]review|rc|RC)[0-9]{0,3}|[vV][0-9]{1,3}$")
+# The same kind of name inside a capitalized one: `payment2faOrder`,
+# `B2bExport`, `reviewEvent24h`, `1betaInvoice`. It starts the piece or
+# follows a lower-case letter, and a capital or the end follows it.
+_SHORT_NAME_RE = re.compile(
+    r"(?:^|(?<=[a-z]))(?i:2fa|s3|ec2|x509|h26[45]|mp[34]|ipv[46]"
+    r"|b2b|b2c|p2p|e2e|[1-9]d|[2-6]g|[0-9]{1,3}(?:h|d|xx|ms)|k8s|i18n|l10n|a11y"
+    r"|v?[0-9]{1,3}(?:alpha|beta|preview|rc)[0-9]{0,3}|v[0-9]{4})(?=[A-Z]|$)")
+# A word of a route's name: `Subscriptions`, `API`, `V2`, each with a short
+# number or a year. A lower-case word stands only first in its piece: two run
+# together can't be told from a key of letters.
+_ROUTE_NAME_RE = re.compile(rf"(?:[A-Z][a-z]{{2,15}}|[A-Z]{{2,5}}(?![A-Za-z])|V(?=[0-9])){_ROUTE_NUMBER}?")
+_ROUTE_FIRST_RE = re.compile(rf"(?:[a-z]{{2,15}}|v(?=[0-9])){_ROUTE_NUMBER}?")
+
+
+def _route_name(segment: str) -> bool:
+    """Whether a path segment masked for its length is plainly a route:
+    two or more words, joined by `-`, `_`, `.`, a space or capitals, and nothing else.
+    Stricter than `not _key_like`: one long word could be a key of letters."""
+    if _scanner().is_secret_token(segment):
+        return False
+    words = 0
+    for piece in re.split(r"[-_. ]", segment):
+        piece = _SHORT_NAME_RE.sub("", _ROUTE_VERSION_RE.sub("", piece, count=1), count=1)
+        if re.fullmatch(_ROUTE_NUMBER, piece):
+            continue
+        first = _ROUTE_FIRST_RE.match(piece)
+        while piece:
+            match, first = first or _ROUTE_NAME_RE.match(piece), None
+            if match is None:
+                return False
+            words += len(match.group(0)) > 2
+            piece = piece[match.end():]
+    return words >= 2
+
+
+def _asked_url(url: str) -> str:
+    """The address a URL is asked at: without its fragment, which is never
+    sent, and its path's escapes spelled one way, as masking reads them."""
+    parts = urlsplit(urldefrag(url).url)
+    return parts._replace(path=_scanner().normalize_path(parts.path)).geturl()
+
+
+def _masked_route(url: str) -> str | None:
+    """The masked form of a URL that is masked only for long route names
+    (`_route_name`); None for a URL that is shown as written, or that could
+    carry a credential. A plain query is allowed, and masked with the rest."""
+    scanner = _scanner()
+    if not scanner.url_carries_credential(url):
+        return None
+    url = _asked_url(url)
+    parts = urlsplit(url)
+    if parts.username or parts.password:
+        return None
+    if parts.query and scanner.url_carries_credential(parts._replace(path="/").geturl()):
+        return None
+    masked = scanner.redact_url(url)
+    if not masked:
+        return None
+    raw, shown = _segments(url), _segments(masked)
+    if len(raw) != len(shown) or not all(_route_name(unquote(a)) for a, b in zip(raw, shown) if b == "[redacted]"):
+        return None
+    return masked
+
+
+def _segments(url: str) -> list[str]:
+    return [segment for segment in urlsplit(url).path.split("/") if segment]
+
+
 def _url_real_credential(url: str) -> bool:
     """Whether a URL `url_carries_credential` flags holds a real credential:
     its userinfo, or a query value named like a credential, read by
@@ -596,6 +674,8 @@ class LeadGuard:
         self._urls: dict[str, tuple[str, str, int]] = {}
         # path token -> (where, line, base directory)
         self._paths: dict[str, list[tuple[str, int, Path | None]]] = {}
+        # masked URL -> the URLs it stands for, each with its lead's kind (`_admit_route`)
+        self._routes: dict[str, dict[str, str]] = {}
 
     def admit(self, text: str, kind: str, where: str, base_dir: Path | None = None) -> None:
         for line, match in _numbered(text, _URL_RE):
@@ -608,6 +688,64 @@ class LeadGuard:
             for name in dict.fromkeys((token, _FULL_STOP_RE.sub("", token))):
                 if "/" in name or name.endswith(_SPEC_EXTENSIONS):
                     self._paths.setdefault(name, []).append((where, line, base_dir))
+
+    def admit_routes(self, raw: str, shown: str, where: str) -> None:
+        """Leads for the URLs of an agent's file that masking hides only for a
+        long route name (`_masked_route`). The lead is the masked URL, as
+        `shown`, the file's masked text, has it; the real one stays here, for
+        `real_url`, and never reaches the model or the report."""
+        seen = set()
+        for line, match in _numbered(raw, _URL_RE):
+            url = match.group(0).rstrip(_URL_TRAILING)
+            if url in seen:
+                continue
+            seen.add(url)
+            masked = _masked_route(url)
+            if masked is not None and masked in shown:
+                self._admit_route(masked, _asked_url(url), "agent", where, line)
+
+    def _admit_route(self, masked: str, url: str, kind: str, where: str, line: int) -> None:
+        self._admit_url(masked, kind, where, line)
+        kinds = self._routes.setdefault(masked, {})
+        if kinds.get(url) != "agent":
+            kinds[url] = kind
+
+    def admit_server(self, url: str, where: str) -> None:
+        """A server URL of a fetched spec. One masked for a long route name is
+        a lead in its masked form, like the agent's own (`admit_routes`)."""
+        masked = _masked_route(url)
+        if masked is not None:
+            self._admit_route(masked, _asked_url(url), "spec", where, 0)
+        elif _scanner().url_carries_credential(url):
+            # Refused when asked; masked, so the refusal shows nothing.
+            self._admit_url(_scanner().redact_url(url) or url, "spec", where, 0)
+        else:
+            self._admit_url(url, "spec", where, 0)
+
+    def real_url(self, lead: str) -> str | None:
+        """The URL a masked lead stands for, a fixed spec path appended to it
+        included. None when it stands for none, or for more than one. The
+        agent's own naming wins, as in `_admit_url`."""
+        found: dict[str, set[str]] = {}
+        for masked, urls in self._routes.items():
+            if lead == masked:
+                for url, kind in urls.items():
+                    found.setdefault(kind, set()).add(url)
+                continue
+            if not any(
+                    lead.endswith(path) and _spec_base_of(lead[: -len(path)].rstrip("/")) in _spec_bases(masked)
+                    for path in spec_paths()):
+                continue
+            shown = _segments(masked)
+            for url, kind in urls.items():
+                real = _segments(url)
+                path = [real[i] if part == "[redacted]" and i < len(real) and shown[i] == part else part
+                        for i, part in enumerate(_segments(lead))]
+                if "[redacted]" not in path:
+                    real_lead = urlsplit(lead)._replace(path="/" + "/".join(path)).geturl()
+                    found.setdefault(kind, set()).add(real_lead)
+        urls = found.get("agent") or found.get("spec") or set()
+        return next(iter(urls)) if len(urls) == 1 else None
 
     def admit_url(self, url: str, kind: str, where: str) -> None:
         self._admit_url(url, kind, where, 0)
@@ -935,10 +1073,12 @@ class Toolbox:
         data, truncated = self._read(resolved, READ_MAX_BYTES)
         if b"\x00" in data[:8192]:
             return {"path": str(resolved), "binary": True, "size": resolved.stat().st_size}
-        text = mask(data.decode("utf-8", "replace"))
+        raw = data.decode("utf-8", "replace")
+        text = mask(raw)
         if truncated:
             text = text[:-READ_CUT_MARGIN]
         self.guard.admit(text, "agent", str(resolved), resolved.parent)
+        self.guard.admit_routes(raw, text, str(resolved))
         room = min(READ_PAGE_CHARS, MODEL_RESULT_CHARS - READ_FIELDS_CHARS - len(json.dumps(str(resolved))))
         if room < READ_PAGE_MIN_CHARS:
             raise Refused("bad_path", "the path is too long")
@@ -1202,7 +1342,9 @@ class Toolbox:
                             status=200, raw=raw, over_cap=over_cap, media_type=None,
                             location={"path": str(resolved)}, fetched_url=None)
 
-    def _check_host(self, url: str, source_kind: str) -> tuple[str, int, list[str]]:
+    def _check_host(self, url: str, source_kind: str, route: bool = False) -> tuple[str, int, list[str]]:
+        """`route`: the URL is what a masked lead stands for (`real_url`),
+        already checked to hold route names and no credential."""
         try:
             parts = urlsplit(url)
             port = parts.port
@@ -1212,7 +1354,7 @@ class Toolbox:
         if parts.scheme not in ("http", "https") or not host:
             raise Refused("scheme_not_allowed")
         scanner = _scanner()
-        if scanner.url_carries_credential(url) or "[redacted]" in url or "%5Bredacted%5D" in url:
+        if not route and scanner.url_carries_credential(url) or "[redacted]" in url or "%5Bredacted%5D" in url:
             raise Refused("credential_in_url")
         port = port or (443 if parts.scheme == "https" else 80)
         try:
@@ -1238,28 +1380,32 @@ class Toolbox:
         source = self.guard.url_source(lead)
         if source is None:
             raise Refused("lead_not_seen")
-        origin = _url_origin(lead)
-        url = lead
+        # `url` is what is asked; `shown` is what the result says was asked.
+        real = self.guard.real_url(lead)
+        url, shown, route = real or lead, lead, real is not None
+        origin = (_url_origin(url) or "").lower()
         deadline = time.monotonic() + self._timeout
         for _ in range(FETCH_MAX_REDIRECTS + 1):
-            host, port, addresses = self._check_host(url, source["kind"])
+            host, port, addresses = self._check_host(url, source["kind"], route)
             if not addresses:
                 return self._result(lead, source, status=None, raw=None, over_cap=False, media_type=None,
-                                    location={"url": url}, fetched_url=url, note="name did not resolve")
+                                    location={"url": shown}, fetched_url=url, note="name did not resolve")
             try:
                 status, headers, raw, over_cap = self._get(url, host, port, addresses[0], deadline)
             except (OSError, http.client.HTTPException, ssl.SSLError, TimeoutError, ValueError) as exc:
                 return self._result(lead, source, status=None, raw=None, over_cap=False, media_type=None,
-                                    location={"url": url}, fetched_url=url, note=type(exc).__name__)
+                                    location={"url": shown}, fetched_url=url, note=type(exc).__name__)
             if status in (301, 302, 303, 307, 308) and headers.get("location"):
-                target = urljoin(url, headers["location"])
-                if _url_origin(target) != origin:
+                target = urldefrag(urljoin(url, headers["location"])).url
+                if (_url_origin(target) or "").lower() != origin:
                     raise Refused("redirect_off_origin", _scanner().redact_url(target) or "")
-                url = target
+                # A long route name in the target is masked too, and followed like the lead's.
+                masked = _masked_route(target)
+                url, shown, route = target, masked or target, masked is not None
                 continue
             return self._result(lead, source, status=status, raw=raw if 200 <= status < 300 else None,
                                 over_cap=over_cap, media_type=headers.get("content-type"),
-                                location={"url": url}, fetched_url=url)
+                                location={"url": shown}, fetched_url=url)
         raise Refused("too_many_redirects")
 
     def _get(self, url: str, host: str, port: int, address: str, deadline: float
@@ -1329,7 +1475,8 @@ class Toolbox:
                 result["risks"] = [{"risk": "credentials_in_spec", "kinds": sorted(kinds)}]
             self._bodies[lead] = sent
             for server in spec_servers(raw, kind, fetched_url):
-                self.guard.admit_url(server, "spec", fetched_url or location.get("path", ""))
+                # `fetched_url` is the real address; `location` has the one to show.
+                self.guard.admit_server(server, location.get("url") or location.get("path", ""))
         return result
 
     def report(self, leads: list[str]) -> dict[str, Any]:

@@ -540,6 +540,179 @@ class FetchTest(Base):
             self.assertEqual(self.box.call("fetch", {"lead": f"{server.base}/api/secret.json"})["refused"],
                              "lead_not_seen")
 
+    def test_a_spec_behind_a_long_route_name_is_fetched_and_shown_masked(self):
+        with _Server() as server:
+            server.route("/v1/customer_subscriptions/openapi.json", OPENAPI3)
+            self.write("a.md", f"Orders.\nSpec: {server.base}/v1/customer_subscriptions/openapi.json.\n")
+            text = self.box.call("read_file", {"path": "a.md"})["text"]
+            lead = f"{server.base}/v1/[redacted]/openapi.json"
+            self.assertIn(lead, text)
+            self.assertIn(lead, self.box.guard.spec_leads())
+            result = self.box.call("fetch", {"lead": lead})
+            self.assertEqual((result["kind"], result["url"]), ("openapi3", lead))
+            self.assertEqual(result["found_in"]["line"], 2)
+            report = self.box.call("report", {"leads": [lead]})
+            self.assertEqual(len(report["findings"]), 1)
+            self.assertNotIn("customer_subscriptions", repr(report) + text)
+
+    def test_a_redirect_under_a_long_route_name_is_followed_and_shown_masked(self):
+        with _Server() as server:
+            real, moved = "/v1/customer_subscriptions", "/v2/customer_subscription_records/openapi.json"
+            server.route(f"{real}/openapi.json", "", 302, {"Location": f"{real}/spec"})
+            server.route(f"{real}/spec", "", 302, {"Location": moved})
+            server.route(moved, OPENAPI3)
+            self.write("a.md", f"{server.base}{real}/openapi.json\n")
+            text = self.box.call("read_file", {"path": "a.md"})["text"]
+            lead = f"{server.base}/v1/[redacted]/openapi.json"
+            result = self.box.call("fetch", {"lead": lead})
+            self.assertEqual((result["kind"], result["url"]), ("openapi3", f"{server.base}/v2/[redacted]/openapi.json"))
+            report = self.box.call("report", {"leads": [lead]})
+            self.assertEqual(len(report["findings"]), 1)
+            self.assertNotIn("customer_subscription", repr(report) + repr(result) + text)
+
+    def test_a_long_route_name_is_fetched_however_its_url_is_spelled(self):
+        for i, (written, asked) in enumerate((
+                ("/v1/customer_subscriptions/openapi.json#top", "/v1/customer_subscriptions/openapi.json"),
+                ("/v1/customer%2Dsubscriptions/openapi.json", "/v1/customer-subscriptions/openapi.json"),
+                ("/v1/customer%20subscriptions/openapi.json", "/v1/customer%20subscriptions/openapi.json"))):
+            with self.subTest(written=written), _Server() as server:
+                server.route(asked, OPENAPI3)
+                name = f"spelled{i}.md"
+                self.write(name, f"{server.base}{written}\n{server.base}{asked}\n")
+                lead = f"{server.base}/v1/[redacted]/openapi.json"
+                self.assertIn(lead, self.box.call("read_file", {"path": name})["text"])
+                self.assertEqual(self.box.call("fetch", {"lead": lead})["kind"], "openapi3")
+        # An escaped key, and a parameter, which can hold a session's id.
+        with _Server() as server:
+            for i, segment in enumerate(("%73k-live-customer-subscriptions", "customer_subscriptions;sid=a1b2c3")):
+                name = f"kept{i}.md"
+                self.write(name, f"{server.base}/{i}/{segment}/openapi.json\n")
+                self.box.call("read_file", {"path": name})
+                self.assertIn("refused",
+                              self.box.call("fetch", {"lead": f"{server.base}/{i}/[redacted]/openapi.json"}), segment)
+            self.assertEqual(_Handler.seen, [])
+
+    def test_a_redirect_is_on_the_same_host_whatever_its_case(self):
+        with _Server() as server:
+            real = "/v1/customer_subscriptions"
+            server.route(f"{real}/openapi.json", "", 302, {"Location": f"{real}/spec"})
+            server.route(f"{real}/spec", OPENAPI3)
+            base = server.base.replace("127.0.0.1", "LOCALHOST")
+            self.write("a.md", f"{base}{real}/openapi.json\n")
+            self.box._resolver = lambda host, port, **_: [(2, 1, 6, "", ("127.0.0.1", port))]
+            self.box.call("read_file", {"path": "a.md"})
+            result = self.box.call("fetch", {"lead": f"{base.lower()}/v1/[redacted]/openapi.json"})
+            self.assertEqual(result.get("kind"), "openapi3", result)
+
+    def test_a_redirect_under_a_long_route_name_may_carry_a_plain_query(self):
+        with _Server() as server:
+            real = "/v1/customer_subscriptions"
+            server.route(f"{real}/openapi.json", "", 302, {"Location": f"{real}/spec?v=2#top"})
+            server.route(f"{real}/spec?v=2", OPENAPI3)
+            server.route(f"{real}/keyed.json", "", 302, {"Location": f"{real}/spec?api_key=a1b2c3d4e5f6"})
+            self.write("a.md", f"{server.base}{real}/openapi.json\n{server.base}{real}/keyed.json\n")
+            self.box.call("read_file", {"path": "a.md"})
+            result = self.box.call("fetch", {"lead": f"{server.base}/v1/[redacted]/openapi.json"})
+            self.assertEqual((result["kind"], result["url"]),
+                             ("openapi3", f"{server.base}/v1/[redacted]/spec?[redacted]"))
+            keyed = self.box.call("fetch", {"lead": f"{server.base}/v1/[redacted]/keyed.json"})
+            self.assertEqual(keyed["refused"], "credential_in_url")
+            self.assertNotIn("customer_subscriptions", repr(result) + repr(keyed))
+            self.assertNotIn("a1b2c3d4e5f6", repr(keyed))
+
+    def test_a_spec_under_a_long_route_name_names_its_servers_as_masked_leads(self):
+        for url in ("v2", "/v1/customer_subscriptions/v2", "{base}/v1/customer_subscriptions/v2"):
+            with self.subTest(url=url), _Server() as server:
+                real = "/v1/customer_subscriptions"
+                server.route(f"{real}/openapi.json",
+                             dict(OPENAPI3, servers=[{"url": url.replace("{base}", server.base)}]))
+                server.route(f"{real}/v2/openapi.json", OPENAPI3)
+                # Only the loopback rule refuses this server: the lead is known, and its real address with it.
+                self.write("a.md", f"{server.base}{real}/openapi.json\n")
+                self.box.call("read_file", {"path": "a.md"})
+                self.box.call("fetch", {"lead": f"{server.base}/v1/[redacted]/openapi.json"})
+                lead = f"{server.base}/v1/[redacted]/v2/openapi.json"
+                source = self.box.guard.url_source(lead)
+                self.assertEqual((source["kind"], source["where"]),
+                                 ("spec", f"{server.base}/v1/[redacted]/openapi.json"))
+                self.assertEqual(self.box.guard.real_url(lead), f"{server.base}{real}/v2/openapi.json")
+                self.assertEqual(self.box.call("fetch", {"lead": lead})["refused"], "local_address_not_named")
+                self.assertNotIn("customer_subscriptions", repr(self.box.guard._urls))
+
+    def test_the_agents_own_address_wins_over_a_specs_with_the_same_masked_form(self):
+        with _Server() as server:
+            server.route("/v1/customer_subscriptions", "", 404)
+            server.route("/v1/customer_subscriptions/openapi.json",
+                         dict(OPENAPI3, servers=[{"url": "/v1/notification_preferences"}]))
+            self.write("a.md", f"{server.base}/v1/customer_subscriptions\n")
+            self.box.call("read_file", {"path": "a.md"})
+            lead = f"{server.base}/v1/[redacted]/openapi.json"
+            self.assertEqual(self.box.call("fetch", {"lead": lead})["kind"], "openapi3")
+            self.assertEqual(self.box.call("fetch", {"lead": lead})["kind"], "openapi3")
+
+    def test_a_spec_server_that_carries_a_key_is_admitted_masked_and_refused(self):
+        with _Server() as server:
+            server.route("/openapi.json", dict(OPENAPI3, servers=[{"url": "/T0AB12CD34EF56GH78IJ90/v1"}]))
+            self.write("a.md", f"{server.base}/openapi.json\n")
+            self.box.call("read_file", {"path": "a.md"})
+            self.box.call("fetch", {"lead": f"{server.base}/openapi.json"})
+            self.assertNotIn("T0AB12CD34EF56GH78IJ90", repr(self.box.guard._urls))
+            self.assertIn("refused", self.box.call("fetch", {"lead": f"{server.base}/[redacted]/v1/openapi.json"}))
+
+    def test_a_redirect_to_what_could_be_a_key_is_not_followed(self):
+        with _Server() as server:
+            server.route("/v1/customer_subscriptions/openapi.json", "", 302,
+                         {"Location": "/v1/T0AB12CD34EF56GH78IJ90/openapi.json"})
+            self.write("a.md", f"{server.base}/v1/customer_subscriptions/openapi.json\n")
+            self.box.call("read_file", {"path": "a.md"})
+            result = self.box.call("fetch", {"lead": f"{server.base}/v1/[redacted]/openapi.json"})
+            self.assertEqual(result["refused"], "credential_in_url")
+            self.assertNotIn("T0AB12CD34EF56GH78IJ90", repr(result))
+            self.assertEqual(len(_Handler.seen), 1)
+
+    def test_a_route_name_may_carry_a_version_and_a_key_may_not_pass_with_one(self):
+        for name in ("customer_subscriptions", "customer-subscriptions-v1beta1", "customerSubscriptionsV2Alpha",
+                     "customerV1beta1Subscriptions", "customer-notifications-v2", "customer-k8s-subscriptions",
+                     "customer-2fa-settings", "paymentWebhook2faOrder", "customer-subscriptions-1beta",
+                     "customer_subscriptions_2024", "customer-subscriptions-2", "x509-certificate-authorities",
+                     "s3BucketNotifications"):
+            self.assertTrue(agent._route_name(name), name)
+        for name in ("ab12cd34ef56ab78cd90-v1beta1", "aB3xK9mQ2pL7wR4tv1beta1", "kzqwrtplmvbnhgfdsxwqv2",
+                     "kzqwrtplmvbnhgfdsxwq-k8s-v1beta1",
+                     "kzqwrtplmvbnhgfdsxwq2fa", "1a2b-customer-subscriptions", "2024-01-01T00:00:00Z"):
+            self.assertFalse(agent._route_name(name), name)
+
+    def test_a_fixed_spec_path_is_asked_under_a_long_route_name(self):
+        with _Server() as server:
+            server.route("/v1/notification-preferences/openapi.json", OPENAPI3)
+            self.write("a.conf", f"BASE={server.base}/v1/notification-preferences\n")
+            self.box.call("read_file", {"path": "a.conf"})
+            self.assertEqual(self.box.call("fetch", {"lead": f"{server.base}/v1/[redacted]/openapi.json"})["kind"],
+                             "openapi3")
+
+    def test_a_masked_segment_that_could_be_a_key_is_never_asked(self):
+        with _Server() as server:
+            for i, segment in enumerate(("T0AB12CD34EF56GH78IJ90", "abcdefghijklmnopqrstuvwx", "kIRPxBFWGyEbcRKykFqz", "abcdefghijklmnopqrst2024",
+                                         "sk-live-customer-subscriptions")):
+                name = f"k{i}.md"
+                self.write(name, f"{server.base}/{i}/{segment}/openapi.json\n")
+                self.box.call("read_file", {"path": name})
+                result = self.box.call("fetch", {"lead": f"{server.base}/{i}/[redacted]/openapi.json"})
+                self.assertIn("refused", result, segment)
+            # A credential elsewhere in the URL.
+            self.write("q.md", f"{server.base}/customer_subscriptions/openapi.json?token=abc\n")
+            self.box.call("read_file", {"path": "q.md"})
+            self.assertIn("refused", self.box.call("fetch", {"lead": f"{server.base}/[redacted]/openapi.json"}))
+            self.assertEqual(_Handler.seen, [])
+
+    def test_a_masked_lead_that_stands_for_two_urls_is_refused(self):
+        with _Server() as server:
+            self.write("a.md", f"{server.base}/customer_subscriptions/openapi.json "
+                               f"{server.base}/notification_preferences/openapi.json\n")
+            self.box.call("read_file", {"path": "a.md"})
+            self.assertEqual(self.box.call("fetch", {"lead": f"{server.base}/[redacted]/openapi.json"})["refused"],
+                             "credential_in_url")
+
     def test_spec_servers_become_leads_but_not_loopback(self):
         with _Server() as server:
             spec = dict(OPENAPI3, servers=[{"url": "https://orders.example.com/v1"},
