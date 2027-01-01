@@ -11,7 +11,7 @@ keeps are enforced here, not by the model:
 - `agent_environment()`: RailMon's whole scan as it is today (the scanner's
   `main`, spec probe included), returning its evidence bundle, and the value
   of each agent variable whose name doesn't read as secret and whose value is
-  one URL with no credential in it (`url_variables`).
+  one URL with no credential in it (`url_variables`), masked like a file's.
 - `mcp_tools(server)`: the scanner's own `tools/list`, for servers the
   agent's config declares: a `.mcp.json` RailMon reads, or a harness's own
   config under the agent's roots (`harness_servers`: OpenClaw's
@@ -31,7 +31,7 @@ keeps are enforced here, not by the model:
   `/v1/customer_subscriptions/openapi.json`) is a lead in its masked form: it
   is fetched at its real address (a redirect and a server URL of its spec
   likewise), and the finding shows the masked one and,
-  in `found_in`, the file and line that has it.
+  in `found_in`, the file and line, or the variable, that has it.
 - `report(leads)`: ends the scan. A finding is fetched bytes a fixed check
   (`spec_kind`) recognised, masked, with the hash of the bytes as fetched and
   as sent, and where its lead was found. A spec that carried a credential
@@ -704,6 +704,14 @@ class LeadGuard:
             if masked is not None and masked in shown:
                 self._admit_route(masked, _asked_url(url), "agent", where, line)
 
+    def admit_variable(self, value: str, shown: str, where: str) -> None:
+        """The lead for a variable `url_variables` shows: its value, or its
+        masked form, as `admit_routes` admits a file's."""
+        if shown == value:
+            self._admit_url(value, "agent", where, 0)
+        else:
+            self._admit_route(shown, _asked_url(value), "agent", where, 0)
+
     def _admit_route(self, masked: str, url: str, kind: str, where: str, line: int) -> None:
         self._admit_url(masked, kind, where, line)
         kinds = self._routes.setdefault(masked, {})
@@ -851,8 +859,10 @@ def url_variables(env: dict[str, str]) -> dict[str, str]:
     """The agent's variables whose value `agent_environment` shows: a name
     RailMon doesn't read as secret (`looks_secret`, the rule that keeps a
     name out of the bundle), not the scanner agent's own, and a value that is
-    one URL, carries no credential (`url_carries_credential`) and that
-    masking leaves as it is. Every other variable stays name-only."""
+    one URL that carries no credential (`url_carries_credential`) and that
+    masking leaves as it is, or hides only for a long route name
+    (`_masked_route`), and then the masked URL. Every other variable stays
+    name-only."""
     scanner = _scanner()
     shown = {}
     for name, value in sorted(env.items()):
@@ -861,9 +871,10 @@ def url_variables(env: dict[str, str]) -> dict[str, str]:
         value = value.strip()
         if len(value) > URL_VARIABLE_MAX_CHARS or not _URL_RE.fullmatch(value):
             continue
-        if scanner.url_carries_credential(value) or mask(value) != value:
+        masked = _masked_route(value)
+        if masked is None and scanner.url_carries_credential(value) or mask(value) != (masked or value):
             continue
-        shown[name] = value
+        shown[name] = masked or value
     return shown
 
 
@@ -1169,8 +1180,8 @@ class Toolbox:
                     for name, value in attributes.items() if name not in SERVER_CONTROLLED_ATTRIBUTES}
             self.guard.admit(json.dumps(agent_side, indent=1, sort_keys=True), "agent", "agent_environment")
             self._url_variables = url_variables(self._agent_env)
-            for name, value in self._url_variables.items():
-                self.guard.admit_url(value, "agent", f"agent_environment:{name}")
+            for name, shown in self._url_variables.items():
+                self.guard.admit_variable(self._agent_env[name].strip(), shown, f"agent_environment:{name}")
         # RailMon redacts the bundle; tool descriptions in it are server text no
         # mask has seen, so it goes to the model masked like everything else.
         return {"bundle": json.loads(mask(json.dumps(self._environment))),
