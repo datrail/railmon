@@ -59,7 +59,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qsl, quote, urljoin, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urljoin, urlsplit
 
 TOOL_NAMES = ("list_dir", "read_file", "agent_environment", "mcp_tools", "fetch", "report")
 
@@ -315,10 +315,64 @@ def _real_credential(value: str) -> bool:
     return any(c.isalpha() for c in value) and any(c.isdigit() for c in value)
 
 
+# A run of letters that can be a word: `customer`, `Webhook`, `SETTINGS`; one of
+# two or three letters only when it stands alone, as `get` and `all` in `get-all-user-data`.
+_LETTER_RUN_RE = re.compile(
+    r"[A-Z][a-z]{3,}|[a-z]{4,}|[A-Z]{4,}"
+    r"|(?<![A-Za-z0-9])(?:[A-Z]?[a-z]{2}|[a-z]{3}|[A-Z]{2,3})(?![A-Za-z0-9])")
+# A date and time has no word in it.
+_TIMESTAMP_RE = re.compile(
+    r"(?:19|20)[0-9]{2}-?[01][0-9]-?[0-3][0-9][Tt ][0-2][0-9](?::?[0-5][0-9]){0,2}(?:\.[0-9]{1,9})?"
+    r"(?:[Zz]|[+-][0-2][0-9]:?[0-5][0-9])?")
+# The 270 letter pairs most used in English words, by their first letter,
+# counted in Python's language reference.
+_WORD_PAIRS = frozenset(first + second for first, seconds in (
+    group.split(":") for group in (
+        "a:bcdfgiklmnprstuvxy b:aceijlorsuy c:acehiklortu d:adeilosuy e:abcdefghilmnpqrstvwxy "
+        "f:aefilortu g:aeghilnrstu h:aeiort i:abcdefgklmnoprstvxz j:e k:eis l:adefilostuwy "
+        "m:abeimopstu n:acdefgilmnostuv o:abcdegiklmnoprstuvw p:aeiloprstuy q:u "
+        "r:abcdefgilmnoprstuwy s:acehilopstuy t:acehilmorstuwy u:abcdegilmnprst v:aeio "
+        "w:aehiors x:aceipt y:inpstw z:e").split()) for second in seconds)
+# How much of a route its words are, how many of their letter pairs are common
+# ones, and how many numbers stand in one piece. Set on routes made of words
+# the pairs weren't counted in, and on random keys.
+_ROUTE_WORDS_MIN = 0.5
+_ROUTE_PAIRS_MIN = 0.7
+_ROUTE_NUMBERS_MAX = 3
+
+
+def _mostly_words(value: str) -> bool:
+    """Whether a value reads as a route and not as a key: runs of letters make
+    up half of its letters and digits, whatever short names and versions stand
+    between them (`customer-b2b2c-settings`, `user-role-data-type-v2`), and
+    their letters follow each other as they do in words. In a random key the
+    runs are short, and most of their pairs are rare in words."""
+    size = sum(c.isalnum() for c in value)
+    runs = [run.lower() for run in _LETTER_RUN_RE.findall(value)]
+    pairs = [run[i:i + 2] for run in runs for i in range(len(run) - 1)]
+    return (bool(pairs) and sum(map(len, runs)) >= _ROUTE_WORDS_MIN * size
+            and sum(pair in _WORD_PAIRS for pair in pairs) >= _ROUTE_PAIRS_MIN * len(pairs)
+            and all(len(re.findall(r"[0-9]+", piece)) <= _ROUTE_NUMBERS_MAX
+                    for piece in re.split(r"[^A-Za-z0-9]+", value)))
+
+
+def _key_like(value: str, written: str = "") -> bool:
+    """Whether a value masked for its length could be a key: it mixes letters
+    and digits, and is neither a date and time nor `_mostly_words`. `written`
+    is the value as the URL spells it, escapes included, when that is what
+    masking measures."""
+    scanner = _scanner()
+    if scanner.is_secret_token(value):
+        return True
+    return (scanner.looks_like_secret_segment(written or value) and _real_credential(value)
+            and not _TIMESTAMP_RE.fullmatch(value) and not _mostly_words(value))
+
+
 def _url_real_credential(url: str) -> bool:
     """Whether a URL `url_carries_credential` flags holds a real credential:
     its userinfo, or a query value named like a credential, read by
-    `_real_credential`; a key-shaped value or path segment always counts."""
+    `_real_credential`; another query value or a path segment, read by
+    `_key_like`, so a long route name isn't reported as a key."""
     scanner = _scanner()
     try:
         parts = urlsplit(url)
@@ -326,12 +380,14 @@ def _url_real_credential(url: str) -> bool:
         return False
     if parts.password or parts.username:
         return _real_credential(parts.password or parts.username or "")
-    for key, value in parse_qsl(parts.query, keep_blank_values=True):
-        if scanner.is_secret_token(value) or scanner.looks_like_secret_segment(value):
+    # A `+` is kept: read as a space, it would hide a base64 key.
+    for key, value in parse_qsl(parts.query.replace("+", "%2B"), keep_blank_values=True):
+        if _key_like(value):
             return True
         if scanner.CREDENTIAL_PARAM_RE.search(key) and _real_credential(value):
             return True
-    return any(scanner.looks_like_secret_segment(segment) for segment in parts.path.split("/") if segment)
+    # An escape (`customer%20subscriptions`) is read as what it stands for.
+    return any(_key_like(unquote(segment), segment) for segment in parts.path.split("/") if segment)
 
 
 # The kinds `mask` reports: a vendor key shape, a JWT or refresh token, the
