@@ -25,7 +25,8 @@ listen`) and filesnoop (`--mode files`), so `scan --listen-file` and `scan
   is a `listen`, and a NET_BIND that names one (a datagram socket's bound
   port) is a `bind`, the protocols listensnoop reports. A port is
   `ephemeral` unless the same process asked bind() for it, as AgentSight's
-  protocol-less NET_BIND records say;
+  protocol-less NET_BIND records say, or the snapshot at attach lists the
+  socket: the probe then attached after its bind() and can't tell;
 - peers: a NET_ACCEPT is a `peer` on its listener, joined on (process,
   protocol, port): its `local_endpoint` is the accepted socket's address,
   not the listener's. A listener this run never saw opening (one already
@@ -196,6 +197,8 @@ class Adapter:
         self.listeners: OrderedDict = OrderedDict()
         # (protocol, port) -> the same, for a peer whose process is not known.
         self.by_port: OrderedDict = OrderedDict()
+        # (pid, protocol, addr, port) the snapshot at attach lists and no listen has come for.
+        self.snapshotted: OrderedDict = OrderedDict()
         self.pending: list[dict[str, Any]] = []
         # Whether the newest start record traced the network (listen only).
         self.net_traced: bool | None = None
@@ -273,13 +276,16 @@ class Adapter:
 
     def note_listeners(self, records: Iterable[dict[str, Any]]) -> None:
         """Listeners found already open at attach (`railmon listen`'s
-        snapshot), so a peer on one finds its bound address."""
+        snapshot), so a peer on one finds its bound address, and one whose
+        listen() the probe still saw is the same listener, not a second one
+        on a port the kernel chose."""
         for record in records:
             parsed = _address(record.get("addr"))
             port, protocol = _int(record.get("port")), record.get("protocol")
             if parsed is not None and port is not None and protocol in PROTOCOLS:
                 _bounded_set(self.by_port, (protocol, port),
                              (parsed[0], parsed[1], record.get("ephemeral") is True))
+                _bounded_set(self.snapshotted, (_int(record.get("pid")), protocol, parsed[1], port))
 
     # ── mapping ──────────────────────────────────────────────────────────
 
@@ -360,8 +366,10 @@ class Adapter:
             # A listener opened that cannot be written.
             return self._lost(1, f"a {record.get('type')} with no usable address, port or pid")
         start = _int(record.get("process_start_ns"))
-        ephemeral = (pid, start, port) not in self.asked
+        # Once: a later socket on that port is judged by its own bind().
         family, addr = parsed
+        known = self.snapshotted.pop((pid, protocol, addr, port), None) is not None
+        ephemeral = not known and (pid, start, port) not in self.asked
         _bounded_set(self.listeners, (pid, start, protocol, port), (family, addr, ephemeral))
         _bounded_set(self.by_port, (protocol, port), (family, addr, ephemeral))
         return {**self._base(record, kind), "protocol": protocol, "family": family,
