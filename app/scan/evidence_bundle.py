@@ -227,8 +227,7 @@ BUNDLE_VERSION = SCHEMA["properties"]["bundle_version"]["const"]
 # through the container's root (scan_agent_environment.DOCKER_HARNESS_FIELDS),
 # as pod mode does; in both modes a profile lists at most 100 skills and cuts
 # a name at 255 characters and a description at 1000. A self scan reads the
-# same folders of every profile, from its own files. Pack 26 is in no tag
-# yet, so this rides on it.
+# same folders of every profile, from its own files.
 # Also pack 26 (DR-389): credential_inventory lists a variable whose name ends
 # in SESSION or COOKIE (optionally with ID), type `session` or `cookie`, such as
 # SUPPORT_SESSION; the desktop's and the terminal's own (XDG_*, DESKTOP_SESSION,
