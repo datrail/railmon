@@ -508,9 +508,10 @@ def copy_with_snapshot(stream, sink, pid: int, probe_name: str, on_snapshot=None
     """Copy the probe's lines to `sink`, and after its start record append
     the sockets that were already listening. Taken after the probe attached,
     so nothing opened in between is missed, and a socket both report is
-    usually one listener to the scanner. Not when the probe reported the
-    port as kernel-chosen ("ephemeral"), which a snapshot lists by number:
-    one opened in that instant, or one still open at a later reattach. A
+    one listener to the scanner: the AgentSight adapter takes the snapshot's
+    word for a listen() it saw without the bind() before it. Not when the
+    probe reported the port as kernel-chosen ("ephemeral") and it is still
+    open at a later reattach, where a snapshot lists it by number. A
     reattach already makes the bundle PARTIAL."""
     snapshotted = False
     for line in stream:

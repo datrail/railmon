@@ -270,6 +270,26 @@ class ListenerMappingTest(unittest.TestCase):
         self.assertEqual((out[0]["addr"], out[0]["peer"], out[0]["ephemeral"]),
                          ("0.0.0.0", "8.8.8.8", False))
 
+    def test_a_server_caught_between_its_bind_and_its_listen_is_one_listener(self):
+        # The probe attached after bind(8443), so it sees only the listen();
+        # the snapshot lists the socket by its number.
+        def snapshot(addr, family):
+            return {"kind": "listen", "pid": 100, "comm": "srv", "protocol": "tcp", "family": family,
+                    "addr": addr, "port": 8443, "ephemeral": False, "snapshot": True}
+        instance = adapter.Adapter("listen")
+        taken = [snapshot("127.0.0.1", "ipv4"), snapshot("::1", "ipv6")]
+        instance.note_listeners(taken)
+        seen = records(adapt([
+            summary("NET_LISTEN", 8443, protocol="tcp", address="127.0.0.1"),
+            summary("NET_LISTEN", 8443, protocol="tcp", address="0000:0000:0000:0000:0000:0000:0000:0001"),
+            summary("NET_LISTEN", 8443, pid=101, protocol="tcp", address="127.0.0.1"),  # another process
+            EXEC,
+            summary("NET_LISTEN", 8443, protocol="tcp", address="127.0.0.1"),  # a later socket
+        ], "listen", instance))
+        self.assertEqual([(r["kind"], r["pid"], r["addr"], r["ephemeral"]) for r in seen], [
+            ("listen", 100, "127.0.0.1", False), ("listen", 100, "::1", False),
+            ("listen", 101, "127.0.0.1", True), ("listen", 100, "127.0.0.1", True)])
+
     def test_a_peer_on_an_unseen_listener_falls_back_to_the_local_address(self):
         accepted = summary("NET_ACCEPT", 8443, protocol="tcp", local_endpoint="172.17.0.2:8443",
                            address="172.17.0.2", peer="8.8.8.8")
